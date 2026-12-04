@@ -1,5 +1,14 @@
 var AssSubsetterConfig = {
-    pluginUniqueId: '7d13aa46-8b4a-ce85-9648-2cf4f52b8222'
+    pluginUniqueId: '7d13aa46-8b4a-ce85-9648-2cf4f52b8222',
+    // Used when a setting is missing or left blank; keep in step with PluginConfiguration.cs.
+    defaults: {
+        MaxCacheSizeMB: 1024,
+        FontHistoryRetentionCount: 3,
+        FontInventoryScanConcurrency: 4,
+        FontDeepAnalysisConcurrency: 2,
+        PrefetchTriggerPercent: 85,
+        AssToSupFrameRate: 24
+    }
 };
 
 var i18nStrings = {
@@ -2775,18 +2784,18 @@ document.querySelector('#AssSubsetterConfigPage').addEventListener('pageshow', f
         document.querySelector('#CustomFontDirectories').value = config.CustomFontDirectories || "";
         document.querySelector('#ProtectedFontDirectories').value = config.ProtectedFontDirectories || "";
         document.querySelector('#PreferredFontDirectories').value = config.PreferredFontDirectories || "";
-        document.querySelector('#MaxCacheSizeMB').value = config.MaxCacheSizeMB || 1024;
-        document.querySelector('#FontHistoryRetentionCount').value = config.FontHistoryRetentionCount ?? 3;
-        document.querySelector('#FontInventoryScanConcurrency').value = Math.max(1, config.FontInventoryScanConcurrency ?? 4);
-        document.querySelector('#FontDeepAnalysisConcurrency').value = Math.max(1, config.FontDeepAnalysisConcurrency ?? 2);
+        document.querySelector('#MaxCacheSizeMB').value = config.MaxCacheSizeMB || AssSubsetterConfig.defaults.MaxCacheSizeMB;
+        document.querySelector('#FontHistoryRetentionCount').value = config.FontHistoryRetentionCount ?? AssSubsetterConfig.defaults.FontHistoryRetentionCount;
+        document.querySelector('#FontInventoryScanConcurrency').value = Math.max(1, config.FontInventoryScanConcurrency ?? AssSubsetterConfig.defaults.FontInventoryScanConcurrency);
+        document.querySelector('#FontDeepAnalysisConcurrency').value = Math.max(1, config.FontDeepAnalysisConcurrency ?? AssSubsetterConfig.defaults.FontDeepAnalysisConcurrency);
         document.querySelector('#EnableScheduledFontAnalysis').checked = config.EnableScheduledFontAnalysis !== false;
         document.querySelector('#EnableScheduledFontQuarantine').checked = config.EnableScheduledFontQuarantine === true;
         document.querySelector('#EnableScheduledFontRenaming').checked = config.EnableScheduledFontRenaming === true;
         document.querySelector('#EnableAutoScanProcessing').checked = config.EnableAutoScanProcessing !== false;
         document.querySelector('#EnablePrefetchSubsetting').checked = config.EnablePrefetchSubsetting !== false;
-        document.querySelector('#PrefetchTriggerPercent').value = config.PrefetchTriggerPercent || 85;
+        document.querySelector('#PrefetchTriggerPercent').value = config.PrefetchTriggerPercent || AssSubsetterConfig.defaults.PrefetchTriggerPercent;
         document.querySelector('#FallbackToOriginalOnError').checked = config.FallbackToOriginalOnError !== false;
-        document.querySelector('#AssToSupFrameRate').value = config.AssToSupFrameRate || 24;
+        document.querySelector('#AssToSupFrameRate').value = config.AssToSupFrameRate || AssSubsetterConfig.defaults.AssToSupFrameRate;
         updateModeVisibility();
         return validateNamingRules();
     }).catch(function (error) {
@@ -2809,18 +2818,18 @@ document.querySelector('#AssSubsetterConfigForm').addEventListener('submit', fun
             config.CustomFontDirectories = document.querySelector('#CustomFontDirectories').value;
             config.ProtectedFontDirectories = document.querySelector('#ProtectedFontDirectories').value;
             config.PreferredFontDirectories = document.querySelector('#PreferredFontDirectories').value;
-            config.MaxCacheSizeMB = parseInt(document.querySelector('#MaxCacheSizeMB').value || "1024", 10);
-            config.FontHistoryRetentionCount = parseInt(document.querySelector('#FontHistoryRetentionCount').value || "1", 10);
-            config.FontInventoryScanConcurrency = Number(document.querySelector('#FontInventoryScanConcurrency').value || "4");
-            config.FontDeepAnalysisConcurrency = Number(document.querySelector('#FontDeepAnalysisConcurrency').value || "2");
+            config.MaxCacheSizeMB = parseInt(document.querySelector('#MaxCacheSizeMB').value || AssSubsetterConfig.defaults.MaxCacheSizeMB, 10);
+            config.FontHistoryRetentionCount = parseInt(document.querySelector('#FontHistoryRetentionCount').value || AssSubsetterConfig.defaults.FontHistoryRetentionCount, 10);
+            config.FontInventoryScanConcurrency = Number(document.querySelector('#FontInventoryScanConcurrency').value || AssSubsetterConfig.defaults.FontInventoryScanConcurrency);
+            config.FontDeepAnalysisConcurrency = Number(document.querySelector('#FontDeepAnalysisConcurrency').value || AssSubsetterConfig.defaults.FontDeepAnalysisConcurrency);
             config.EnableScheduledFontAnalysis = document.querySelector('#EnableScheduledFontAnalysis').checked;
             config.EnableScheduledFontQuarantine = document.querySelector('#EnableScheduledFontQuarantine').checked;
             config.EnableScheduledFontRenaming = document.querySelector('#EnableScheduledFontRenaming').checked;
             config.EnableAutoScanProcessing = document.querySelector('#EnableAutoScanProcessing').checked;
             config.EnablePrefetchSubsetting = document.querySelector('#EnablePrefetchSubsetting').checked;
-            config.PrefetchTriggerPercent = parseInt(document.querySelector('#PrefetchTriggerPercent').value || "90", 10);
+            config.PrefetchTriggerPercent = parseInt(document.querySelector('#PrefetchTriggerPercent').value || AssSubsetterConfig.defaults.PrefetchTriggerPercent, 10);
             config.FallbackToOriginalOnError = document.querySelector('#FallbackToOriginalOnError').checked;
-            config.AssToSupFrameRate = parseInt(document.querySelector('#AssToSupFrameRate').value || "24", 10);
+            config.AssToSupFrameRate = parseInt(document.querySelector('#AssToSupFrameRate').value || AssSubsetterConfig.defaults.AssToSupFrameRate, 10);
 
             return ApiClient.updatePluginConfiguration(AssSubsetterConfig.pluginUniqueId, config).then(function (result) {
                 Dashboard.processPluginConfigurationUpdateResult(result);

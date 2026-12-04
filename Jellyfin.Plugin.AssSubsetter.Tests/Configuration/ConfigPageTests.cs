@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
 
 namespace Jellyfin.Plugin.AssSubsetter.Tests.Configuration;
@@ -109,6 +111,26 @@ public class ConfigPageTests
         {
             Assert.Contains($"id=\"{settingName}\"", html, StringComparison.Ordinal);
             Assert.Contains($"config.{settingName}", html, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void EmbeddedConfigPage_DefaultsShouldMatchPluginConfigurationAndBeUsedOnLoadAndSave()
+    {
+        string script = ReadResource("Jellyfin.Plugin.AssSubsetter.Configuration.configPage.js");
+        Match block = Regex.Match(script, @"defaults:\s*\{(?<body>[^}]*)\}");
+        Assert.True(block.Success, "configPage.js must declare AssSubsetterConfig.defaults.");
+        MatchCollection entries = Regex.Matches(block.Groups["body"].Value, @"(?<name>\w+):\s*(?<value>\d+)");
+        Assert.NotEmpty(entries);
+        var configuration = new PluginConfiguration();
+
+        foreach (Match entry in entries)
+        {
+            string name = entry.Groups["name"].Value;
+            PropertyInfo? property = typeof(PluginConfiguration).GetProperty(name);
+            Assert.NotNull(property);
+            Assert.Equal(Convert.ToString(property.GetValue(configuration), CultureInfo.InvariantCulture), entry.Groups["value"].Value);
+            Assert.Equal(2, Regex.Matches(script, $@"AssSubsetterConfig\.defaults\.{name}\b").Count);
         }
     }
 
