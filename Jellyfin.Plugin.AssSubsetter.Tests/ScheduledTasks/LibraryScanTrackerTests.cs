@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Concurrent;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
@@ -149,9 +151,143 @@ public sealed class LibraryScanTrackerTests : IDisposable
             Times.Never);
     }
 
+    [Fact]
+    public async Task ProcessItem_ShouldProcessEveryItem_WhenABulkScanOutrunsTheConsumer()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        Video[] videos = await Task.WhenAll(Enumerable.Range(0, 300).Select(index => CreateVideoAsync($"bulk-{index:D3}")));
+        var processed = new ConcurrentDictionary<Guid, byte>();
+        var allProcessed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _mockCacheService
+            .Setup(service => service.GetOrGenerateSubtitleAsync(
+                It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Callback<Guid, string, int, int, CancellationToken>((itemId, _, _, _, _) =>
+            {
+                if (processed.TryAdd(itemId, 0) && processed.Count == videos.Length + 1)
+                {
+                    allProcessed.TrySetResult();
+                }
+            })
+            .ReturnsAsync((Guid _, string path, int _, int _, CancellationToken _) => new SubtitleResult(path, "text/x-ssa", true));
+        Video blocker = await CreateVideoAsync("blocker");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<SubtitleResult> release = BlockOn(blocker, started, processed);
+
+        await _tracker.StartAsync(token);
+        RaiseItemAddedSynchronously(new ItemChangeEventArgs { Item = blocker });
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        foreach (Video video in videos)
+        {
+            RaiseItemAddedSynchronously(new ItemChangeEventArgs { Item = video });
+        }
+
+        release.SetResult(new SubtitleResult(string.Empty, "text/x-ssa", true));
+        await allProcessed.Task.WaitAsync(TimeSpan.FromSeconds(10), token);
+
+        Assert.All(videos, video => Assert.True(processed.ContainsKey(video.Id)));
+    }
+
+    [Fact]
+    public async Task ProcessItem_ShouldProcessAWaitingItemOnceWithItsLatestState()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        Video blocker = await CreateVideoAsync("blocker");
+        Video waiting = await CreateVideoAsync("waiting");
+        Video sentinel = await CreateVideoAsync("sentinel");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<SubtitleResult> release = BlockOn(blocker, started);
+        Task sentinelProcessed = SignalOn(sentinel);
+
+        await _tracker.StartAsync(token);
+        RaiseItemAddedSynchronously(new ItemChangeEventArgs { Item = blocker });
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        RaiseItemAddedSynchronously(new ItemChangeEventArgs { Item = waiting });
+        foreach (int width in new[] { 1280, 1600, 1920 })
+        {
+            // Probing and metadata refreshes raise further updates while the item still waits.
+            Video updated = new() { Id = waiting.Id, Path = waiting.Path, Width = width, Height = width * 9 / 16 };
+            RaiseItemUpdatedSynchronously(new ItemChangeEventArgs { Item = updated });
+        }
+
+        RaiseItemAddedSynchronously(new ItemChangeEventArgs { Item = sentinel });
+        release.SetResult(new SubtitleResult(string.Empty, "text/x-ssa", true));
+        await sentinelProcessed.WaitAsync(TimeSpan.FromSeconds(5), token);
+
+        _mockCacheService.Verify(
+            service => service.GetOrGenerateSubtitleAsync(waiting.Id, It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+        _mockCacheService.Verify(
+            service => service.GetOrGenerateSubtitleAsync(waiting.Id, AssPath(waiting), 1920, 1080, It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task ProcessItem_ShouldProcessAgain_WhenUpdatedWhileBeingProcessed()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        Video blocker = await CreateVideoAsync("blocker");
+        Video sentinel = await CreateVideoAsync("sentinel");
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<SubtitleResult> release = BlockOn(blocker, started);
+        Task sentinelProcessed = SignalOn(sentinel);
+
+        await _tracker.StartAsync(token);
+        RaiseItemAddedSynchronously(new ItemChangeEventArgs { Item = blocker });
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        RaiseItemUpdatedSynchronously(new ItemChangeEventArgs { Item = blocker });
+        RaiseItemAddedSynchronously(new ItemChangeEventArgs { Item = sentinel });
+        release.SetResult(new SubtitleResult(string.Empty, "text/x-ssa", true));
+        await sentinelProcessed.WaitAsync(TimeSpan.FromSeconds(5), token);
+
+        _mockCacheService.Verify(
+            service => service.GetOrGenerateSubtitleAsync(blocker.Id, AssPath(blocker), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            Times.Exactly(2));
+    }
+
+    private static string AssPath(Video video) => Path.ChangeExtension(video.Path, ".ass");
+
+    private async Task<Video> CreateVideoAsync(string name)
+    {
+        string videoPath = Path.Join(_tempDataPath, name + ".mkv");
+        await File.WriteAllTextAsync(videoPath, "video", TestContext.Current.CancellationToken);
+        await File.WriteAllTextAsync(Path.ChangeExtension(videoPath, ".ass"), "ass", TestContext.Current.CancellationToken);
+        return new Video { Id = Guid.NewGuid(), Path = videoPath };
+    }
+
+    // Holds the consumer inside this item until the returned source completes.
+    private TaskCompletionSource<SubtitleResult> BlockOn(Video video, TaskCompletionSource started, ConcurrentDictionary<Guid, byte>? processed = null)
+    {
+        var release = new TaskCompletionSource<SubtitleResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _mockCacheService
+            .Setup(service => service.GetOrGenerateSubtitleAsync(
+                video.Id, It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Returns(() =>
+            {
+                processed?.TryAdd(video.Id, 0);
+                started.TrySetResult();
+                return release.Task;
+            });
+        return release;
+    }
+
+    // The consumer is sequential, so once this item is processed every item queued before it has been too.
+    private Task SignalOn(Video video)
+    {
+        var processed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _mockCacheService
+            .Setup(service => service.GetOrGenerateSubtitleAsync(
+                video.Id, It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Callback(() => processed.TrySetResult())
+            .ReturnsAsync(new SubtitleResult(AssPath(video), "text/x-ssa", true));
+        return processed.Task;
+    }
+
     // ItemAdded uses void handlers; Moq RaiseAsync only supports handlers returning Task or ValueTask.
     private void RaiseItemAddedSynchronously(ItemChangeEventArgs args)
         => _mockLibraryManager.Raise(manager => manager.ItemAdded += null, this, args);
+
+    private void RaiseItemUpdatedSynchronously(ItemChangeEventArgs args)
+        => _mockLibraryManager.Raise(manager => manager.ItemUpdated += null, this, args);
 
     public void Dispose()
     {

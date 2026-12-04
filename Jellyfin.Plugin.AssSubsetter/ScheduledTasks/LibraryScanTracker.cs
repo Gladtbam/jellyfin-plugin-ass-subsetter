@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Channels;
@@ -15,7 +16,8 @@ namespace Jellyfin.Plugin.AssSubsetter.ScheduledTasks;
 
 /// <summary>
 ///     Background service that tracks library scans and preemptively generates subset fonts.
-///     Uses a bounded channel to prevent task explosion during bulk library scans.
+///     Each item waits in the queue at most once and is processed one at a time, so a bulk scan neither drops
+///     items nor processes the same item for every update it receives.
 /// </summary>
 public class LibraryScanTracker : IHostedService, IDisposable
 {
@@ -24,8 +26,11 @@ public class LibraryScanTracker : IHostedService, IDisposable
     private readonly ILibraryManager _libraryManager;
     private readonly ILogger<LibraryScanTracker> _logger;
 
-    private readonly Channel<Video> _processQueue = Channel.CreateBounded<Video>(
-        new BoundedChannelOptions(256) { FullMode = BoundedChannelFullMode.DropOldest });
+    // The queue holds item ids; the latest state of each waiting item is kept here until it is taken.
+    private readonly ConcurrentDictionary<Guid, Video> _pending = new();
+
+    private readonly Channel<Guid> _processQueue = Channel.CreateUnbounded<Guid>(
+        new UnboundedChannelOptions { SingleReader = true });
 
     private Task? _consumerTask;
 
@@ -121,14 +126,33 @@ public class LibraryScanTracker : IHostedService, IDisposable
             return;
         }
 
-        _processQueue.Writer.TryWrite(video);
+        while (true)
+        {
+            if (_pending.TryAdd(video.Id, video))
+            {
+                _processQueue.Writer.TryWrite(video.Id);
+                return;
+            }
+
+            // Already waiting: keep its place but process the latest state, e.g. the resolution found by probing.
+            // TryUpdate fails once the consumer has taken the item, and the next pass queues it again.
+            if (_pending.TryGetValue(video.Id, out Video? waiting) && _pending.TryUpdate(video.Id, video, waiting))
+            {
+                return;
+            }
+        }
     }
 
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "A failure processing one subtitle or library item must leave the background queue available for subsequent items.")]
     private async Task ConsumeQueueAsync(CancellationToken cancellationToken)
     {
-        await foreach (var video in _processQueue.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+        await foreach (Guid itemId in _processQueue.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
         {
+            if (!_pending.TryRemove(itemId, out Video? video))
+            {
+                continue;
+            }
+
             try
             {
                 foreach (string originalAssPath in AssPathHelper.GetAllOriginalAssPaths(video.Path))
