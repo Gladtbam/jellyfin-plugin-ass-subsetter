@@ -96,9 +96,9 @@ public sealed class FontQualityVerifierTests
     public void LibassProbe_ShouldRenderARealFontOnLinux()
     {
         const string FontPath = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
-        if (!OperatingSystem.IsLinux() || !File.Exists(FontPath))
+        if (!OperatingSystem.IsLinux() || !File.Exists(FontPath) || !LibassFontVerifier.IsAvailable)
         {
-            return;
+            Assert.Skip($"Requires Linux, {FontPath} and a loadable libass.");
         }
 
         byte[] data = File.ReadAllBytes(FontPath);
