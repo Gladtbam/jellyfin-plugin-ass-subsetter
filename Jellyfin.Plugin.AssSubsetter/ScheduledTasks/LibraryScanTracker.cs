@@ -5,7 +5,6 @@ using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
-using Jellyfin.Plugin.AssSubsetter.Helpers;
 using Jellyfin.Plugin.AssSubsetter.Services;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
@@ -25,6 +24,7 @@ public class LibraryScanTracker : IHostedService, IDisposable
     private readonly Func<PluginConfiguration> _configFactory;
     private readonly ILibraryManager _libraryManager;
     private readonly ILogger<LibraryScanTracker> _logger;
+    private readonly SubtitleStreamResolver _subtitleStreamResolver;
 
     // The queue holds item ids; the latest state of each waiting item is kept here until it is taken.
     private readonly ConcurrentDictionary<Guid, Video> _pending = new();
@@ -42,16 +42,19 @@ public class LibraryScanTracker : IHostedService, IDisposable
     /// </summary>
     /// <param name="libraryManager">The library manager instance.</param>
     /// <param name="cacheService">The subtitle cache service.</param>
+    /// <param name="subtitleStreamResolver">Lists the external ASS subtitles Jellyfin records for an item.</param>
     /// <param name="configFactory">The plugin configuration factory.</param>
     /// <param name="logger">The logger instance.</param>
     public LibraryScanTracker(
         ILibraryManager libraryManager,
         SubtitleCacheService cacheService,
+        SubtitleStreamResolver subtitleStreamResolver,
         Func<PluginConfiguration> configFactory,
         ILogger<LibraryScanTracker> logger)
     {
         _libraryManager = libraryManager;
         _cacheService = cacheService;
+        _subtitleStreamResolver = subtitleStreamResolver;
         _configFactory = configFactory;
         _logger = logger;
     }
@@ -155,7 +158,8 @@ public class LibraryScanTracker : IHostedService, IDisposable
 
             try
             {
-                foreach (string originalAssPath in AssPathHelper.GetAllOriginalAssPaths(video.Path))
+                // Jellyfin records external subtitles when it probes a new item, and the update it then raises queues the item again.
+                foreach (string originalAssPath in _subtitleStreamResolver.GetExternalAssPaths(video))
                 {
                     if (_logger.IsEnabled(LogLevel.Debug))
                     {

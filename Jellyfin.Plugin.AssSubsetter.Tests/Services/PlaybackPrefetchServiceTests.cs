@@ -1,8 +1,10 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
+using Jellyfin.Plugin.AssSubsetter.Models;
 using Jellyfin.Plugin.AssSubsetter.Services;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
@@ -22,6 +24,9 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
     private readonly Mock<ILibraryManager> _mockLibraryManager;
     private readonly Mock<SubtitleCacheService> _mockCacheService;
     private readonly PluginConfiguration _config;
+    private readonly RecordedSubtitleStreams _subtitles = new();
+    private readonly string _seriesKey = "series-" + Guid.NewGuid().ToString("N");
+    private readonly Guid _seriesId = Guid.NewGuid();
     private readonly PlaybackPrefetchService _service;
 
     public PlaybackPrefetchServiceTests()
@@ -51,6 +56,7 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
             _mockSessionManager.Object,
             _mockLibraryManager.Object,
             _mockCacheService.Object,
+            _subtitles.Resolver,
             () => _config,
             new NullLogger<PlaybackPrefetchService>());
     }
@@ -326,16 +332,22 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
         string nextVideoName = "EP02";
         string nextVideoPath = Path.Join(_tempDataPath, nextVideoName + ".mkv");
         await File.WriteAllTextAsync(nextVideoPath, "video", TestContext.Current.CancellationToken);
-        await File.WriteAllTextAsync(Path.Join(_tempDataPath, nextVideoName + ".ass"), "normal sub", TestContext.Current.CancellationToken);
-        await File.WriteAllTextAsync(Path.Join(_tempDataPath, nextVideoName + ".subsetted.ass"), "subsetted sub", TestContext.Current.CancellationToken);
+        string normalPath = Path.Join(_tempDataPath, nextVideoName + ".ass");
+        string subsettedPath = Path.Join(_tempDataPath, nextVideoName + ".subsetted.ass");
+        await File.WriteAllTextAsync(normalPath, "normal sub", TestContext.Current.CancellationToken);
+        await File.WriteAllTextAsync(subsettedPath, "subsetted sub", TestContext.Current.CancellationToken);
 
         var nextEpisode = new Episode
         {
             Id = Guid.NewGuid(),
             IndexNumber = 2,
+            ParentIndexNumber = 1,
+            SeriesId = _seriesId,
+            SeriesPresentationUniqueKey = _seriesKey,
             Path = nextVideoPath,
             RunTimeTicks = 1000
         };
+        _subtitles.Record(nextEpisode.Id, normalPath, subsettedPath);
 
         SetupNextEpisodeQuery(currentEpisode, nextEpisode);
 
@@ -377,7 +389,7 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
         await _service.StartAsync(TestContext.Current.CancellationToken);
         RaisePlaybackProgressSynchronously(
             CreateProgressEventArgs(currentEpisode, playbackPositionTicks: 950));
-        await started.Task.WaitAsync(TestContext.Current.CancellationToken);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
         await _service.StopAsync(TestContext.Current.CancellationToken);
 
@@ -385,7 +397,132 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
         Assert.Equal(0, _service.ActivePrefetchTaskCount);
     }
 
+    [Fact]
+    public async Task OnPlaybackProgress_ShouldPrefetchTheNextSeasonWithTheSubtitlesJellyfinRecorded()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        Episode finale = CreateEpisode(indexNumber: 12, runtimeTicks: 1000);
+        string seasonTwoFolder = Path.Join(_tempDataPath, "Season 2");
+        Directory.CreateDirectory(Path.Join(seasonTwoFolder, "Subs"));
+        string videoPath = Path.Join(seasonTwoFolder, "Show S02E01.mkv");
+        string subtitlePath = Path.Join(seasonTwoFolder, "Subs", "Show S02E01.zh.ASS");
+        await File.WriteAllTextAsync(videoPath, "video", token);
+        await File.WriteAllTextAsync(subtitlePath, "ass", token);
+        var premiere = new Episode
+        {
+            Id = Guid.NewGuid(),
+            IndexNumber = 1,
+            ParentIndexNumber = 2,
+            SeriesId = _seriesId,
+            SeriesPresentationUniqueKey = _seriesKey,
+            Path = videoPath,
+            RunTimeTicks = 1000
+        };
+        _subtitles.Record(premiere.Id, subtitlePath);
+        _mockLibraryManager
+            .Setup(manager => manager.GetItemList(It.Is<InternalItemsQuery>(query =>
+                query.SeriesPresentationUniqueKey == _seriesKey && query.IsVirtualItem == false)))
+            .Returns([premiere, finale]);
+        var prefetched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _mockCacheService
+            .Setup(service => service.GetOrGenerateSubtitleAsync(premiere.Id, subtitlePath, It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Callback(() => prefetched.TrySetResult())
+            .ReturnsAsync(new SubtitleResult(subtitlePath, "text/x-ssa", true));
+
+        await _service.StartAsync(token);
+        RaisePlaybackProgressSynchronously(CreateProgressEventArgs(finale, playbackPositionTicks: 950));
+        await prefetched.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+
+        _mockCacheService.Verify(
+            service => service.GetOrGenerateSubtitleAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            Times.Once);
+    }
+
+    [Fact]
+    public void SelectNextEpisode_ShouldContinueIntoTheNextSeason()
+    {
+        Episode current = SeriesEpisode(1, 12);
+        Episode premiere = SeriesEpisode(2, 1);
+
+        Episode? next = PlaybackPrefetchService.SelectNextEpisode(current, [SeriesEpisode(1, 11), current, SeriesEpisode(2, 2), premiere]);
+
+        Assert.Same(premiere, next);
+    }
+
+    [Fact]
+    public void SelectNextEpisode_ShouldStayInTheSeason_WhenSeasonsShareEpisodeNumbers()
+    {
+        // Without season folders every season's episodes share one folder, so S02E04 used to be a candidate for S01E03.
+        Episode current = SeriesEpisode(1, 3);
+        Episode sameSeason = SeriesEpisode(1, 4);
+
+        Episode? next = PlaybackPrefetchService.SelectNextEpisode(current, [SeriesEpisode(2, 4), current, sameSeason]);
+
+        Assert.Same(sameSeason, next);
+    }
+
+    [Fact]
+    public void SelectNextEpisode_ShouldSkipMissingEpisodes()
+    {
+        Episode current = SeriesEpisode(1, 1);
+        Episode missing = SeriesEpisode(1, 2);
+        missing.IsVirtualItem = true;
+        missing.Path = null;
+        Episode available = SeriesEpisode(1, 3);
+
+        Episode? next = PlaybackPrefetchService.SelectNextEpisode(current, [current, missing, available]);
+
+        Assert.Same(available, next);
+    }
+
+    [Fact]
+    public void SelectNextEpisode_ShouldFollowTheLastEpisodeOfAMultiEpisodeFile()
+    {
+        Episode current = SeriesEpisode(1, 1);
+        current.IndexNumberEnd = 2;
+        Episode third = SeriesEpisode(1, 3);
+
+        Episode? next = PlaybackPrefetchService.SelectNextEpisode(current, [current, SeriesEpisode(1, 2), third]);
+
+        Assert.Same(third, next);
+    }
+
+    [Fact]
+    public void SelectNextEpisode_ShouldPreferTheSeriesBeingPlayed()
+    {
+        Episode current = SeriesEpisode(1, 1);
+        Episode otherLibrary = SeriesEpisode(1, 2);
+        otherLibrary.SeriesId = Guid.NewGuid();
+        otherLibrary.Path = Path.Join(_tempDataPath, "A other library", "EP02.mkv");
+        Episode sameSeries = SeriesEpisode(1, 2);
+
+        Episode? next = PlaybackPrefetchService.SelectNextEpisode(current, [otherLibrary, sameSeries]);
+
+        Assert.Same(sameSeries, next);
+    }
+
+    [Fact]
+    public void SelectNextEpisode_ShouldOrderEpisodesWithoutASeasonAmongThemselves()
+    {
+        Episode current = SeriesEpisode(null, 5);
+        Episode following = SeriesEpisode(null, 6);
+        Episode seasoned = SeriesEpisode(1, 13);
+
+        Assert.Same(following, PlaybackPrefetchService.SelectNextEpisode(current, [SeriesEpisode(1, 1), following, seasoned]));
+        Assert.Null(PlaybackPrefetchService.SelectNextEpisode(SeriesEpisode(1, 12), [following]));
+    }
+
     // --- Helper Methods ---
+
+    private Episode SeriesEpisode(int? season, int number) => new()
+    {
+        Id = Guid.NewGuid(),
+        ParentIndexNumber = season,
+        IndexNumber = number,
+        SeriesId = _seriesId,
+        SeriesPresentationUniqueKey = _seriesKey,
+        Path = Path.Join(_tempDataPath, $"S{season:D2}E{number:D2}.mkv")
+    };
 
     // These void events must finish synchronous delivery before the test continues.
     // Moq's RaiseAsync expects Task/ValueTask handlers and returns null for void handlers.
@@ -406,8 +543,10 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
             Id = Guid.NewGuid(),
             IndexNumber = indexNumber,
             RunTimeTicks = runtimeTicks,
-            Path = Path.Join(_tempDataPath, $"EP{indexNumber:D2}.mkv"),
-            ParentId = Guid.NewGuid()
+            ParentIndexNumber = 1,
+            SeriesId = _seriesId,
+            SeriesPresentationUniqueKey = _seriesKey,
+            Path = Path.Join(_tempDataPath, $"EP{indexNumber:D2}.mkv")
         };
         return episode;
     }
@@ -420,13 +559,18 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
         File.WriteAllText(videoPath, "video data");
         File.WriteAllText(assPath, "ass data");
 
-        return new Episode
+        var episode = new Episode
         {
             Id = Guid.NewGuid(),
             IndexNumber = indexNumber,
+            ParentIndexNumber = 1,
+            SeriesId = _seriesId,
+            SeriesPresentationUniqueKey = _seriesKey,
             Path = videoPath,
             RunTimeTicks = 1000
         };
+        _subtitles.Record(episode.Id, assPath);
+        return episode;
     }
 
     private Episode CreateEpisodeWithMultipleSubtitles(int indexNumber, int subtitleCount)
@@ -436,23 +580,29 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
         File.WriteAllText(videoPath, "video data");
 
         string[] langs = ["chs", "cht", "jpn", "eng", "kor"];
-        for (int i = 0; i < subtitleCount && i < langs.Length; i++)
+        string[] assPaths = [.. langs.Take(subtitleCount).Select(lang => Path.Join(_tempDataPath, $"{videoName}.{lang}.ass"))];
+        foreach (string assPath in assPaths)
         {
-            File.WriteAllText(Path.Join(_tempDataPath, $"{videoName}.{langs[i]}.ass"), "ass data");
+            File.WriteAllText(assPath, "ass data");
         }
 
-        return new Episode
+        var episode = new Episode
         {
             Id = Guid.NewGuid(),
             IndexNumber = indexNumber,
+            ParentIndexNumber = 1,
+            SeriesId = _seriesId,
+            SeriesPresentationUniqueKey = _seriesKey,
             Path = videoPath,
             RunTimeTicks = 1000
         };
+        _subtitles.Record(episode.Id, assPaths);
+        return episode;
     }
 
     private void SetupNextEpisodeQuery(Episode currentEpisode, Episode nextEpisode)
     {
-        _mockLibraryManager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.ParentId == currentEpisode.ParentId)))
+        _mockLibraryManager.Setup(m => m.GetItemList(It.Is<InternalItemsQuery>(q => q.SeriesPresentationUniqueKey == currentEpisode.SeriesPresentationUniqueKey)))
             .Returns([currentEpisode, nextEpisode]);
     }
 

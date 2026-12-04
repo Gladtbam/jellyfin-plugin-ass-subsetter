@@ -8,7 +8,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
-using Jellyfin.Plugin.AssSubsetter.Helpers;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
@@ -29,6 +28,7 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
     private readonly ILibraryManager _libraryManager;
     private readonly ILogger<PlaybackPrefetchService> _logger;
     private readonly ISessionManager _sessionManager;
+    private readonly SubtitleStreamResolver _subtitleStreamResolver;
 
     /// <summary>
     ///     Tracks which session+item combinations have already triggered a prefetch
@@ -49,18 +49,21 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
     /// <param name="sessionManager">The session manager instance.</param>
     /// <param name="libraryManager">The library manager instance.</param>
     /// <param name="cacheService">The subtitle cache service.</param>
+    /// <param name="subtitleStreamResolver">Lists the external ASS subtitles Jellyfin records for the next episode.</param>
     /// <param name="configFactory">The plugin configuration factory.</param>
     /// <param name="logger">The logger instance.</param>
     public PlaybackPrefetchService(
         ISessionManager sessionManager,
         ILibraryManager libraryManager,
         SubtitleCacheService cacheService,
+        SubtitleStreamResolver subtitleStreamResolver,
         Func<PluginConfiguration> configFactory,
         ILogger<PlaybackPrefetchService> logger)
     {
         _sessionManager = sessionManager;
         _libraryManager = libraryManager;
         _cacheService = cacheService;
+        _subtitleStreamResolver = subtitleStreamResolver;
         _configFactory = configFactory;
         _logger = logger;
     }
@@ -252,9 +255,10 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
             _logger.LogInformation("[AssSubsetter] Found next episode: {NextEpisodeName} (S{Season}E{Episode}). Prefetching all ASS subtitles...", nextEpisode.Name, nextEpisode.ParentIndexNumber, nextEpisode.IndexNumber);
         }
 
-        string[] assPaths = AssPathHelper.GetAllOriginalAssPaths(nextEpisode.Path);
+        // The same subtitle streams playback resolves, so the prefetched cache entries are the ones playback requests.
+        IReadOnlyList<string> assPaths = _subtitleStreamResolver.GetExternalAssPaths(nextEpisode);
 
-        if (assPaths.Length == 0)
+        if (assPaths.Count == 0)
         {
             if (_logger.IsEnabled(LogLevel.Debug))
             {
@@ -266,7 +270,7 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
 
         if (_logger.IsEnabled(LogLevel.Information))
         {
-            _logger.LogInformation("[AssSubsetter] Found {Count} ASS subtitle file(s) for next episode. Starting prefetch...", assPaths.Length);
+            _logger.LogInformation("[AssSubsetter] Found {Count} ASS subtitle file(s) for next episode. Starting prefetch...", assPaths.Count);
         }
 
         foreach (string assPath in assPaths)
@@ -299,23 +303,55 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
 
     private Episode? FindNextEpisode(Episode currentEpisode)
     {
-        var parentId = currentEpisode.ParentId;
-        if (parentId.Equals(default))
+        // Jellyfin groups a series' episodes by this key across season folders, virtual seasons and libraries.
+        string? seriesKey = currentEpisode.SeriesPresentationUniqueKey;
+        if (string.IsNullOrEmpty(seriesKey))
         {
             return null;
         }
 
-        int currentIndex = currentEpisode.IndexNumber ?? 0;
+        var episodes = _libraryManager.GetItemList(new InternalItemsQuery
+        {
+            SeriesPresentationUniqueKey = seriesKey,
+            IncludeItemTypes = [BaseItemKind.Episode],
+            IsVirtualItem = false
+        });
 
-        var children = _libraryManager.GetItemList(new InternalItemsQuery { ParentId = parentId, IncludeItemTypes = [BaseItemKind.Episode] });
+        return SelectNextEpisode(currentEpisode, episodes.OfType<Episode>());
+    }
 
-        var nextEpisode = children
-            .OfType<Episode>()
-            .Where(e => e.IndexNumber.HasValue && e.IndexNumber.Value > currentIndex)
-            .OrderBy(e => e.IndexNumber!.Value)
+    /// <summary>
+    ///     Picks the episode with a file that follows the current one in season and episode order.
+    /// </summary>
+    /// <param name="currentEpisode">The episode being played.</param>
+    /// <param name="seriesEpisodes">The episodes of the same series.</param>
+    /// <returns>The next episode, or <see langword="null" /> when none follows.</returns>
+    internal static Episode? SelectNextEpisode(Episode currentEpisode, IEnumerable<Episode> seriesEpisodes)
+    {
+        if (currentEpisode.IndexNumber is not int currentNumber)
+        {
+            return null;
+        }
+
+        // A file holding several episodes (E01-E02) is followed by the episode after its last one.
+        int lastNumber = Math.Max(currentNumber, currentEpisode.IndexNumberEnd ?? currentNumber);
+        int? season = currentEpisode.ParentIndexNumber;
+        return seriesEpisodes
+            .Where(episode => episode.Id != currentEpisode.Id
+                && !episode.IsVirtualItem
+                && !string.IsNullOrEmpty(episode.Path)
+                && episode.IndexNumber.HasValue
+                // Episodes without a season number only follow one another.
+                && episode.ParentIndexNumber.HasValue == season.HasValue
+                && (episode.ParentIndexNumber == season
+                    ? episode.IndexNumber > lastNumber
+                    : episode.ParentIndexNumber > season))
+            .OrderBy(episode => episode.ParentIndexNumber)
+            .ThenBy(episode => episode.IndexNumber)
+            // The same episode can exist in several libraries; prefer the one of the series being played.
+            .ThenBy(episode => episode.SeriesId == currentEpisode.SeriesId ? 0 : 1)
+            .ThenBy(episode => episode.Path, StringComparer.Ordinal)
             .FirstOrDefault();
-
-        return nextEpisode;
     }
 
     /// <summary>

@@ -8,6 +8,7 @@ using Jellyfin.Plugin.AssSubsetter.Configuration;
 using Jellyfin.Plugin.AssSubsetter.Models;
 using Jellyfin.Plugin.AssSubsetter.ScheduledTasks;
 using Jellyfin.Plugin.AssSubsetter.Services;
+using Jellyfin.Plugin.AssSubsetter.Tests.Services;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -22,6 +23,7 @@ public sealed class LibraryScanTrackerTests : IDisposable
     private readonly Mock<ILibraryManager> _mockLibraryManager;
     private readonly Mock<SubtitleCacheService> _mockCacheService;
     private readonly PluginConfiguration _config;
+    private readonly RecordedSubtitleStreams _subtitles = new();
     private readonly LibraryScanTracker _tracker;
 
     public LibraryScanTrackerTests()
@@ -36,7 +38,7 @@ public sealed class LibraryScanTrackerTests : IDisposable
             (Func<PluginConfiguration>)(() => _config), null!, null!, _tempDataPath, new NullLogger<SubtitleCacheService>());
 
         _tracker = new LibraryScanTracker(
-            _mockLibraryManager.Object, _mockCacheService.Object, () => _config, new NullLogger<LibraryScanTracker>());
+            _mockLibraryManager.Object, _mockCacheService.Object, _subtitles.Resolver, () => _config, new NullLogger<LibraryScanTracker>());
     }
 
     [Fact]
@@ -50,6 +52,7 @@ public sealed class LibraryScanTrackerTests : IDisposable
         await File.WriteAllTextAsync(assPath, "ass data", TestContext.Current.CancellationToken);
 
         var video = new Video { Id = itemId, Path = videoPath };
+        _subtitles.Record(itemId, assPath);
 
         await _tracker.StartAsync(TestContext.Current.CancellationToken);
 
@@ -73,6 +76,7 @@ public sealed class LibraryScanTrackerTests : IDisposable
         await File.WriteAllTextAsync(videoPath, "video", TestContext.Current.CancellationToken);
         await File.WriteAllTextAsync(zhPath, "zh", TestContext.Current.CancellationToken);
         await File.WriteAllTextAsync(enPath, "en", TestContext.Current.CancellationToken);
+        _subtitles.Record(itemId, zhPath, enPath);
 
         int callCount = 0;
         var allProcessed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -111,6 +115,7 @@ public sealed class LibraryScanTrackerTests : IDisposable
         await File.WriteAllTextAsync(videoPath, "video", TestContext.Current.CancellationToken);
         await File.WriteAllTextAsync(failingPath, "fail", TestContext.Current.CancellationToken);
         await File.WriteAllTextAsync(remainingPath, "continue", TestContext.Current.CancellationToken);
+        _subtitles.Record(itemId, failingPath, remainingPath);
 
         var remainingProcessed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         _mockCacheService
@@ -251,7 +256,9 @@ public sealed class LibraryScanTrackerTests : IDisposable
         string videoPath = Path.Join(_tempDataPath, name + ".mkv");
         await File.WriteAllTextAsync(videoPath, "video", TestContext.Current.CancellationToken);
         await File.WriteAllTextAsync(Path.ChangeExtension(videoPath, ".ass"), "ass", TestContext.Current.CancellationToken);
-        return new Video { Id = Guid.NewGuid(), Path = videoPath };
+        var video = new Video { Id = Guid.NewGuid(), Path = videoPath };
+        _subtitles.Record(video.Id, Path.ChangeExtension(videoPath, ".ass"));
+        return video;
     }
 
     // Holds the consumer inside this item until the returned source completes.

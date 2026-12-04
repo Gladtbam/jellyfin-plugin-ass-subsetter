@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.AssSubsetter.Services;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
@@ -81,6 +82,41 @@ public sealed class SubtitleStreamResolverTests : IDisposable
         Assert.Null(result);
     }
 
+    [Fact]
+    public async Task GetExternalAssPaths_ShouldListTheExternalAssFilesJellyfinRecordedInEverySource()
+    {
+        var mediaSourceManager = new Mock<IMediaSourceManager>();
+        var resolver = new SubtitleStreamResolver(mediaSourceManager.Object);
+        var video = new Video { Id = Guid.NewGuid(), Path = Path.Join(_tempPath, "Ep1.mkv") };
+        // Jellyfin finds these regardless of extension case or folder; none matches the "Ep1*.ass" file name pattern.
+        string upperCase = await CreateFileAsync("Ep1.zh.ASS");
+        string inFolder = await CreateFileAsync(Path.Join("Subs", "Episode One.en.ass"));
+        string otherVersion = await CreateFileAsync("Ep1 - 4K.ass");
+        // A file of another episode that a "Ep1*.ass" pattern would match, which Jellyfin did not record for this video.
+        await CreateFileAsync("Ep10.ass");
+        string legacyOutput = await CreateFileAsync("Ep1.subsetted.ass");
+        string srt = await CreateFileAsync("Ep1.srt");
+        mediaSourceManager
+            .Setup(manager => manager.GetStaticMediaSources(video, false, It.IsAny<User>()))
+            .Returns(
+            [
+                CreateMediaSource(
+                    new MediaStream { Type = MediaStreamType.Subtitle, Index = 0, IsExternal = false, Path = video.Path },
+                    new MediaStream { Type = MediaStreamType.Subtitle, Index = 1, IsExternal = true, Path = upperCase },
+                    new MediaStream { Type = MediaStreamType.Subtitle, Index = 2, IsExternal = true, Path = inFolder },
+                    new MediaStream { Type = MediaStreamType.Subtitle, Index = 3, IsExternal = true, Path = legacyOutput },
+                    new MediaStream { Type = MediaStreamType.Subtitle, Index = 4, IsExternal = true, Path = srt },
+                    new MediaStream { Type = MediaStreamType.Subtitle, Index = 5, IsExternal = true, Path = Path.Join(_tempPath, "missing.ass") }),
+                CreateMediaSource(
+                    new MediaStream { Type = MediaStreamType.Subtitle, Index = 1, IsExternal = true, Path = upperCase },
+                    new MediaStream { Type = MediaStreamType.Subtitle, Index = 2, IsExternal = true, Path = otherVersion })
+            ]);
+
+        IReadOnlyList<string> result = resolver.GetExternalAssPaths(video);
+
+        Assert.Equal([upperCase, inFolder, otherVersion], result);
+    }
+
     public void Dispose()
     {
         Directory.Delete(_tempPath, true);
@@ -89,6 +125,7 @@ public sealed class SubtitleStreamResolverTests : IDisposable
     private async Task<string> CreateFileAsync(string fileName)
     {
         string path = Path.Join(_tempPath, fileName);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         await File.WriteAllTextAsync(path, "subtitle", TestContext.Current.CancellationToken);
         return path;
     }
