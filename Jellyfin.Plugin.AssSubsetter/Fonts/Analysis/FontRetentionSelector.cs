@@ -92,8 +92,7 @@ public sealed class FontRetentionSelector
         FontRetentionFile[] ordered =
         [
             .. files.Values
-                .OrderByDescending(file => scores[file.FileId].Total)
-                .ThenByDescending(file => file.DirectoryPolicy.HasFlag(FontDirectoryPolicy.Preferred))
+                .OrderByDescending(file => Rank(scores[file.FileId], file.DirectoryPolicy))
                 .ThenByDescending(file => potential[file.FileId].Bytes)
                 .ThenByDescending(file => potential[file.FileId].Count)
                 .ThenBy(file => file.NormalizedPath, StringComparer.Ordinal)
@@ -155,7 +154,7 @@ public sealed class FontRetentionSelector
                                     && !handled.Contains(other.FileId)
                                     && !retained.Contains(other.FileId)
                                     && !quarantined.Contains(other.FileId)
-                                    && scores[candidate.FileId].Total >= scores[other.FileId].Total
+                                    && Rank(scores[candidate.FileId], candidate.DirectoryPolicy).CompareTo(Rank(scores[other.FileId], other.DirectoryPolicy)) >= 0
                                     && IsSafeToQuarantine(other)
                                     && CanReplaceFile(candidate, other, relationsByPair))
                     .OrderByDescending(other => other.Size)
@@ -300,14 +299,12 @@ public sealed class FontRetentionSelector
             for (int faceIndex = 0; faceIndex < target.Faces.Count; faceIndex++)
             {
                 FontRetentionFace targetFace = target.Faces[faceIndex];
+                var targetRank = Rank(scores[target.FileId], target.DirectoryPolicy);
                 int[] eligible =
                 [
                     .. Enumerable.Range(0, component.Length)
                         .Where(candidateIndex => candidateIndex != targetIndex
-                                                 && scores[component[candidateIndex].FileId].Total >= scores[target.FileId].Total
-                                                 && (scores[component[candidateIndex].FileId].Total > scores[target.FileId].Total
-                                                     || !target.DirectoryPolicy.HasFlag(FontDirectoryPolicy.Preferred)
-                                                     || component[candidateIndex].DirectoryPolicy.HasFlag(FontDirectoryPolicy.Preferred))
+                                                 && Rank(scores[component[candidateIndex].FileId], component[candidateIndex].DirectoryPolicy).CompareTo(targetRank) >= 0
                                                  && component[candidateIndex].Faces.Any(candidateFace =>
                                                      string.Equals(candidateFace.Technology, targetFace.Technology, StringComparison.Ordinal)
                                                      && CanReplaceFace(candidateFace.FaceId, targetFace.FaceId, relations)))
@@ -318,11 +315,8 @@ public sealed class FontRetentionSelector
                     continue;
                 }
 
-                int bestScore = eligible.Max(index => scores[component[index].FileId].Total);
-                bool preferred = eligible.Any(index => scores[component[index].FileId].Total == bestScore
-                    && component[index].DirectoryPolicy.HasFlag(FontDirectoryPolicy.Preferred));
-                foreach (int candidateIndex in eligible.Where(index => scores[component[index].FileId].Total == bestScore
-                    && (!preferred || component[index].DirectoryPolicy.HasFlag(FontDirectoryPolicy.Preferred))))
+                var bestRank = eligible.Max(index => Rank(scores[component[index].FileId], component[index].DirectoryPolicy));
+                foreach (int candidateIndex in eligible.Where(index => Rank(scores[component[index].FileId], component[index].DirectoryPolicy) == bestRank))
                 {
                     faceReplacements[targetIndex][faceIndex] |= 1 << candidateIndex;
                 }
@@ -421,11 +415,12 @@ public sealed class FontRetentionSelector
         for (int faceIndex = 0; faceIndex < target.Faces.Count; faceIndex++)
         {
             FontRetentionFace targetFace = target.Faces[faceIndex];
+            var targetRank = Rank(scores[target.FileId], target.DirectoryPolicy);
             FontRetentionFile[] eligible =
             [
                 .. files.Where(file => file.FileId != target.FileId
                                        && !quarantined.Contains(file.FileId)
-                                       && scores[file.FileId].Total >= scores[target.FileId].Total
+                                       && Rank(scores[file.FileId], file.DirectoryPolicy).CompareTo(targetRank) >= 0
                                        && file.Faces.Any(face => string.Equals(face.Technology, targetFace.Technology, StringComparison.Ordinal)
                                                                  && CanReplaceFace(face.FaceId, targetFace.FaceId, relations)))
             ];
@@ -434,10 +429,8 @@ public sealed class FontRetentionSelector
                 return null;
             }
 
-            int quality = eligible.Max(file => scores[file.FileId].Total);
-            eligible = [.. eligible.Where(file => scores[file.FileId].Total == quality)];
-            bool hasPreferred = eligible.Any(file => file.DirectoryPolicy.HasFlag(FontDirectoryPolicy.Preferred));
-            foreach (FontRetentionFile file in eligible.Where(file => !hasPreferred || file.DirectoryPolicy.HasFlag(FontDirectoryPolicy.Preferred)))
+            var bestRank = eligible.Max(file => Rank(scores[file.FileId], file.DirectoryPolicy));
+            foreach (FontRetentionFile file in eligible.Where(file => Rank(scores[file.FileId], file.DirectoryPolicy) == bestRank))
             {
                 candidates[file.FileId] = candidates.GetValueOrDefault(file.FileId) | (1UL << faceIndex);
             }
@@ -572,6 +565,13 @@ public sealed class FontRetentionSelector
         return files;
     }
 
+    /// <summary>Ranks a retention candidate: font quality first, then a preferred directory, then modification-time recency.</summary>
+    /// <param name="score">The candidate's retention score.</param>
+    /// <param name="policy">The candidate's directory policy.</param>
+    /// <returns>A key that orders better candidates higher.</returns>
+    internal static (int Quality, bool Preferred, int Modified) Rank(RetentionScore score, FontDirectoryPolicy policy)
+        => (score.Total - score.Modified, policy.HasFlag(FontDirectoryPolicy.Preferred), score.Modified);
+
     private static RetentionScore ScoreFile(FontRetentionFile file, decimal? newestVersion, DateTimeOffset newestModified)
     {
         RetentionScore[] faceScores = [.. file.Faces.Select(face => ScoreFace(face, newestVersion))];
@@ -672,7 +672,7 @@ public sealed class FontRetentionSelector
         FontRetentionFile[] removable =
         [
             .. files.Where(other => other.FileId != candidate.FileId
-                                    && scores[candidate.FileId].Total >= scores[other.FileId].Total
+                                    && Rank(scores[candidate.FileId], candidate.DirectoryPolicy).CompareTo(Rank(scores[other.FileId], other.DirectoryPolicy)) >= 0
                                     && IsSafeToQuarantine(other)
                                     && CanReplaceFile(candidate, other, relations))
         ];
@@ -786,8 +786,7 @@ public sealed class FontRetentionSelector
             }
 
             long selected = component
-                .OrderByDescending(fileId => scores[fileId].Total)
-                .ThenByDescending(fileId => files[fileId].DirectoryPolicy.HasFlag(FontDirectoryPolicy.Preferred))
+                .OrderByDescending(fileId => Rank(scores[fileId], files[fileId].DirectoryPolicy))
                 .ThenByDescending(fileId => potential[fileId].Bytes)
                 .ThenByDescending(fileId => potential[fileId].Count)
                 .ThenBy(fileId => files[fileId].NormalizedPath, StringComparer.Ordinal)

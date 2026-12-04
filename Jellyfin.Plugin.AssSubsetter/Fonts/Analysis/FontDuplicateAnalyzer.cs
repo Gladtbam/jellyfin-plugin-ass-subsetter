@@ -299,8 +299,14 @@ public sealed class FontDuplicateAnalyzer
     private static FontFaceAnalysisRecord[] BuildFaceScores(IReadOnlyDictionary<long, FontFaceEvidence> faces, DirectoryPolicySnapshot policy)
     {
         IReadOnlyDictionary<long, RetentionScore> scores = FontRetentionSelector.ScoreFaces(policy);
-        Dictionary<string, int> best = faces.Values.GroupBy(RuntimeIdentity, StringComparer.Ordinal)
-            .ToDictionary(group => group.Key, group => group.Max(face => scores[face.FaceId].Total), StringComparer.Ordinal);
+        Dictionary<long, FontDirectoryPolicy> directoryPolicies = policy.Files
+            .SelectMany(file => file.Faces.Select(face => (face.FaceId, file.DirectoryPolicy)))
+            .ToDictionary(pair => pair.FaceId, pair => pair.DirectoryPolicy);
+        Dictionary<string, (int Quality, bool Preferred, int Modified)> best = faces.Values.GroupBy(RuntimeIdentity, StringComparer.Ordinal)
+            .ToDictionary(
+                group => group.Key,
+                group => group.Max(face => FontRetentionSelector.Rank(scores[face.FaceId], directoryPolicies[face.FaceId])),
+                StringComparer.Ordinal);
         return
         [
             .. policy.Files.SelectMany(file => file.Faces.Select(face =>
@@ -312,7 +318,7 @@ public sealed class FontDuplicateAnalyzer
                     FileId = file.FileId,
                     RetentionScore = scores[face.FaceId].Total,
                     IsRuntimePreferred = (evidence.IsDeepEvidenceComplete || evidence.IsMappingOnlyEvidence)
-                        && scores[face.FaceId].Total == best[RuntimeIdentity(evidence)],
+                        && FontRetentionSelector.Rank(scores[face.FaceId], file.DirectoryPolicy) == best[RuntimeIdentity(evidence)],
                     ScoreJson = JsonSerializer.Serialize(scores[face.FaceId], _jsonOptions),
                     VerificationJson = JsonSerializer.Serialize(face.Quality.Verification, _jsonOptions)
                 };

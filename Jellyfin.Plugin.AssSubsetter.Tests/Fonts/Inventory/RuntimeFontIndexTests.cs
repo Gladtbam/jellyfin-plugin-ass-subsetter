@@ -83,15 +83,17 @@ public sealed class RuntimeFontIndexTests
     }
 
     [Fact]
-    public void Find_ShouldRankQualityBeforePreferredDirectory()
+    public void Find_ShouldFollowAnalysisPreferenceBeforeRawScore()
     {
-        var quality = new RuntimeFontFace(1, "/fonts/quality.ttf", 0, "Example", "Regular", ["Example"], 400, 5, 0, false, false, "TrueType", 70, false);
-        var preferred = new RuntimeFontFace(2, "/fonts/preferred.ttf", 0, "Example", "Regular", ["Example"], 400, 5, 0, false, false, "TrueType", 10, true);
-        var index = new RuntimeFontIndex([quality, preferred]);
+        // Analysis already ranks copies of one font by quality, then preferred directory, then recency;
+        // the newer copy's higher raw score is only its modification-time bonus.
+        var newer = new RuntimeFontFace(1, "/fonts/newer.ttf", 0, "Example", "Regular", ["Example"], 400, 5, 0, false, false, "TrueType", 95, false);
+        var preferred = new RuntimeFontFace(2, "/fonts/preferred.ttf", 0, "Example", "Regular", ["Example"], 400, 5, 0, false, false, "TrueType", 90, true);
+        var index = new RuntimeFontIndex([newer, preferred]);
 
         RuntimeFontFace? result = index.Find(new FontDescriptor("Example", 400, false, false));
 
-        Assert.Equal(1, result?.FaceId);
+        Assert.Equal(2, result?.FaceId);
     }
 
     [Fact]

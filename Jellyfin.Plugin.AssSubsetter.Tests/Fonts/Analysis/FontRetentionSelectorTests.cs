@@ -195,6 +195,47 @@ public sealed class FontRetentionSelectorTests
     }
 
     [Fact]
+    public void Select_ShouldPreferPreferredDirectoryOverNewerIdenticalCopy()
+    {
+        DirectoryPolicySnapshot snapshot = Snapshot(
+            File(1, "newer.ttf", 100, Face(1)) with { ModifiedUtc = DateTimeOffset.UnixEpoch.AddDays(1) },
+            File(2, "preferred.ttf", 100, Face(2), FontDirectoryPolicy.Preferred));
+
+        RetentionPlan plan = _selector.Select([BothDirections(1, 2)], snapshot);
+
+        RetentionFileDecision kept = Assert.Single(plan.RetainedFiles);
+        Assert.Equal(2, kept.FileId);
+        Assert.True(kept.IsRuntimePreferred);
+        Assert.Equal(1, Assert.Single(plan.QuarantineFiles).FileId);
+    }
+
+    [Fact]
+    public void Select_ShouldPreferPreferredCollectionOverNewerIdenticalCollection()
+    {
+        DirectoryPolicySnapshot snapshot = Snapshot(
+            File(1, "newer.ttc", 200, [Face(1), Face(2)], FontDirectoryPolicy.None) with { ModifiedUtc = DateTimeOffset.UnixEpoch.AddDays(1) },
+            File(2, "preferred.ttc", 200, [Face(3), Face(4)], FontDirectoryPolicy.Preferred));
+
+        RetentionPlan plan = _selector.Select([BothDirections(1, 3), BothDirections(2, 4)], snapshot);
+
+        Assert.Equal(2, Assert.Single(plan.RetainedFiles).FileId);
+        Assert.Equal(1, Assert.Single(plan.QuarantineFiles).FileId);
+    }
+
+    [Fact]
+    public void Select_ShouldKeepHigherQualityCopyOverPreferredDirectory()
+    {
+        DirectoryPolicySnapshot snapshot = Snapshot(
+            File(1, "complete.ttf", 100, Face(1)),
+            File(2, "preferred.ttf", 100, Face(2, completeSignals: false), FontDirectoryPolicy.Preferred) with { ModifiedUtc = DateTimeOffset.UnixEpoch.AddDays(1) });
+
+        RetentionPlan plan = _selector.Select([BothDirections(1, 2)], snapshot);
+
+        Assert.Equal(1, Assert.Single(plan.RetainedFiles).FileId);
+        Assert.Equal(2, Assert.Single(plan.QuarantineFiles).FileId);
+    }
+
+    [Fact]
     public void Select_ShouldChooseQualityBeforeReclaimableBytes()
     {
         DirectoryPolicySnapshot snapshot = Snapshot(

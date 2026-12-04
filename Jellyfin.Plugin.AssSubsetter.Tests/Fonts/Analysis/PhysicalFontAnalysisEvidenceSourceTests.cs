@@ -544,6 +544,49 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Analyze_ShouldPreferPreferredDirectoryOverNewerIdenticalCopy(bool sqlite)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ass-runtime-preferred-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            CancellationToken token = TestContext.Current.CancellationToken;
+            var paths = new FontStoragePaths(root, Path.Combine(root, "catalog.db"), Path.Combine(root, "quarantine"), Path.Combine(root, "manifests"));
+            await using var database = new FontDatabase(paths);
+            IFontRepository repository = sqlite ? new SqliteFontRepository(database) : new InMemoryFontRepository();
+            await repository.InitializeAsync(token);
+            FontFileRecord preferred = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create());
+            FontFileRecord newer = await WriteDataAsync(root, "right.ttf", GeneratedAnalysisFont.Create());
+            long generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], token);
+            await repository.WriteInventoryAsync(generation,
+            [
+                preferred with { GenerationId = generation, DirectoryPolicy = FontDirectoryPolicy.Custom | FontDirectoryPolicy.Preferred },
+                newer with { GenerationId = generation, DirectoryPolicy = FontDirectoryPolicy.Custom, ModifiedUtc = preferred.ModifiedUtc.AddMinutes(1) }
+            ], token);
+            var analyzer = new FontDuplicateAnalyzer(SourceWithPassingExternalNativeChecks(repository), new FontRelationshipClassifier(), new FontRetentionSelector(), TimeProvider.System);
+
+            AnalysisBatch analysis = await analyzer.AnalyzeAsync(generation, null, token);
+            analysis = await repository.PublishAnalysisAsync(analysis, token);
+            IReadOnlyList<RuntimeFontFace> faces = await repository.LoadPublishedRuntimeFacesAsync(token);
+            RuntimeFontFace preferredFace = faces.Single(face => face.Path == preferred.Path);
+            RuntimeFontFace newerFace = faces.Single(face => face.Path == newer.Path);
+
+            Assert.True(newerFace.RetentionScore > preferredFace.RetentionScore); // Only the modification-time bonus differs.
+            Assert.True(preferredFace.IsRuntimePreferred);
+            Assert.False(newerFace.IsRuntimePreferred);
+            DuplicateGroupMemberRecord candidate = Assert.Single(Assert.Single(analysis.Groups).Members, member => member.Decision == DuplicateGroupMemberDecision.QuarantineCandidate);
+            Assert.Equal(newerFace.FaceId, candidate.FaceId);
+            Assert.Equal(preferred.Path, new RuntimeFontIndex(faces).Find(new FontDescriptor(preferredFace.FamilyName, null, false, false))!.Path);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
     [InlineData("valid", true, true)]
     [InlineData("checksum", false, true)]
     [InlineData("embedding", true, false)]

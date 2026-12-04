@@ -113,8 +113,10 @@ public sealed class RuntimeFontIndex
             .ThenBy(face => Math.Abs(face.Weight - requestedWeight))
             .ThenBy(face => Math.Abs(face.Width - 5))
             .ThenBy(face => StylePenalty(face, descriptor, requestedWeight))
-            .ThenByDescending(face => face.RetentionScore)
+            // The preferred flag already ranks copies of one font by quality, preferred directory, then recency,
+            // so it comes before the raw score, which includes the modification-time bonus.
             .ThenByDescending(face => face.IsRuntimePreferred)
+            .ThenByDescending(face => face.RetentionScore)
             .ThenBy(face => face.Path, StringComparer.Ordinal)
             .ThenBy(face => face.FaceIndex)
             .FirstOrDefault();
