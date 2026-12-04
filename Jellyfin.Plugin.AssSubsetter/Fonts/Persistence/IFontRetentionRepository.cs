@@ -7,7 +7,7 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 /// <summary>Prunes obsolete data and maintains the catalog's on-disk storage.</summary>
 public interface IFontRetentionRepository
 {
-    /// <summary>Deletes superseded inventory and abandoned staged inventory that have no retained report or rename plan.</summary>
+    /// <summary>Deletes superseded inventory and abandoned staged inventory that have no retained report.</summary>
     /// <param name="publishedGenerationRetentionCount">Number of recent published generations to keep; zero retains them all.</param>
     /// <param name="abandonedBeforeUtc">Building generations created before this UTC instant can be removed.</param>
     /// <param name="progress">Reports completed generation deletions from zero through one hundred.</param>

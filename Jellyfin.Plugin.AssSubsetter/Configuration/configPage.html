@@ -198,7 +198,7 @@
                 <div class="inputContainer">
                     <label class="inputLabel inputLabelUnfocused" for="FontHistoryRetentionCount" data-i18n="fontHistoryRetention">Analysis reports and inventory generations to retain</label>
                     <input id="FontHistoryRetentionCount" name="FontHistoryRetentionCount" type="number" is="emby-input" min="0" max="2147483647" step="1" required/>
-                    <div class="fieldDescription" data-i18n="descFontHistoryRetention">Keep the latest N analysis reports and their published inventory generations. Set to 0 to retain all. The current inventory and data needed by active operations or plans remain protected.</div>
+                    <div class="fieldDescription" data-i18n="descFontHistoryRetention">Keep the latest N analysis reports and their published inventory generations. Set to 0 to retain all. The current inventory, its analysis report, and reports referenced by pending or running operations are never removed.</div>
                 </div>
 
                 <div role="group" aria-labelledby="ScheduledFontMaintenanceLabel">
@@ -266,7 +266,7 @@
                         <input id="EnableAutoScanProcessing" name="EnableAutoScanProcessing" type="checkbox" is="emby-checkbox"/>
                         <span data-i18n="enableAutoScan">Enable Auto Scan Processing</span>
                     </label>
-                    <div class="fieldDescription checkboxFieldDescription" data-i18n="descAutoScan">When enabled, new videos added to the media library will automatically have their subtitles pre-processed in the background.</div>
+                    <div class="fieldDescription checkboxFieldDescription" data-i18n="descAutoScan">When enabled, the external ASS subtitles of videos added to or updated in the media library (for example after file probing or a metadata refresh) are pre-processed in the background.</div>
                 </div>
 
                 <div class="checkboxContainer checkboxContainer-withDescription">
