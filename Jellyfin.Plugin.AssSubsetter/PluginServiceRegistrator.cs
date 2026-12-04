@@ -36,6 +36,9 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         // Register libass native library resolver for ASS to SUP conversion
         LibassNative.RegisterResolver();
 
+        // Registered first so later services find Jellyfin's own FFmpeg before falling back to guesses.
+        serviceCollection.AddHostedService<JellyfinFfmpegPathStartupService>();
+
         serviceCollection.AddSingleton<Func<PluginConfiguration>>(() => Plugin.Instance!.Configuration);
         serviceCollection.AddSingleton(_ => Plugin.Instance!.StoragePaths);
         serviceCollection.AddSingleton(TimeProvider.System);

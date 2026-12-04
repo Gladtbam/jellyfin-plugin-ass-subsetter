@@ -1,4 +1,6 @@
 using Jellyfin.Plugin.AssSubsetter.Native;
+using MediaBrowser.Controller.MediaEncoding;
+using Moq;
 
 namespace Jellyfin.Plugin.AssSubsetter.Tests.Native;
 
@@ -49,5 +51,64 @@ public class FfmpegLocatorTests
         string? result = FfmpegLocator.FindPath("--ffmpeg=/missing/ffmpeg", ["server"], _ => false);
 
         Assert.Null(result);
+    }
+
+    [Fact]
+    public void ResolveJellyfinEncoderPath_ShouldUseAnExistingFilePath()
+    {
+        string encoder = Path.Join(Path.GetTempPath(), "custom-ffmpeg", "ffmpeg");
+
+        string? result = FfmpegLocator.ResolveJellyfinEncoderPath(encoder, null, path => path == encoder);
+
+        Assert.Equal(encoder, result);
+    }
+
+    [Fact]
+    public void ResolveJellyfinEncoderPath_ShouldResolveABareNameOnPath()
+    {
+        string first = Path.Join(Path.GetTempPath(), "first-bin");
+        string second = Path.Join(Path.GetTempPath(), "second-bin");
+        string expected = Path.Join(second, "ffmpeg");
+
+        string? result = FfmpegLocator.ResolveJellyfinEncoderPath("ffmpeg", $"{first}{Path.PathSeparator}{second}", path => path == expected);
+
+        Assert.Equal(expected, result);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("/missing/ffmpeg")]
+    [InlineData("ffmpeg")]
+    public void ResolveJellyfinEncoderPath_ShouldReturnNull_WhenJellyfinHasNoUsableEncoder(string? encoder)
+    {
+        string? result = FfmpegLocator.ResolveJellyfinEncoderPath(encoder, Path.GetTempPath(), _ => false);
+
+        Assert.Null(result);
+    }
+
+    [Fact]
+    public async Task StartupService_ShouldMakeJellyfinsEncoderTheFirstChoice()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        string encoder = Path.Join(Path.GetTempPath(), "jellyfin-ffmpeg-" + Guid.NewGuid().ToString("N"));
+        await File.WriteAllTextAsync(encoder, string.Empty, token);
+        var mediaEncoder = new Mock<IMediaEncoder>();
+        mediaEncoder.SetupGet(value => value.EncoderPath).Returns(encoder);
+        var service = new JellyfinFfmpegPathStartupService(mediaEncoder.Object);
+        try
+        {
+            await service.StartAsync(token);
+
+            Assert.Equal(encoder, FfmpegLocator.FindPath());
+        }
+        finally
+        {
+            await service.StopAsync(token);
+            File.Delete(encoder);
+        }
+
+        Assert.NotEqual(encoder, FfmpegLocator.FindPath());
     }
 }
