@@ -6,6 +6,7 @@ using Jellyfin.Plugin.AssSubsetter.Configuration;
 using Jellyfin.Plugin.AssSubsetter.Core;
 using Jellyfin.Plugin.AssSubsetter.Helpers;
 using Jellyfin.Plugin.AssSubsetter.Services;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Moq.Protected;
@@ -359,6 +360,131 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
         await lifetime.StopAsync(TestContext.Current.CancellationToken);
         Assert.Equal(0, lifetime.ActiveBackgroundConversionCount);
         Assert.Equal(2, startedCount);
+    }
+
+    [Fact]
+    public async Task GetOrGenerateSubtitleAsync_ShouldWaitForSup_WhenWaitIsEnabled()
+    {
+        _config.WaitForSupConversion = true;
+        string source = Path.Join(_tempDataPath, "wait_for_sup.ass");
+        await File.WriteAllTextAsync(source, "plain", TestContext.Current.CancellationToken);
+        string supPath = Path.Join(_customCachePath, "generated.sup");
+        var service = new Mock<SubtitleCacheService>(
+            (Func<PluginConfiguration>)(() => _config), null!, null!, _customCachePath, NullLogger<SubtitleCacheService>.Instance)
+        {
+            CallBase = true
+        };
+        using var lifetime = service.Object;
+        service.Protected().Setup<Task<string>>(
+            "GetOrGenerateSupAsync",
+            ItExpr.IsAny<Guid>(),
+            ItExpr.IsAny<string>(),
+            ItExpr.IsAny<int>(),
+            ItExpr.IsAny<int>(),
+            ItExpr.IsAny<CancellationToken>())
+            .ReturnsAsync(supPath);
+
+        var result = await lifetime.GetOrGenerateSubtitleAsync(Guid.NewGuid(), source, 1920, 1080, TestContext.Current.CancellationToken);
+
+        Assert.Equal(supPath, result.Path);
+        Assert.True(result.IsReady);
+        Assert.Equal("application/octet-stream", result.ContentType);
+        Assert.Equal(0, lifetime.ActiveBackgroundConversionCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GetOrGenerateSubtitleAsync_ShouldApplyConfiguredFallback_WhenWaitedSupConversionFails(bool fallbackEnabled)
+    {
+        _config.WaitForSupConversion = true;
+        _config.FallbackToOriginalOnError = fallbackEnabled;
+        string source = Path.Join(_tempDataPath, "waited_failure.ass");
+        await File.WriteAllTextAsync(source, "plain", TestContext.Current.CancellationToken);
+
+        // The fixture service has no converter, so the waited conversion fails.
+        var result = await _cacheService.GetOrGenerateSubtitleAsync(Guid.NewGuid(), source, 1920, 1080, TestContext.Current.CancellationToken);
+
+        Assert.Equal(fallbackEnabled ? source : string.Empty, result.Path);
+        Assert.False(result.IsReady);
+        Assert.Equal(0, _cacheService.ActiveBackgroundConversionCount);
+    }
+
+    [Fact]
+    public async Task GetOrGenerateSubtitleAsync_ShouldReturnOriginalOnCacheMiss_EvenWhenFallbackIsDisabled()
+    {
+        // A cache miss is not an error, so only the wait setting decides what the caller receives.
+        _config.FallbackToOriginalOnError = false;
+        var service = new Mock<SubtitleCacheService>(
+            (Func<PluginConfiguration>)(() => _config), null!, null!, _customCachePath, NullLogger<SubtitleCacheService>.Instance)
+        {
+            CallBase = true
+        };
+        using var lifetime = service.Object;
+        service.Protected().Setup<Task<string>>(
+            "GetOrGenerateSupAsync",
+            ItExpr.IsAny<Guid>(),
+            ItExpr.IsAny<string>(),
+            ItExpr.IsAny<int>(),
+            ItExpr.IsAny<int>(),
+            ItExpr.IsAny<CancellationToken>())
+            .Returns(async (Guid id, string path, int width, int height, CancellationToken token) =>
+            {
+                await Task.Delay(Timeout.Infinite, token);
+                return string.Empty;
+            });
+        string source = Path.Join(_tempDataPath, "miss_without_fallback.ass");
+        await File.WriteAllTextAsync(source, "plain", TestContext.Current.CancellationToken);
+
+        var result = await lifetime.GetOrGenerateSubtitleAsync(Guid.NewGuid(), source, 1920, 1080, TestContext.Current.CancellationToken);
+
+        Assert.Equal(source, result.Path);
+        Assert.False(result.IsReady);
+        Assert.Equal(1, lifetime.ActiveBackgroundConversionCount);
+        await lifetime.StopAsync(TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task GetOrGenerateSubtitleAsync_ShouldLogWarning_WhenSupQueueIsFull()
+    {
+        var logger = new Mock<ILogger<SubtitleCacheService>>();
+        var service = new Mock<SubtitleCacheService>(
+            (Func<PluginConfiguration>)(() => _config), null!, null!, _customCachePath, logger.Object)
+        {
+            CallBase = true
+        };
+        using var lifetime = service.Object;
+        service.Protected().Setup<Task<string>>(
+            "GetOrGenerateSupAsync",
+            ItExpr.IsAny<Guid>(),
+            ItExpr.IsAny<string>(),
+            ItExpr.IsAny<int>(),
+            ItExpr.IsAny<int>(),
+            ItExpr.IsAny<CancellationToken>())
+            .Returns(async (Guid id, string path, int width, int height, CancellationToken token) =>
+            {
+                await Task.Delay(Timeout.Infinite, token);
+                return string.Empty;
+            });
+        string source = Path.Join(_tempDataPath, "queue_full.ass");
+        await File.WriteAllTextAsync(source, "plain", TestContext.Current.CancellationToken);
+
+        // Two running jobs plus 32 pending slots accept at most 34 distinct conversions.
+        for (int index = 0; index < 35; index++)
+        {
+            var result = await lifetime.GetOrGenerateSubtitleAsync(Guid.NewGuid(), source, cancellationToken: TestContext.Current.CancellationToken);
+            Assert.Equal(source, result.Path);
+        }
+
+        logger.Verify(
+            value => value.Log(
+                LogLevel.Warning,
+                It.IsAny<EventId>(),
+                It.Is<It.IsAnyType>((state, _) => $"{state}".Contains("was not scheduled", StringComparison.Ordinal)),
+                It.IsAny<Exception?>(),
+                It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
+            Times.AtLeastOnce());
+        await lifetime.StopAsync(TestContext.Current.CancellationToken);
     }
 
     public void Dispose()

@@ -104,7 +104,8 @@ public class ConfigPageTests
             "EnablePrefetchSubsetting",
             "PrefetchTriggerPercent",
             "FallbackToOriginalOnError",
-            "AssToSupFrameRate"
+            "AssToSupFrameRate",
+            "WaitForSupConversion"
         ];
 
         foreach (string settingName in settingNames)

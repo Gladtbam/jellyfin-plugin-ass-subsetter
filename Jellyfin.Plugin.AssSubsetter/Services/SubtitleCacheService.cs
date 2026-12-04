@@ -176,9 +176,21 @@ public class SubtitleCacheService : IHostedService, IDisposable
 
         if (mode == SubtitleProcessingMode.ConvertToSup)
         {
-            _scheduler.TryEnqueue(
+            if (Config.WaitForSupConversion)
+            {
+                // Only a failed conversion falls back to the original, as configured.
+                string supPath = await GetOrGenerateSupAsync(itemId, originalAssPath, request.Width, request.Height, cancellationToken).ConfigureAwait(false);
+                return string.IsNullOrEmpty(supPath) ? CreateFallback(originalAssPath) : new SubtitleResult(supPath, request.Format.ContentType, true);
+            }
+
+            bool scheduled = _scheduler.TryEnqueue(
                 cachePath,
                 async token => { await GetOrGenerateSupAsync(itemId, originalAssPath, request.Width, request.Height, token).ConfigureAwait(false); });
+            if (!scheduled)
+            {
+                _logger.LogWarning("[AssSubsetter] SUP conversion queue is full or stopping; conversion for item {ItemId} was not scheduled.", itemId);
+            }
+
             return new SubtitleResult(originalAssPath, "text/x-ssa", false);
         }
 

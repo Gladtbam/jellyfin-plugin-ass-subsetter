@@ -133,4 +133,10 @@ public class PluginConfiguration : BasePluginConfiguration
     ///     Higher values produce smoother animations but larger files. Default is 24.
     /// </summary>
     public int AssToSupFrameRate { get; set; }
+
+    /// <summary>
+    ///     Gets or sets a value indicating whether a SUP cache miss waits for the conversion to finish.
+    ///     When false (the default), the original subtitle is returned at once and the SUP file is converted in the background.
+    /// </summary>
+    public bool WaitForSupConversion { get; set; }
 }

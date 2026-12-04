@@ -18,6 +18,7 @@ var i18nStrings = {
         protectedFontDirs: '受保护字体目录',
         preferredFontDirs: '优先字体目录',
         scanFrameRate: '扫描帧率',
+        waitForSupConversion: '未命中缓存时等待 SUP 转码',
         maxCacheSize: '最大缓存容量限制 (MB)',
         fontHistoryRetention: '分析报告及发布代次保留数量',
         fontInventoryScanConcurrency: '库存扫描并发数',
@@ -39,6 +40,7 @@ var i18nStrings = {
         descProtectedFontDirs: '重复字体清理和重命名永远不得修改的附加目录。',
         descPreferredFontDirs: '运行时查找和重复项保留时优先选择的目录。',
         descScanFrameRate: 'ASS 转 SUP 时的渲染采样帧率。值越高动画越流畅但文件越大（推荐值: 24）。视频分辨率从元数据自动获取。',
+        descWaitForSupConversion: '开启后，未命中缓存的字幕请求会等待 SUP 转码完成，可能需要几十秒至数分钟。关闭时会先返回原版字幕，并在后台转码供之后的请求使用。',
         descMaxCacheSize: '处理后的临时字幕缓存文件的最大总体积。达到上限后将自动清理最旧的缓存（推荐值: 1024）。',
         descFontHistoryRetention: '仅保留最近 N 批分析报告及对应发布代次；填 0 表示全部保留。当前库存、进行中操作及有效重命名计划所需数据会受到保护。',
         descFontInventoryScanConcurrency: '同时用于库存扫描和发布前校验。默认值为 4，设为 1 时串行。实际并发数不超过 Jellyfin 进程可用的逻辑处理器数。',
@@ -302,6 +304,7 @@ var i18nStrings = {
         protectedFontDirs: 'Protected Font Directories',
         preferredFontDirs: 'Preferred Font Directories',
         scanFrameRate: 'Scan Frame Rate',
+        waitForSupConversion: 'Wait for SUP Conversion on Cache Miss',
         maxCacheSize: 'Max Cache Size (MB)',
         fontHistoryRetention: 'Analysis reports and inventory generations to retain',
         fontInventoryScanConcurrency: 'Font inventory scan concurrency',
@@ -323,6 +326,7 @@ var i18nStrings = {
         descProtectedFontDirs: 'Additional paths that duplicate cleanup and renaming must never modify.',
         descPreferredFontDirs: 'Paths preferred for runtime lookup and duplicate retention.',
         descScanFrameRate: 'Rendering sampling frame rate during ASS to SUP conversion. Higher values result in smoother animations but larger files (Recommended: 24). Video resolution is automatically fetched from metadata.',
+        descWaitForSupConversion: 'When enabled, a subtitle request that misses the cache waits until the SUP file is converted, which can take from tens of seconds to minutes. When disabled, the original subtitle is returned at once and the SUP file is converted in the background for later requests.',
         descMaxCacheSize: 'The maximum total volume of processed temporary subtitle cache files. Once the limit is reached, the oldest cache will be automatically cleared (Recommended: 1024).',
         descFontHistoryRetention: 'Keep the latest N analysis reports and their published inventory generations. Set to 0 to retain all. The current inventory and data needed by active operations or plans remain protected.',
         descFontInventoryScanConcurrency: 'Applies to inventory scans and validation before publication. The default is 4. Set to 1 for serial processing. Actual concurrency is limited to the number of logical processors available to the Jellyfin process.',
@@ -2796,6 +2800,7 @@ document.querySelector('#AssSubsetterConfigPage').addEventListener('pageshow', f
         document.querySelector('#PrefetchTriggerPercent').value = config.PrefetchTriggerPercent || AssSubsetterConfig.defaults.PrefetchTriggerPercent;
         document.querySelector('#FallbackToOriginalOnError').checked = config.FallbackToOriginalOnError !== false;
         document.querySelector('#AssToSupFrameRate').value = config.AssToSupFrameRate || AssSubsetterConfig.defaults.AssToSupFrameRate;
+        document.querySelector('#WaitForSupConversion').checked = config.WaitForSupConversion === true;
         updateModeVisibility();
         return validateNamingRules();
     }).catch(function (error) {
@@ -2830,6 +2835,7 @@ document.querySelector('#AssSubsetterConfigForm').addEventListener('submit', fun
             config.PrefetchTriggerPercent = parseInt(document.querySelector('#PrefetchTriggerPercent').value || AssSubsetterConfig.defaults.PrefetchTriggerPercent, 10);
             config.FallbackToOriginalOnError = document.querySelector('#FallbackToOriginalOnError').checked;
             config.AssToSupFrameRate = parseInt(document.querySelector('#AssToSupFrameRate').value || AssSubsetterConfig.defaults.AssToSupFrameRate, 10);
+            config.WaitForSupConversion = document.querySelector('#WaitForSupConversion').checked;
 
             return ApiClient.updatePluginConfiguration(AssSubsetterConfig.pluginUniqueId, config).then(function (result) {
                 Dashboard.processPluginConfigurationUpdateResult(result);

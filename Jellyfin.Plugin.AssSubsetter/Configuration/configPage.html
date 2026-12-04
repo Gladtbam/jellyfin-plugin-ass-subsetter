@@ -180,6 +180,13 @@
                         <input id="AssToSupFrameRate" name="AssToSupFrameRate" type="number" is="emby-input" min="10" max="60" required/>
                         <div class="fieldDescription" data-i18n="descScanFrameRate">Rendering sampling frame rate during ASS to SUP conversion. Higher values result in smoother animations but larger files (Recommended: 24). Video resolution is automatically fetched from metadata.</div>
                     </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="WaitForSupConversion" name="WaitForSupConversion" type="checkbox" is="emby-checkbox"/>
+                            <span data-i18n="waitForSupConversion">Wait for SUP Conversion on Cache Miss</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription" data-i18n="descWaitForSupConversion">When enabled, a subtitle request that misses the cache waits until the SUP file is converted, which can take from tens of seconds to minutes. When disabled, the original subtitle is returned at once and the SUP file is converted in the background for later requests.</div>
+                    </div>
                 </div>
 
                 <div class="inputContainer">
