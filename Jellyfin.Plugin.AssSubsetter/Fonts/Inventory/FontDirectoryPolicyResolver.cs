@@ -12,8 +12,6 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 /// </summary>
 public sealed class FontDirectoryPolicyResolver
 {
-    private static readonly char[] _separators = [';', ','];
-
     /// <summary>Initializes a new instance of the <see cref="FontDirectoryPolicyResolver"/> class.</summary>
     /// <param name="customDirectories">Configured scan directories.</param>
     /// <param name="protectedDirectories">Additional directories that maintenance must never modify.</param>
@@ -113,9 +111,30 @@ public sealed class FontDirectoryPolicyResolver
         policies[fullPath] = policies.TryGetValue(fullPath, out DomainPolicy existing) ? existing | policy : policy;
     }
 
-    private static string[] Split(string? paths) => string.IsNullOrWhiteSpace(paths)
-        ? []
-        : paths.Split(_separators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    private static IEnumerable<string> Split(string? paths)
+    {
+        if (string.IsNullOrWhiteSpace(paths))
+        {
+            yield break;
+        }
+
+        const StringSplitOptions Options = StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries;
+        foreach (string entry in paths.Split(';', Options))
+        {
+            // ';' is the documented separator. Older releases also split on ',', so a comma still
+            // separates paths unless the entry as a whole names an existing directory.
+            if (!entry.Contains(',', StringComparison.Ordinal) || Directory.Exists(entry))
+            {
+                yield return entry;
+                continue;
+            }
+
+            foreach (string legacyEntry in entry.Split(',', Options))
+            {
+                yield return legacyEntry;
+            }
+        }
+    }
 
     private static IEnumerable<string> GetPlatformDefaults()
     {

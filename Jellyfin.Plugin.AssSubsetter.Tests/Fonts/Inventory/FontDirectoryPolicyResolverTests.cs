@@ -24,6 +24,34 @@ public sealed class FontDirectoryPolicyResolverTests : IDisposable
     }
 
     [Fact]
+    public void GetPolicy_ShouldKeepExistingDirectoryWithCommaAsOnePath()
+    {
+        string custom = Path.Join(_root, "custom");
+        string protectedFonts = Path.Join(custom, "studio, archive");
+        Directory.CreateDirectory(protectedFonts);
+        var resolver = new FontDirectoryPolicyResolver(custom, protectedFonts, null, includePlatformDefaults: false);
+
+        FontDirectoryPolicy policy = resolver.GetPolicy(Path.Join(protectedFonts, "example.ttf"));
+
+        Assert.True(policy.HasFlag(FontDirectoryPolicy.Protected));
+        Assert.Equal(2, resolver.ConfiguredRoots.Count);
+    }
+
+    [Fact]
+    public void GetPolicy_ShouldStillSplitLegacyCommaSeparatedDirectories()
+    {
+        string first = Path.Join(_root, "first");
+        string second = Path.Join(_root, "second");
+        Directory.CreateDirectory(first);
+        Directory.CreateDirectory(second);
+        var resolver = new FontDirectoryPolicyResolver($"{first},{second}", null, null, includePlatformDefaults: false);
+
+        Assert.Equal(2, resolver.ConfiguredRoots.Count);
+        Assert.True(resolver.GetPolicy(Path.Join(first, "a.ttf")).HasFlag(FontDirectoryPolicy.Custom));
+        Assert.True(resolver.GetPolicy(Path.Join(second, "b.ttf")).HasFlag(FontDirectoryPolicy.Custom));
+    }
+
+    [Fact]
     public void GetPolicy_ShouldProtectWindowsPerUserFontDirectory()
     {
         if (!OperatingSystem.IsWindows())
