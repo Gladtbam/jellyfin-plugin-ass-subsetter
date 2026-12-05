@@ -36,6 +36,14 @@ internal static partial class LibassNative
     internal static partial nint AssLibraryInit();
 
     /// <summary>
+    ///     Gets the loaded libass version.
+    /// </summary>
+    /// <returns>The version encoded like <c>LIBASS_VERSION</c>, for example <c>0x01703000</c>.</returns>
+    [LibraryImport(LibassLibrary, EntryPoint = "ass_library_version")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int AssLibraryVersion();
+
+    /// <summary>
     ///     Destroys a libass library instance.
     /// </summary>
     /// <param name="library">ASS_Library handle to destroy.</param>

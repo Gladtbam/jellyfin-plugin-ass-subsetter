@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 
@@ -25,7 +26,13 @@ internal static class FreeTypeFontVerifier
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int DoneLibraryDelegate(nint library);
 
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void LibraryVersionDelegate(nint library, out int major, out int minor, out int patch);
+
     internal static bool IsAvailable => _native.Value is not null;
+
+    /// <summary>Gets the loaded FreeType version, or <see langword="null"/> when FreeType or its version export is unavailable.</summary>
+    internal static string? NativeVersion => _native.Value?.Version;
 
     internal static unsafe FontVerificationStatus Verify(byte[] data, int faceIndex, InspectedFontFace inspected)
     {
@@ -102,12 +109,18 @@ internal static class FreeTypeFontVerifier
                 && NativeLibrary.TryGetExport(handle, "FT_Done_Face", out var doneFace)
                 && NativeLibrary.TryGetExport(handle, "FT_Done_FreeType", out var doneLibrary))
             {
+                var initLibrary = Marshal.GetDelegateForFunctionPointer<InitDelegate>(init);
+                var doneLibraryDelegate = Marshal.GetDelegateForFunctionPointer<DoneLibraryDelegate>(doneLibrary);
+                var version = NativeLibrary.TryGetExport(handle, "FT_Library_Version", out var libraryVersion)
+                    ? ReadVersion(initLibrary, Marshal.GetDelegateForFunctionPointer<LibraryVersionDelegate>(libraryVersion), doneLibraryDelegate)
+                    : null;
                 return new Bindings(
-                    Marshal.GetDelegateForFunctionPointer<InitDelegate>(init),
+                    initLibrary,
                     Marshal.GetDelegateForFunctionPointer<NewMemoryFaceDelegate>(newFace),
                     Marshal.GetDelegateForFunctionPointer<GetCharIndexDelegate>(getCharIndex),
                     Marshal.GetDelegateForFunctionPointer<DoneFaceDelegate>(doneFace),
-                    Marshal.GetDelegateForFunctionPointer<DoneLibraryDelegate>(doneLibrary));
+                    doneLibraryDelegate,
+                    version);
             }
 
             NativeLibrary.Free(handle);
@@ -116,10 +129,29 @@ internal static class FreeTypeFontVerifier
         return null;
     }
 
+    private static string? ReadVersion(InitDelegate init, LibraryVersionDelegate libraryVersion, DoneLibraryDelegate done)
+    {
+        if (init(out var library) != 0 || library == nint.Zero)
+        {
+            return null;
+        }
+
+        try
+        {
+            libraryVersion(library, out var major, out var minor, out var patch);
+            return string.Create(CultureInfo.InvariantCulture, $"{major}.{minor}.{patch}");
+        }
+        finally
+        {
+            done(library);
+        }
+    }
+
     private sealed record Bindings(
         InitDelegate Init,
         NewMemoryFaceDelegate NewMemoryFace,
         GetCharIndexDelegate GetCharIndex,
         DoneFaceDelegate DoneFace,
-        DoneLibraryDelegate DoneLibrary);
+        DoneLibraryDelegate DoneLibrary,
+        string? Version);
 }

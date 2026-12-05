@@ -16,6 +16,42 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
 {
     private static readonly string[] _nativeLoaderNames = ["skia", "harfbuzz", "freetype", "libass"];
 
+    [Fact]
+    public void DeepEvidenceKey_ShouldNotDependOnRuntimeOrHostKernel()
+    {
+        // A runtime or kernel update would otherwise invalidate every cached result and re-analyse the whole library.
+        var parts = PhysicalFontAnalysisEvidenceSource.DeepEvidenceKey.Split('|');
+
+        Assert.DoesNotContain(System.Runtime.InteropServices.RuntimeInformation.OSDescription, PhysicalFontAnalysisEvidenceSource.DeepEvidenceKey, StringComparison.Ordinal);
+        Assert.DoesNotContain(Environment.Version.ToString(), parts);
+    }
+
+    [Fact]
+    public void DeepEvidenceKey_ShouldIncludeLoadedVerifierVersions()
+    {
+        var parts = PhysicalFontAnalysisEvidenceSource.DeepEvidenceKey.Split('|');
+
+        if (FreeTypeFontVerifier.IsAvailable)
+        {
+            Assert.Matches(@"^\d+\.\d+\.\d+$", FreeTypeFontVerifier.NativeVersion);
+            Assert.Contains(FreeTypeFontVerifier.NativeVersion, parts);
+        }
+        else
+        {
+            Assert.Null(FreeTypeFontVerifier.NativeVersion);
+        }
+
+        if (LibassFontVerifier.IsAvailable)
+        {
+            Assert.Matches("^[0-9a-f]{8}$", LibassFontVerifier.NativeVersion);
+            Assert.Contains(LibassFontVerifier.NativeVersion, parts);
+        }
+        else
+        {
+            Assert.Null(LibassFontVerifier.NativeVersion);
+        }
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(1)]

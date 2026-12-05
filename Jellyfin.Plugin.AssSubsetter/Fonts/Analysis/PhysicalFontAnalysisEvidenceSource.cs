@@ -20,7 +20,19 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 /// <summary>Loads lightweight catalog evidence and reuses versioned deep glyph evidence for unchanged candidate files.</summary>
 public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSource, IFontDeepAnalysisEvidenceSource
 {
-    internal static readonly string DeepEvidenceKey = string.Join('|', "deep-v7", Environment.Version, RuntimeInformation.OSDescription, RuntimeInformation.ProcessArchitecture, typeof(SKTypeface).Assembly.GetName().Version, HarfBuzzSubsetNative.GetNativeVersion(), FreeTypeFontVerifier.IsAvailable, LibassFontVerifier.IsAvailable);
+    // Only the libraries that produce the evidence are part of the key. A runtime or host kernel update leaves the
+    // evidence unchanged, and keying on it would discard every cached result and re-analyse the whole library.
+    internal static readonly string DeepEvidenceKey = string.Join(
+        '|',
+        "deep-v7",
+        RuntimeInformation.ProcessArchitecture,
+        typeof(SKTypeface).Assembly.GetName().Version,
+        HarfBuzzSubsetNative.GetNativeVersion(),
+        FreeTypeFontVerifier.IsAvailable,
+        FreeTypeFontVerifier.NativeVersion,
+        LibassFontVerifier.IsAvailable,
+        LibassFontVerifier.NativeVersion);
+
     internal static readonly string AnalysisCompatibilityKey = FontDuplicateAnalyzer.CurrentEvidenceVersion + "|" + DeepEvidenceKey;
 
     private readonly IFontAnalysisEvidenceRepository _repository;

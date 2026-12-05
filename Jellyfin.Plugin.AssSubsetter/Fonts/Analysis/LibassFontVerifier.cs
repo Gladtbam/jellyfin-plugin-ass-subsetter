@@ -11,9 +11,13 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 internal static class LibassFontVerifier
 {
     private static readonly Lazy<bool> _available = new(CheckAvailability);
+    private static readonly Lazy<string?> _version = new(ReadVersion);
     private static readonly LibassNative.AssLogCallback _silentLog = (_, _, _, _) => { };
 
     internal static bool IsAvailable => _available.Value;
+
+    /// <summary>Gets the loaded libass version, or <see langword="null"/> when libass is unavailable.</summary>
+    internal static string? NativeVersion => _version.Value;
 
     internal static unsafe FontVerificationStatus Verify(byte[] data, InspectedFontFace inspected)
     {
@@ -111,6 +115,23 @@ internal static class LibassFontVerifier
         catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
         {
             return false;
+        }
+    }
+
+    private static string? ReadVersion()
+    {
+        if (!IsAvailable)
+        {
+            return null;
+        }
+
+        try
+        {
+            return LibassNative.AssLibraryVersion().ToString("x8", CultureInfo.InvariantCulture);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return null;
         }
     }
 
