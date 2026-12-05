@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Persistence;
@@ -9,6 +10,8 @@ namespace Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Inventory;
 
 public sealed class FontInventoryScannerTests : IDisposable
 {
+    // Noon, so a scan never crosses into the next day while it runs.
+    private static readonly DateTimeOffset _start = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
     private readonly string _root = Path.Join(Path.GetTempPath(), "FontScannerTests_" + Guid.NewGuid().ToString("N"));
 
     [Theory]
@@ -97,7 +100,7 @@ public sealed class FontInventoryScannerTests : IDisposable
     }
 
     [Fact]
-    public async Task ValidatePublicationInputsAsync_ShouldRejectContentOrPolicyDrift()
+    public async Task ValidatePublicationInputsAsync_ShouldRejectMetadataOrPolicyDriftWithoutReadingContent()
     {
         Directory.CreateDirectory(_root);
         var path = Path.Join(_root, "drift.ttf");
@@ -112,8 +115,15 @@ public sealed class FontInventoryScannerTests : IDisposable
         protectedRoot = _root;
         await Assert.ThrowsAsync<InvalidOperationException>(() => scanner.ValidatePublicationInputsAsync(scan, CancellationToken.None));
         protectedRoot = null;
+
+        // The scan has just read the content; publication checks the metadata again, as the next scan would.
         var modified = File.GetLastWriteTimeUtc(path);
         await File.WriteAllBytesAsync(path, [4, 3, 2, 1], TestContext.Current.CancellationToken);
+        File.SetLastWriteTimeUtc(path, modified);
+        await scanner.ValidatePublicationInputsAsync(scan, CancellationToken.None);
+        File.SetLastWriteTimeUtc(path, modified.AddSeconds(2));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => scanner.ValidatePublicationInputsAsync(scan, CancellationToken.None));
+        await File.WriteAllBytesAsync(path, [4, 3, 2, 1, 0], TestContext.Current.CancellationToken);
         File.SetLastWriteTimeUtc(path, modified);
         await Assert.ThrowsAsync<InvalidOperationException>(() => scanner.ValidatePublicationInputsAsync(scan, CancellationToken.None));
         Assert.Empty(repository.PublishedFiles);
@@ -198,27 +208,113 @@ public sealed class FontInventoryScannerTests : IDisposable
         Assert.Equal(before.Faces[0].Id, after.Faces[0].Id);
     }
 
-    [Fact]
-    public async Task SameLengthAndMtimeContentChange_ShouldRequireNewGeneration()
+    [Theory]
+    [InlineData(0, false, false)]
+    [InlineData(7, false, true)]
+    [InlineData(-1, false, true)]
+    [InlineData(0, true, true)]
+    public async Task SameLengthAndMtimeContentChange_ShouldBeFoundOnceTheFileIsVerified(int daysLater, bool forceRebuild, bool found)
     {
         Directory.CreateDirectory(_root);
         var path = Path.Join(_root, "changed.ttf");
-        using var stream = SKTypeface.Default.OpenStream();
-        using var data = SKData.Create(stream);
-        var bytes = data.ToArray();
+        var bytes = DefaultFontBytes();
         await File.WriteAllBytesAsync(path, bytes, TestContext.Current.CancellationToken);
         var repository = new InMemoryFontRepository();
-        using var scanner = CreateScanner(repository);
+        var clock = new ManualClock(_start);
+        using var scanner = CreateScanner(repository, clock);
         await StageAndPublishAsync(scanner, repository);
         var before = Assert.Single(repository.PublishedFiles);
-        var modified = File.GetLastWriteTimeUtc(path);
-        bytes[^1] ^= 1;
-        await File.WriteAllBytesAsync(path, bytes, TestContext.Current.CancellationToken);
-        File.SetLastWriteTimeUtc(path, modified);
+        await RewriteInPlaceAsync(path, bytes);
+
+        clock.UtcNow = _start.AddDays(daysLater);
+        var scan = await scanner.StageAsync(forceRebuild: forceRebuild, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(found, scan.HasChanges);
+        var after = Assert.Single(await repository.LoadInventoryAsync(scan.GenerationId, TestContext.Current.CancellationToken));
+        Assert.Equal(found, after.Sha256.Span.SequenceEqual(SHA256.HashData(bytes)));
+        Assert.NotEqual(found, after.Sha256.Span.SequenceEqual(before.Sha256.Span));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    [InlineData(7)]
+    public async Task UnchangedMetadata_ShouldVerifyEachFileOncePerCycleWhateverTheScanInterval(int intervalDays)
+    {
+        var contents = await WriteFontsAsync(21);
+        var repository = new InMemoryFontRepository();
+        var clock = new ManualClock(_start);
+        using var scanner = CreateScanner(repository, clock, new FileNameIdentityProvider());
         await StageAndPublishAsync(scanner, repository);
-        var after = Assert.Single(repository.PublishedFiles);
-        Assert.NotEqual(before.GenerationId, after.GenerationId);
-        Assert.False(before.Sha256.Span.SequenceEqual(after.Sha256.Span));
+        foreach ((var path, var bytes) in contents)
+        {
+            await RewriteInPlaceAsync(path, bytes);
+        }
+
+        // Every file holds content its record has not seen, so each scan that reads a file finds it changed.
+        var verifications = contents.Keys.ToDictionary(path => path, _ => 0);
+        for (var day = intervalDays; day <= 21; day += intervalDays)
+        {
+            clock.UtcNow = _start.AddDays(day);
+            await StageAndPublishAsync(scanner, repository);
+            Assert.All(repository.PublishedFiles, file => Assert.Equal(FontFileHealth.Healthy, file.Health));
+            var found = Found(repository.PublishedFiles, contents);
+            Assert.Equal(intervalDays >= 7, found.Count == contents.Count);
+            foreach (var path in found)
+            {
+                verifications[path]++;
+                await RewriteInPlaceAsync(path, contents[path]);
+            }
+        }
+
+        Assert.All(verifications.Values, count => Assert.Equal(3, count));
+    }
+
+    [Fact]
+    public async Task ScanThatWasNeverPublished_ShouldNotCountAsVerification()
+    {
+        var contents = await WriteFontsAsync(21);
+        var repository = new InMemoryFontRepository();
+        var clock = new ManualClock(_start);
+        using var scanner = CreateScanner(repository, clock, new FileNameIdentityProvider());
+        await StageAndPublishAsync(scanner, repository);
+        foreach ((var path, var bytes) in contents)
+        {
+            await RewriteInPlaceAsync(path, bytes);
+        }
+
+        clock.UtcNow = _start.AddDays(1);
+        var abandoned = await scanner.StageAsync(cancellationToken: TestContext.Current.CancellationToken);
+        var foundFirst = Found(await repository.LoadInventoryAsync(abandoned.GenerationId, TestContext.Current.CancellationToken), contents);
+        clock.UtcNow = _start.AddDays(2);
+        var retried = await scanner.StageAsync(cancellationToken: TestContext.Current.CancellationToken);
+        var foundSecond = Found(await repository.LoadInventoryAsync(retried.GenerationId, TestContext.Current.CancellationToken), contents);
+
+        Assert.NotEmpty(foundFirst);
+        Assert.All(foundFirst, path => Assert.Contains(path, foundSecond));
+        Assert.True(foundSecond.Count > foundFirst.Count);
+        Assert.True(foundSecond.Count < contents.Count);
+    }
+
+    [Fact]
+    public async Task PublishedInventoryWithoutAScanRecord_ShouldBeVerifiedInFull()
+    {
+        var contents = await WriteFontsAsync(7);
+        var repository = new InMemoryFontRepository();
+        var clock = new ManualClock(_start);
+        using var scanner = CreateScanner(repository, clock, new FileNameIdentityProvider());
+        var first = await scanner.StageAsync(cancellationToken: TestContext.Current.CancellationToken);
+        var copy = await repository.BeginGenerationAsync(first.Input, [], TestContext.Current.CancellationToken);
+        await repository.WriteInventoryAsync(copy, [.. (await repository.LoadInventoryAsync(first.GenerationId, TestContext.Current.CancellationToken)).Select(file => file with { GenerationId = copy })], TestContext.Current.CancellationToken);
+        await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = copy, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" }, TestContext.Current.CancellationToken);
+        foreach ((var path, var bytes) in contents)
+        {
+            await RewriteInPlaceAsync(path, bytes);
+        }
+
+        var scan = await scanner.StageAsync(cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(contents.Count, Found(await repository.LoadInventoryAsync(scan.GenerationId, TestContext.Current.CancellationToken), contents).Count);
     }
 
     [Fact]
@@ -254,8 +350,26 @@ public sealed class FontInventoryScannerTests : IDisposable
             }
         };
 
-        await Assert.ThrowsAsync<IOException>(() => scanner.StageAsync(cancellationToken: TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<IOException>(() => scanner.StageAsync(forceRebuild: true, cancellationToken: TestContext.Current.CancellationToken));
 
+        Assert.Equal(published.GenerationId, Assert.Single(repository.PublishedFiles).GenerationId);
+    }
+
+    [Fact]
+    public async Task UnchangedFileReplacedDuringScan_ShouldFailWithoutReadingContent()
+    {
+        Directory.CreateDirectory(_root);
+        await File.WriteAllBytesAsync(Path.Join(_root, "replaced.ttf"), DefaultFontBytes(), TestContext.Current.CancellationToken);
+        var repository = new InMemoryFontRepository();
+        var identity = new ReplacingIdentityProvider();
+        using var scanner = CreateScanner(repository, new ManualClock(_start), identity);
+        await StageAndPublishAsync(scanner, repository);
+        var published = Assert.Single(repository.PublishedFiles);
+
+        // Discovery still sees the original file; the check after reading its metadata sees another one.
+        identity.ReplaceAfterRead = identity.Reads + 1;
+
+        await Assert.ThrowsAsync<IOException>(() => scanner.StageAsync(cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal(published.GenerationId, Assert.Single(repository.PublishedFiles).GenerationId);
     }
 
@@ -417,6 +531,51 @@ public sealed class FontInventoryScannerTests : IDisposable
             NullLogger<FontInventoryScanner>.Instance);
     }
 
+    private FontInventoryScanner CreateScanner(InMemoryFontRepository repository, TimeProvider clock, IPhysicalFileIdentityProvider? identity = null)
+    {
+        return new FontInventoryScanner(
+            repository,
+            () => new FontDirectoryPolicyResolver(_root, null, null, includePlatformDefaults: false),
+            identity ?? new PathPhysicalFileIdentityProvider(),
+            NullLogger<FontInventoryScanner>.Instance,
+            fileConcurrency: null,
+            timeProvider: clock);
+    }
+
+    private static byte[] DefaultFontBytes()
+    {
+        using var stream = SKTypeface.Default.OpenStream();
+        using var data = SKData.Create(stream);
+        return data.ToArray();
+    }
+
+    private async Task<Dictionary<string, byte[]>> WriteFontsAsync(int count)
+    {
+        Directory.CreateDirectory(_root);
+        var font = DefaultFontBytes();
+        var contents = new Dictionary<string, byte[]>();
+        for (var index = 0; index < count; index++)
+        {
+            var path = Path.Join(_root, $"font-{index:D2}.ttf");
+            contents[path] = [.. font];
+            await File.WriteAllBytesAsync(path, contents[path], TestContext.Current.CancellationToken);
+        }
+
+        return contents;
+    }
+
+    // Changes the content but keeps the size and modification time, so only reading the file can tell.
+    private static async Task RewriteInPlaceAsync(string path, byte[] bytes)
+    {
+        var modified = File.GetLastWriteTimeUtc(path);
+        bytes[^1]++;
+        await File.WriteAllBytesAsync(path, bytes, TestContext.Current.CancellationToken);
+        File.SetLastWriteTimeUtc(path, modified);
+    }
+
+    private static List<string> Found(IEnumerable<FontFileRecord> files, Dictionary<string, byte[]> contents)
+        => [.. files.Where(file => file.Sha256.Span.SequenceEqual(SHA256.HashData(contents[file.Path]))).Select(file => file.Path)];
+
     private static FontFileRecord ExistingRecord(long generationId)
     {
         return new FontFileRecord
@@ -442,6 +601,28 @@ public sealed class FontInventoryScannerTests : IDisposable
     private sealed class InlineProgress<T>(Action<T> report) : IProgress<T>
     {
         public void Report(T value) => report(value);
+    }
+
+    private sealed class ManualClock(DateTimeOffset utcNow) : TimeProvider
+    {
+        public DateTimeOffset UtcNow { get; set; } = utcNow;
+
+        public override DateTimeOffset GetUtcNow() => UtcNow;
+    }
+
+    // Keeps each file's verification group the same from run to run, unlike paths under a random directory.
+    private sealed class FileNameIdentityProvider : IPhysicalFileIdentityProvider
+    {
+        public string GetIdentity(string path) => Path.GetFileName(path);
+    }
+
+    private sealed class ReplacingIdentityProvider : IPhysicalFileIdentityProvider
+    {
+        public int Reads { get; private set; }
+
+        public int ReplaceAfterRead { get; set; } = int.MaxValue;
+
+        public string GetIdentity(string path) => ++Reads > ReplaceAfterRead ? "replacement" : "original";
     }
 
     private sealed class ConstantIdentityProvider : IPhysicalFileIdentityProvider

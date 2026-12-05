@@ -160,9 +160,10 @@ public sealed partial class FontMaintenanceTaskTests
                     if (drift == "policy") protectedRoot = root;
                     if (drift == "content")
                     {
+                        // Validation compares metadata, so the rewrite must move the modification time as a writer does.
                         var modified = System.IO.File.GetLastWriteTimeUtc(path);
                         await System.IO.File.WriteAllBytesAsync(path, [4, 3, 2, 1], CancellationToken.None);
-                        System.IO.File.SetLastWriteTimeUtc(path, modified);
+                        System.IO.File.SetLastWriteTimeUtc(path, modified.AddSeconds(2));
                     }
                     if (drift == "cancel") await cancellation.CancelAsync();
                     if (drift == "superseded")

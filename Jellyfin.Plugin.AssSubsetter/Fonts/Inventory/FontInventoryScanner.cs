@@ -1,10 +1,12 @@
 using System;
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
@@ -21,12 +23,20 @@ public sealed class FontInventoryScanner : IDisposable
 {
     private const string PublicationInputsChanged = "Font files or analysis inputs changed during analysis; scan again.";
     private const int MaximumFileHashBufferSize = 512 * 1024;
+    private const string InventoryScanPhase = "inventory-scan";
+
+    // Unchanged files are split into this many groups, and each day's scan reads one group in full, so the content of
+    // every unchanged file is checked at least once per cycle.
+    private const int VerificationCycleDays = 7;
+    private const int SecondsPerDay = 24 * 60 * 60;
+    private static readonly Func<FontFileRecord, bool> _verifyAll = static _ => true;
 
     private readonly IFontRepository _repository;
     private readonly Func<FontDirectoryPolicyResolver> _policyFactory;
     private readonly IPhysicalFileIdentityProvider _identityProvider;
     private readonly ILogger<FontInventoryScanner> _logger;
     private readonly Func<int> _fileConcurrency;
+    private readonly TimeProvider _timeProvider;
     private readonly SemaphoreSlim _scanGate = new(1, 1);
 
     /// <summary>Initializes a new instance of the <see cref="FontInventoryScanner"/> class.</summary>
@@ -48,13 +58,15 @@ public sealed class FontInventoryScanner : IDisposable
         Func<FontDirectoryPolicyResolver> policyFactory,
         IPhysicalFileIdentityProvider identityProvider,
         ILogger<FontInventoryScanner> logger,
-        Func<int>? fileConcurrency)
+        Func<int>? fileConcurrency,
+        TimeProvider? timeProvider = null)
     {
         _repository = repository;
         _policyFactory = policyFactory;
         _identityProvider = identityProvider;
         _logger = logger;
         _fileConcurrency = fileConcurrency ?? (static () => 4);
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     /// <summary>Scans every configured root into an unpublished generation for analysis.</summary>
@@ -76,8 +88,10 @@ public sealed class FontInventoryScanner : IDisposable
             await _repository.InitializeAsync(cancellationToken).ConfigureAwait(false);
             var policy = _policyFactory();
             var previous = await _repository.LoadPublishedInventoryForReuseAsync(cancellationToken).ConfigureAwait(false);
+            var startedUtc = _timeProvider.GetUtcNow();
             var stopwatch = Stopwatch.StartNew();
-            (var records, var reusedCount) = await ObserveAsync(policy, previous, progress, cancellationToken).ConfigureAwait(false);
+            var mustVerify = forceRebuild ? _verifyAll : await LoadVerificationScheduleAsync(previous, startedUtc, cancellationToken).ConfigureAwait(false);
+            (var records, var reusedCount, var verifiedCount) = await ObserveAsync(policy, previous, mustVerify, progress, cancellationToken).ConfigureAwait(false);
             var input = FontInventoryInputComparer.Capture(records, policy, PhysicalFontAnalysisEvidenceSource.AnalysisCompatibilityKey);
             var published = await _repository.GetPublishedAnalysisForReuseAsync(validateFaceScores: true, cancellationToken).ConfigureAwait(false);
             var reasons = FontInventoryInputComparer.GetChangeReasons(published.Input, input).ToList();
@@ -101,20 +115,23 @@ public sealed class FontInventoryScanner : IDisposable
             }
 
             progress?.Report(98);
+
+            // The sample also tells the next scan which verification groups came due since this one started.
+            var elapsed = stopwatch.Elapsed;
             await _repository.SavePerformanceSampleAsync(
                 new PerformanceSample
                 {
                     GenerationId = generationId,
-                    Phase = "inventory-scan",
-                    Duration = stopwatch.Elapsed,
+                    Phase = InventoryScanPhase,
+                    Duration = elapsed,
                     ItemCount = records.Count,
                     ReusedCount = reusedCount,
-                    RecordedUtc = DateTimeOffset.UtcNow
+                    RecordedUtc = startedUtc + elapsed
                 },
                 cancellationToken).ConfigureAwait(false);
             if (_logger.IsEnabled(LogLevel.Information))
             {
-                _logger.LogInformation("[AssSubsetter] Font inventory scan completed. GenerationId: {GenerationId}; Files: {FileCount}; Reused: {ReusedCount}; Unclassifiable: {UnclassifiableCount}; HasChanges: {HasChanges}; ChangeReasons: {ChangeReasons}; ElapsedMs: {ElapsedMs}.", generationId, records.Count, reusedCount, records.Count(file => file.Health == FontFileHealth.Unclassifiable), changed, string.Join(",", reasons), stopwatch.ElapsedMilliseconds);
+                _logger.LogInformation("[AssSubsetter] Font inventory scan completed. GenerationId: {GenerationId}; Files: {FileCount}; Reused: {ReusedCount}; UnchangedVerified: {VerifiedCount}; Unclassifiable: {UnclassifiableCount}; HasChanges: {HasChanges}; ChangeReasons: {ChangeReasons}; ElapsedMs: {ElapsedMs}.", generationId, records.Count, reusedCount, verifiedCount, records.Count(file => file.Health == FontFileHealth.Unclassifiable), changed, string.Join(",", reasons), (long)elapsed.TotalMilliseconds);
             }
 
             var snapshot = FontInventoryPublicationSnapshot.Capture(generationId, input, records);
@@ -148,7 +165,7 @@ public sealed class FontInventoryScanner : IDisposable
         else
         {
             var files = await _repository.LoadInventoryAsync(scan.GenerationId, cancellationToken).ConfigureAwait(false);
-            (var observed, _) = await ObserveAsync(policy, files, progress, cancellationToken).ConfigureAwait(false);
+            (var observed, _, _) = await ObserveAsync(policy, files, static _ => false, progress, cancellationToken).ConfigureAwait(false);
             if (FontInventoryInputComparer.Capture(observed, policy, PhysicalFontAnalysisEvidenceSource.AnalysisCompatibilityKey) != scan.Input)
             {
                 throw new InvalidOperationException(PublicationInputsChanged);
@@ -176,7 +193,7 @@ public sealed class FontInventoryScanner : IDisposable
         await ForEachObservedFileAsync(observedFiles.Length, ValidateFileAsync, progress, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
 
-        async ValueTask ValidateFileAsync(int index, CancellationToken token)
+        ValueTask ValidateFileAsync(int index, CancellationToken token)
         {
             var observed = observedFiles[index];
             var expected = snapshot.Files[index];
@@ -187,6 +204,8 @@ public sealed class FontInventoryScanner : IDisposable
                 throw new InvalidOperationException(PublicationInputsChanged);
             }
 
+            // The scan read the content of every file it inspected or verified. Between the scan and publication
+            // only the metadata is compared again, as an unchanged file between scans is.
             var info = new FileInfo(observed.Path);
             var size = info.Length;
             var modified = info.LastWriteTimeUtc;
@@ -195,36 +214,80 @@ public sealed class FontInventoryScanner : IDisposable
                 throw new InvalidOperationException(PublicationInputsChanged);
             }
 
-            var hash = await ReadStableHashAsync(observed, info, size, modified, token).ConfigureAwait(false);
-            if (!expected.Sha256.Span.SequenceEqual(hash))
-            {
-                throw new InvalidOperationException(PublicationInputsChanged);
-            }
+            EnsureObservationStable(observed, info, size, modified);
+            return ValueTask.CompletedTask;
         }
     }
 
-    private async Task<(IReadOnlyList<FontFileRecord> Records, int ReusedCount)> ObserveAsync(
-        FontDirectoryPolicyResolver policy, IReadOnlyList<FontFileRecord> previous, IProgress<double>? progress, CancellationToken cancellationToken)
+    private async Task<(IReadOnlyList<FontFileRecord> Records, int ReusedCount, int VerifiedCount)> ObserveAsync(
+        FontDirectoryPolicyResolver policy,
+        IReadOnlyList<FontFileRecord> previous,
+        Func<FontFileRecord, bool> mustVerify,
+        IProgress<double>? progress,
+        CancellationToken cancellationToken)
     {
         var observedFiles = DiscoverFiles(policy, previous, static file => file.Path, progress, cancellationToken);
         var reusable = previous.GroupBy(file => file.PhysicalIdentity, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
         var records = new FontFileRecord[observedFiles.Length];
         var reusedCount = 0;
+        var verifiedCount = 0;
         await ForEachObservedFileAsync(observedFiles.Length, ObserveAtIndexAsync, progress, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
-        return (records, reusedCount);
+        return (records, reusedCount, verifiedCount);
 
         async ValueTask ObserveAtIndexAsync(int index, CancellationToken token)
         {
             var observed = observedFiles[index];
             reusable.TryGetValue(observed.PhysicalIdentity, out var existing);
-            (var record, var reused) = await ObserveFileAsync(observed, existing, policy, token).ConfigureAwait(false);
+            (var record, var reused, var verified) = await ObserveFileAsync(observed, existing, mustVerify, policy, token).ConfigureAwait(false);
             records[index] = record;
             if (reused)
             {
                 Interlocked.Increment(ref reusedCount);
             }
+
+            if (verified)
+            {
+                Interlocked.Increment(ref verifiedCount);
+            }
         }
+    }
+
+    private static long Day(DateTimeOffset instant) => instant.ToUnixTimeSeconds() / SecondsPerDay;
+
+    // Spreads files evenly and keeps each in the same group across restarts, unlike string hash codes.
+    private static int VerificationGroup(string physicalIdentity)
+        => (int)(BinaryPrimitives.ReadUInt32LittleEndian(SHA256.HashData(Encoding.UTF8.GetBytes(physicalIdentity))) % VerificationCycleDays);
+
+    // A file's group comes due on every day whose number it matches. Each scan reads the groups of the days since the
+    // start of the last scan that produced or confirmed the inventory being reused, so every group is read once per
+    // cycle however often the scan runs. A scan whose generation was never published does not count, as what it read
+    // was not kept. Without such a scan, after a cycle or more, or when the clock went back, every file is read.
+    private async Task<Func<FontFileRecord, bool>> LoadVerificationScheduleAsync(
+        IReadOnlyList<FontFileRecord> reused, DateTimeOffset startedUtc, CancellationToken cancellationToken)
+    {
+        if (reused.Count == 0)
+        {
+            return _verifyAll;
+        }
+
+        var generationId = reused[0].GenerationId;
+        var samples = await _repository.LoadRecentPerformanceSamplesAsync(50, cancellationToken).ConfigureAwait(false);
+        var last = samples.FirstOrDefault(sample => sample.Phase == InventoryScanPhase && sample.GenerationId == generationId);
+        if (last is null)
+        {
+            return _verifyAll;
+        }
+
+        var today = Day(startedUtc);
+        var elapsedDays = today - Day(last.RecordedUtc - last.Duration);
+        if (elapsedDays is < 0 or >= VerificationCycleDays)
+        {
+            return _verifyAll;
+        }
+
+        var firstDueDay = today - elapsedDays + 1;
+        return file => (((VerificationGroup(file.PhysicalIdentity) - firstDueDay) % VerificationCycleDays) + VerificationCycleDays) % VerificationCycleDays < elapsedDays;
     }
 
     /// <summary>Releases the scanner serialization gate.</summary>
@@ -256,22 +319,31 @@ public sealed class FontInventoryScanner : IDisposable
         }
     }
 
-    private async Task<(FontFileRecord Record, bool Reused)> ObserveFileAsync(
-        ObservedFile observed, FontFileRecord? existing, FontDirectoryPolicyResolver policy, CancellationToken cancellationToken)
+    private async Task<(FontFileRecord Record, bool Reused, bool Verified)> ObserveFileAsync(
+        ObservedFile observed, FontFileRecord? existing, Func<FontFileRecord, bool> mustVerify, FontDirectoryPolicyResolver policy, CancellationToken cancellationToken)
     {
         var info = new FileInfo(observed.Path);
         var size = info.Length;
         var modified = info.LastWriteTimeUtc;
         byte[]? streamedHash = null;
+        var verified = false;
         if (existing is { Health: FontFileHealth.Healthy, Faces.Count: > 0 }
             && existing.Size == size && existing.ModifiedUtc == new DateTimeOffset(modified)
             && existing.Faces.All(face => face.NameRecords.Count > 0 && face.UnicodeCoverage.Count > 0))
         {
+            // Same physical file, size, and modification time: its content is read only when its group is due.
+            if (!mustVerify(existing))
+            {
+                EnsureObservationStable(observed, info, size, modified);
+                return (CloneForGeneration(existing, observed, 0) with { ModifiedUtc = modified }, true, false);
+            }
+
+            verified = true;
             streamedHash = await ReadStableHashAsync(observed, info, size, modified, cancellationToken).ConfigureAwait(false);
             if (existing.Sha256.Span.SequenceEqual(streamedHash))
             {
                 var reused = CloneForGeneration(existing, observed, 0) with { ModifiedUtc = modified, Sha256 = streamedHash };
-                return (reused, true);
+                return (reused, true, true);
             }
         }
 
@@ -289,7 +361,7 @@ public sealed class FontInventoryScanner : IDisposable
             throw new IOException("Font changed while being inspected: " + observed.Path);
         }
 
-        return (record with { Size = size, ModifiedUtc = modified, Sha256 = hash, PathAliases = observed.Aliases, DirectoryPolicy = observed.Policy }, false);
+        return (record with { Size = size, ModifiedUtc = modified, Sha256 = hash, PathAliases = observed.Aliases, DirectoryPolicy = observed.Policy }, false, verified);
     }
 
     private async Task<byte[]> ReadStableHashAsync(ObservedFile observed, FileInfo info, long size, DateTime modified, CancellationToken cancellationToken)

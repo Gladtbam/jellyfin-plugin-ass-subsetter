@@ -1107,8 +1107,11 @@ internal sealed class InMemoryFontRepository : IFontRepository
             IReadOnlyList<PerformanceSample> result =
             [
                 .. _performanceSamples
-                    .OrderByDescending(sample => sample.RecordedUtc)
+                    .Select((sample, index) => (Sample: sample, Index: index))
+                    .OrderByDescending(entry => entry.Sample.RecordedUtc)
+                    .ThenByDescending(entry => entry.Index)
                     .Take(maximumCount)
+                    .Select(entry => entry.Sample)
             ];
             return Task.FromResult(result);
         }
