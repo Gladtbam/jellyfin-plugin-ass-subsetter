@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -14,8 +15,15 @@ public static class FontNameRewriter
 {
     private const uint NameTag = 0x6E616D65; // 'name' in big-endian
 
+    private const ushort WindowsPlatformId = 3;
+    private const ushort UnicodeBmpEncodingId = 1;
+    private const ushort UsEnglishLanguageId = 0x0409;
+
     // Name IDs that contain font family/identity information and must be renamed.
     private static readonly ushort[] _targetNameIds = [1, 4, 6, 16];
+
+    // Family, full and PostScript names that renderers (libass, GDI) read from US-English Windows records.
+    private static readonly ushort[] _requiredWindowsNameIds = [1, 4, 6];
 
     /// <summary>
     ///     Generates a random 8-character uppercase alphanumeric prefix, matching the style used by mkvlib/mkvtool.
@@ -121,7 +129,7 @@ public static class FontNameRewriter
             if (isTargetNameId)
             {
                 // Replace with new family name, PostScript name: ASCII, no spaces
-                stringBytes = nameId == 6 ? GetEncodedString(newFamilyName, platformId, encodingId, true) : GetEncodedString(newFamilyName, platformId, encodingId, false);
+                stringBytes = GetEncodedString(newFamilyName, platformId, nameId == 6);
             }
             else
             {
@@ -142,6 +150,8 @@ public static class FontNameRewriter
             });
             newStringData.AddRange(stringBytes);
         }
+
+        AddMissingWindowsNames(newRecords, newStringData, newFamilyName);
 
         // Build the new name table
         var newNameTableSize = 6 + (newRecords.Count * 12) + newStringData.Count;
@@ -174,34 +184,68 @@ public static class FontNameRewriter
         return RebuildFontWithNewNameTable(fontData, nameTableDirEntryOffset, nameTableOffset, nameTableLength, newNameTable, numTables);
     }
 
-    private static byte[] GetEncodedString(string text, ushort platformId, ushort encodingId, bool isPostScript)
+    /// <summary>
+    ///     HarfBuzz keeps only US-English Windows name records when subsetting, so a font whose family names
+    ///     were Mac-only or in other languages comes back without them, and renaming has nothing to replace.
+    ///     Add the renamed family, full and PostScript names as US-English Windows records where missing,
+    ///     then restore the record order the OpenType specification requires.
+    /// </summary>
+    private static void AddMissingWindowsNames(List<NameRecord> records, List<byte> stringData, string newFamilyName)
     {
-        if (isPostScript)
+        // Follow the encoding the font already uses on the Windows platform, e.g. 0 for symbol fonts.
+        var encodingId = UnicodeBmpEncodingId;
+        foreach (var record in records)
         {
-            // PostScript names must be ASCII, no spaces, max 63 chars
-            var psName = text.Replace(" ", string.Empty, StringComparison.Ordinal);
-            if (platformId == 3 && (encodingId == 1 || encodingId == 10))
+            if (record._platformId == WindowsPlatformId)
             {
-                return Encoding.BigEndianUnicode.GetBytes(psName);
+                encodingId = record._encodingId;
+                break;
+            }
+        }
+
+        foreach (var nameId in _requiredWindowsNameIds)
+        {
+            if (records.Exists(record => record._platformId == WindowsPlatformId && record._languageId == UsEnglishLanguageId && record._nameId == nameId))
+            {
+                continue;
             }
 
-            return Encoding.ASCII.GetBytes(psName);
+            var bytes = GetEncodedString(newFamilyName, WindowsPlatformId, nameId == 6);
+            records.Add(new NameRecord
+            {
+                _platformId = WindowsPlatformId,
+                _encodingId = encodingId,
+                _languageId = UsEnglishLanguageId,
+                _nameId = nameId,
+                _length = (ushort)bytes.Length,
+                _offset = (ushort)stringData.Count
+            });
+            stringData.AddRange(bytes);
         }
 
-        if (platformId == 3 && (encodingId == 1 || encodingId == 10))
+        // OrderBy is stable, so an already ordered table keeps its exact record order.
+        var sorted = records
+            .OrderBy(record => record._platformId)
+            .ThenBy(record => record._encodingId)
+            .ThenBy(record => record._languageId)
+            .ThenBy(record => record._nameId)
+            .ToList();
+        records.Clear();
+        records.AddRange(sorted);
+    }
+
+    private static byte[] GetEncodedString(string text, ushort platformId, bool isPostScript)
+    {
+        // PostScript names must be ASCII, no spaces, max 63 chars
+        var value = isPostScript ? text.Replace(" ", string.Empty, StringComparison.Ordinal) : text;
+        if (platformId == 1)
         {
-            // Windows Unicode BMP or full repertoire
-            return Encoding.BigEndianUnicode.GetBytes(text);
+            // Every Macintosh encoding extends ASCII, and generated family names are ASCII.
+            return isPostScript ? Encoding.ASCII.GetBytes(value) : Encoding.UTF8.GetBytes(value);
         }
 
-        if (platformId == 1 && encodingId == 0)
-        {
-            // Macintosh Roman
-            return Encoding.UTF8.GetBytes(text);
-        }
-
-        // Fallback: try BigEndianUnicode for unknown platform/encoding combinations
-        return Encoding.BigEndianUnicode.GetBytes(text);
+        // Unicode (0) and Windows (3) strings are UTF-16BE for every encoding, symbol fonts (3, 0) included.
+        return Encoding.BigEndianUnicode.GetBytes(value);
     }
 
     private static byte[]? RebuildFontWithNewNameTable(
