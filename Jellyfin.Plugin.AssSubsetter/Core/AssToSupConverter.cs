@@ -204,6 +204,8 @@ public partial class AssToSupConverter : IDisposable
 
             ushort compositionNumber = 0;
             var wasVisible = false;
+            var canvas = Array.Empty<byte>();
+            var encoder = new PgsFrameEncoder();
 
             // Build sorted list of all interesting time points
             var timePoints = BuildTimePoints(events, frameIntervalMs);
@@ -241,10 +243,11 @@ public partial class AssToSupConverter : IDisposable
                     continue;
                 }
 
-                var croppedRgba = ComposeFrame(
+                var croppedLength = ComposeFrame(
                     imagePtr,
                     videoWidth,
                     videoHeight,
+                    ref canvas,
                     out var cropX,
                     out var cropY,
                     out var cropW,
@@ -264,17 +267,14 @@ public partial class AssToSupConverter : IDisposable
                     continue;
                 }
 
-                PgsEncoder.QuantizeToPalette(croppedRgba, cropW, cropH, out var indexedBitmap, out var palette);
-
                 // Write display set
                 var displayPts90 = timeMs * 90;
-                PgsEncoder.WriteDisplaySet(
+                encoder.WriteDisplaySet(
                     fileStream,
                     displayPts90,
                     videoWidth,
                     videoHeight,
-                    indexedBitmap,
-                    palette,
+                    canvas.AsSpan(0, croppedLength),
                     cropX,
                     cropY,
                     cropW,
@@ -318,10 +318,12 @@ public partial class AssToSupConverter : IDisposable
     /// <summary>
     ///     Composes all ASS_Image layers into an RGBA bitmap covering only the clipped subtitle region.
     /// </summary>
-    private static byte[] ComposeFrame(
+    /// <returns>The byte length of the composed region at the start of <paramref name="canvas"/>, grown as needed.</returns>
+    private static int ComposeFrame(
         nint firstImage,
         int width,
         int height,
+        ref byte[] canvas,
         out int cropX,
         out int cropY,
         out int cropW,
@@ -347,14 +349,21 @@ public partial class AssToSupConverter : IDisposable
         if (maxX <= minX || maxY <= minY)
         {
             cropX = cropY = cropW = cropH = 0;
-            return [];
+            return 0;
         }
 
         cropX = minX;
         cropY = minY;
         cropW = maxX - minX;
         cropH = maxY - minY;
-        var rgba = new byte[cropW * cropH * 4];
+        var length = cropW * cropH * 4;
+        if (canvas.Length < length)
+        {
+            canvas = new byte[length];
+        }
+
+        var rgba = canvas.AsSpan(0, length);
+        rgba.Clear();
 
         // Translate each layer into crop coordinates while retaining libass's blend order and source stride.
         current = firstImage;
@@ -375,14 +384,14 @@ public partial class AssToSupConverter : IDisposable
             current = img._next;
         }
 
-        return rgba;
+        return length;
     }
 
     /// <summary>
     ///     Alpha-blends a single ASS_Image layer onto the RGBA canvas.
     /// </summary>
-    private static void BlendImage(
-        byte[] canvas,
+    private static unsafe void BlendImage(
+        Span<byte> canvas,
         int canvasWidth,
         int canvasHeight,
         LibassNative.AssImage img,
@@ -391,26 +400,24 @@ public partial class AssToSupConverter : IDisposable
         byte b,
         byte baseAlpha)
     {
-        var srcStride = img._stride;
-
-        for (var y = 0; y < img._h; y++)
+        // Clip the layer to the canvas once instead of testing every pixel.
+        var firstX = Math.Max(0, -img._dstX);
+        var endX = Math.Min(img._w, canvasWidth - img._dstX);
+        var firstY = Math.Max(0, -img._dstY);
+        var endY = Math.Min(img._h, canvasHeight - img._dstY);
+        if (firstX >= endX)
         {
-            var dstY = img._dstY + y;
-            if (dstY < 0 || dstY >= canvasHeight)
-            {
-                continue;
-            }
+            return;
+        }
 
-            for (var x = 0; x < img._w; x++)
+        var bitmap = (byte*)img._bitmap;
+        for (var y = firstY; y < endY; y++)
+        {
+            var coverageRow = new ReadOnlySpan<byte>(bitmap + ((nint)y * img._stride) + firstX, endX - firstX);
+            var row = canvas.Slice((((img._dstY + y) * canvasWidth) + img._dstX + firstX) * 4, coverageRow.Length * 4);
+            for (var x = 0; x < coverageRow.Length; x++)
             {
-                var dstX = img._dstX + x;
-                if (dstX < 0 || dstX >= canvasWidth)
-                {
-                    continue;
-                }
-
-                // Read alpha coverage from bitmap
-                var coverage = Marshal.ReadByte(img._bitmap, (y * srcStride) + x);
+                var coverage = coverageRow[x];
                 if (coverage == 0)
                 {
                     continue;
@@ -423,23 +430,29 @@ public partial class AssToSupConverter : IDisposable
                     continue;
                 }
 
-                var pixelOffset = ((dstY * canvasWidth) + dstX) * 4;
+                var pixel = row.Slice(x * 4, 4);
+                var dstA = pixel[3];
 
-                // Read existing pixel
-                var dstR = canvas[pixelOffset];
-                var dstG = canvas[pixelOffset + 1];
-                var dstB = canvas[pixelOffset + 2];
-                var dstA = canvas[pixelOffset + 3];
+                // Over an empty pixel, or with full alpha, the blend below yields exactly the layer color.
+                if (dstA == 0 || alpha == 255)
+                {
+                    pixel[0] = r;
+                    pixel[1] = g;
+                    pixel[2] = b;
+                    pixel[3] = (byte)alpha;
+                    continue;
+                }
+
+                var dstR = pixel[0];
+                var dstG = pixel[1];
+                var dstB = pixel[2];
 
                 // Alpha compositing (Porter-Duff "over" operation)
                 var outA = alpha + (((dstA * (255 - alpha)) + 127) / 255);
-                if (outA > 0)
-                {
-                    canvas[pixelOffset] = (byte)(((r * alpha) + (dstR * dstA * (255 - alpha) / 255) + (outA / 2)) / outA);
-                    canvas[pixelOffset + 1] = (byte)(((g * alpha) + (dstG * dstA * (255 - alpha) / 255) + (outA / 2)) / outA);
-                    canvas[pixelOffset + 2] = (byte)(((b * alpha) + (dstB * dstA * (255 - alpha) / 255) + (outA / 2)) / outA);
-                    canvas[pixelOffset + 3] = (byte)Math.Min(outA, 255);
-                }
+                pixel[0] = (byte)(((r * alpha) + (dstR * dstA * (255 - alpha) / 255) + (outA / 2)) / outA);
+                pixel[1] = (byte)(((g * alpha) + (dstG * dstA * (255 - alpha) / 255) + (outA / 2)) / outA);
+                pixel[2] = (byte)(((b * alpha) + (dstB * dstA * (255 - alpha) / 255) + (outA / 2)) / outA);
+                pixel[3] = (byte)outA;
             }
         }
     }

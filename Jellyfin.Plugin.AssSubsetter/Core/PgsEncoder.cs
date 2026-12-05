@@ -1,6 +1,5 @@
 using System;
 using System.Buffers.Binary;
-using System.Collections.Generic;
 using System.IO;
 
 namespace Jellyfin.Plugin.AssSubsetter.Core;
@@ -21,8 +20,6 @@ internal static class PgsEncoder
     // PGS magic number "PG"
     private const ushort PgsMagic = 0x5047;
 
-    private const int MaxOverflowColorMappings = 1024;
-
     // Maximum ODS data payload (excluding header) per segment
     private const int MaxOdsPayload = 65515; // 65535 - 4 (obj header) - 7 (first fragment header) - ... simplified
 
@@ -33,7 +30,7 @@ internal static class PgsEncoder
     /// <param name="pts90">Presentation timestamp in 90kHz ticks.</param>
     /// <param name="videoWidth">Full video frame width.</param>
     /// <param name="videoHeight">Full video frame height.</param>
-    /// <param name="indexedBitmap">Palette-indexed bitmap data (1 byte per pixel).</param>
+    /// <param name="rleData">The object bitmap, run-length encoded by <see cref="RleEncode"/>.</param>
     /// <param name="palette">RGBA palette entries (index 0 = transparent typically).</param>
     /// <param name="objectX">Object X position on screen.</param>
     /// <param name="objectY">Object Y position on screen.</param>
@@ -45,17 +42,14 @@ internal static class PgsEncoder
         long pts90,
         int videoWidth,
         int videoHeight,
-        byte[] indexedBitmap,
-        uint[] palette,
+        ReadOnlySpan<byte> rleData,
+        ReadOnlySpan<uint> palette,
         int objectX,
         int objectY,
         int objectWidth,
         int objectHeight,
         ushort compositionNumber)
     {
-        // RLE encode the bitmap
-        var rleData = RleEncode(indexedBitmap, objectWidth, objectHeight);
-
         // PCS - Presentation Composition Segment
         WritePcs(
             stream,
@@ -123,51 +117,17 @@ internal static class PgsEncoder
         out byte[] indexedBitmap,
         out uint[] palette)
     {
-        // Simple quantization: map unique colors to palette indices
-        // Index 0 is reserved for fully transparent
-        var colorToIndex = new Dictionary<uint, byte>();
-        Dictionary<uint, byte>? overflowMatches = null;
+        var encoder = new PgsFrameEncoder();
         indexedBitmap = new byte[width * height];
-
-        // Reserve index 0 for fully transparent
-        colorToIndex[0x00000000] = 0;
-        var nextIndex = 1;
-
-        for (var i = 0; i < width * height; i++)
-        {
-            var color = BinaryPrimitives.ReadUInt32BigEndian(rgbaData.AsSpan(i * sizeof(uint)));
-            if ((color & 0xFF) == 0)
-            {
-                // Fully transparent pixels keep the zero-initialized index.
-                continue;
-            }
-
-            if (!colorToIndex.TryGetValue(color, out var idx))
-            {
-                if (nextIndex >= 256)
-                {
-                    idx = FindClosestColor(color, colorToIndex, ref overflowMatches);
-                }
-                else
-                {
-                    idx = (byte)nextIndex++;
-                    colorToIndex[color] = idx;
-                }
-            }
-
-            indexedBitmap[i] = idx;
-        }
-
-        // Build palette array
-        palette = new uint[nextIndex];
-        foreach (var kvp in colorToIndex)
-        {
-            if (kvp.Value < palette.Length)
-            {
-                palette[kvp.Value] = kvp.Key;
-            }
-        }
+        var count = encoder.Quantize(rgbaData, indexedBitmap);
+        palette = encoder.Palette(count).ToArray();
     }
+
+    /// <summary>Gets the most bytes <see cref="RleEncode"/> can write for a bitmap.</summary>
+    /// <param name="width">Image width in pixels.</param>
+    /// <param name="height">Image height in pixels.</param>
+    /// <returns>Four bytes per pixel plus a two-byte end marker per line.</returns>
+    internal static int GetMaxRleLength(int width, int height) => checked((width * height * 4) + (height * 2));
 
     /// <summary>
     ///     PGS RLE encoding for indexed bitmap data.
@@ -176,26 +136,24 @@ internal static class PgsEncoder
     /// <param name="indexedBitmap">Palette-indexed bitmap data (1 byte per pixel).</param>
     /// <param name="width">Image width in pixels.</param>
     /// <param name="height">Image height in pixels.</param>
-    /// <returns>RLE-encoded byte array representing the bitmap.</returns>
-    internal static byte[] RleEncode(byte[] indexedBitmap, int width, int height)
+    /// <param name="destination">Receives the encoding; at least <see cref="GetMaxRleLength"/> bytes.</param>
+    /// <returns>The number of bytes written.</returns>
+    internal static int RleEncode(ReadOnlySpan<byte> indexedBitmap, int width, int height, Span<byte> destination)
     {
-        using var ms = new MemoryStream();
-
+        var length = 0;
         for (var y = 0; y < height; y++)
         {
-            var rowStart = y * width;
+            var row = indexedBitmap.Slice(y * width, width);
             var x = 0;
 
             while (x < width)
             {
-                var color = indexedBitmap[rowStart + x];
-                var runLength = 1;
+                var color = row[x];
 
-                // Count consecutive pixels of same color
-                while (x + runLength < width && indexedBitmap[rowStart + x + runLength] == color && runLength < 16383)
-                {
-                    runLength++;
-                }
+                // Count consecutive pixels of same color, up to the 14-bit length limit
+                var following = row.Slice(x + 1, Math.Min(width - x - 1, 16382));
+                var different = following.IndexOfAnyExcept(color);
+                var runLength = 1 + (different < 0 ? following.Length : different);
 
                 if (color == 0)
                 {
@@ -203,15 +161,15 @@ internal static class PgsEncoder
                     if (runLength < 64)
                     {
                         // 00 LLLLLL (6-bit length)
-                        ms.WriteByte(0x00);
-                        ms.WriteByte((byte)runLength);
+                        destination[length++] = 0x00;
+                        destination[length++] = (byte)runLength;
                     }
                     else
                     {
                         // 00 01LLLLLL LLLLLLLL (14-bit length)
-                        ms.WriteByte(0x00);
-                        ms.WriteByte((byte)(0x40 | (runLength >> 8)));
-                        ms.WriteByte((byte)(runLength & 0xFF));
+                        destination[length++] = 0x00;
+                        destination[length++] = (byte)(0x40 | (runLength >> 8));
+                        destination[length++] = (byte)(runLength & 0xFF);
                     }
                 }
                 else
@@ -220,17 +178,17 @@ internal static class PgsEncoder
                     if (runLength < 64)
                     {
                         // 00 1LLLLLLL CC (7-bit length + color)
-                        ms.WriteByte(0x00);
-                        ms.WriteByte((byte)(0x80 | runLength));
-                        ms.WriteByte(color);
+                        destination[length++] = 0x00;
+                        destination[length++] = (byte)(0x80 | runLength);
+                        destination[length++] = color;
                     }
                     else
                     {
                         // 00 11LLLLLL LLLLLLLL CC (14-bit length + color)
-                        ms.WriteByte(0x00);
-                        ms.WriteByte((byte)(0xC0 | (runLength >> 8)));
-                        ms.WriteByte((byte)(runLength & 0xFF));
-                        ms.WriteByte(color);
+                        destination[length++] = 0x00;
+                        destination[length++] = (byte)(0xC0 | (runLength >> 8));
+                        destination[length++] = (byte)(runLength & 0xFF);
+                        destination[length++] = color;
                     }
                 }
 
@@ -238,11 +196,11 @@ internal static class PgsEncoder
             }
 
             // End of line marker: 0x00 0x00
-            ms.WriteByte(0x00);
-            ms.WriteByte(0x00);
+            destination[length++] = 0x00;
+            destination[length++] = 0x00;
         }
 
-        return ms.ToArray();
+        return length;
     }
 
     // --- Private segment writers ---
@@ -346,7 +304,7 @@ internal static class PgsEncoder
         stream.Write(data);
     }
 
-    private static void WritePds(Stream stream, long pts90, uint[] palette)
+    private static void WritePds(Stream stream, long pts90, ReadOnlySpan<uint> palette)
     {
         // PDS: 2 bytes header + 5 bytes per entry (id, Y, Cb, Cr, A)
         var entryCount = Math.Min(palette.Length, 256);
@@ -383,7 +341,7 @@ internal static class PgsEncoder
         }
     }
 
-    private static void WriteOds(Stream stream, long pts90, int width, int height, byte[] rleData)
+    private static void WriteOds(Stream stream, long pts90, int width, int height, ReadOnlySpan<byte> rleData)
     {
         // ODS header: object_id (2) + version (1) + sequence_flag (1) + data_length (3) + width (2) + height (2) = 11
         var totalDataLength = rleData.Length + 4; // +4 for width(2) + height(2)
@@ -417,7 +375,7 @@ internal static class PgsEncoder
         }
     }
 
-    private static void WriteOdsMultiFragment(Stream stream, long pts90, int width, int height, byte[] rleData, int totalDataLength)
+    private static void WriteOdsMultiFragment(Stream stream, long pts90, int width, int height, ReadOnlySpan<byte> rleData, int totalDataLength)
     {
         var offset = 0;
         var isFirst = true;
@@ -454,7 +412,7 @@ internal static class PgsEncoder
                 BinaryPrimitives.WriteUInt16BigEndian(firstFragHeader[9..], (ushort)height);
 
                 stream.Write(firstFragHeader);
-                stream.Write(rleData, offset, chunkSize);
+                stream.Write(rleData.Slice(offset, chunkSize));
                 offset += chunkSize;
                 isFirst = false;
             }
@@ -474,7 +432,7 @@ internal static class PgsEncoder
                 contFragHeader[3] = isLast ? (byte)0x40 : (byte)0x00; // last or middle
 
                 stream.Write(contFragHeader);
-                stream.Write(rleData, offset, chunkSize);
+                stream.Write(rleData.Slice(offset, chunkSize));
                 offset += chunkSize;
             }
         }
@@ -497,46 +455,5 @@ internal static class PgsEncoder
         y = (byte)Math.Clamp(yVal, 16, 235);
         cb = (byte)Math.Clamp(cbVal, 16, 240);
         cr = (byte)Math.Clamp(crVal, 16, 240);
-    }
-
-    private static byte FindClosestColor(uint targetColor, Dictionary<uint, byte> colorMap, ref Dictionary<uint, byte>? overflowMatches)
-    {
-        // The full palette is fixed, so an overflow color always maps to the same index.
-        overflowMatches ??= [];
-        if (overflowMatches.TryGetValue(targetColor, out var cachedIndex))
-        {
-            return cachedIndex;
-        }
-
-        var targetR = (byte)(targetColor >> 24);
-        var targetG = (byte)(targetColor >> 16);
-        var targetB = (byte)(targetColor >> 8);
-        var targetA = (byte)(targetColor & 0xFF);
-
-        byte closestIdx = 0;
-        var minDistance = int.MaxValue;
-
-        foreach (var kvp in colorMap)
-        {
-            var c = kvp.Key;
-            var dr = (byte)(c >> 24) - targetR;
-            var dg = (byte)(c >> 16) - targetG;
-            var db = (byte)(c >> 8) - targetB;
-            var da = (byte)(c & 0xFF) - targetA;
-            var distance = (dr * dr) + (dg * dg) + (db * db) + (da * da);
-
-            if (distance < minDistance)
-            {
-                minDistance = distance;
-                closestIdx = kvp.Value;
-            }
-        }
-
-        if (overflowMatches.Count < MaxOverflowColorMappings)
-        {
-            overflowMatches.Add(targetColor, closestIdx);
-        }
-
-        return closestIdx;
     }
 }
