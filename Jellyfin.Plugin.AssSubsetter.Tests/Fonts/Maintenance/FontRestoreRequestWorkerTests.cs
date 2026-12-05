@@ -20,10 +20,10 @@ public sealed class FontRestoreRequestWorkerTests
                 if (call == 2)
                 {
                     processed.TrySetResult();
-                    return Task.FromResult(new FontTaskExecutionResult(4, "restored", 9));
+                    return Task.FromResult(new FontTaskExecutionResult(4, FontTaskOutcome.Complete, 9));
                 }
 
-                return Task.FromResult(new FontTaskExecutionResult(null, "request-missing"));
+                return Task.FromResult(new FontTaskExecutionResult(null, FontTaskOutcome.RequestMissing));
             });
 
         using var worker = new FontRestoreRequestWorker(executor.Object, NullLogger<FontRestoreRequestWorker>.Instance);
@@ -48,10 +48,10 @@ public sealed class FontRestoreRequestWorkerTests
                 if (Interlocked.Increment(ref calls) == 1)
                 {
                     processed.TrySetResult();
-                    return Task.FromResult(new FontTaskExecutionResult(4, "restored", 9));
+                    return Task.FromResult(new FontTaskExecutionResult(4, FontTaskOutcome.Complete, 9));
                 }
 
-                return Task.FromResult(new FontTaskExecutionResult(null, "request-missing"));
+                return Task.FromResult(new FontTaskExecutionResult(null, FontTaskOutcome.RequestMissing));
             });
 
         using var worker = new FontRestoreRequestWorker(executor.Object, NullLogger<FontRestoreRequestWorker>.Instance);

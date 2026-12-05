@@ -27,7 +27,7 @@ public sealed class FontOperationRequestSchedulerTests
             Assert.Equal(FontOperationKind.RefreshRenameCandidates, kind);
             await repository.UpdateOperationAsync(request with { Status = OperationRequestStatus.Complete }, token);
             completed.TrySetResult();
-            return new(null, "ready", request.Id);
+            return new(null, FontTaskOutcome.Complete, request.Id);
         });
         await scheduler.StartAsync(CancellationToken.None);
         await completed.Task.WaitAsync(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
@@ -178,7 +178,7 @@ public sealed class FontOperationRequestSchedulerTests
         await scheduler.StartAsync(CancellationToken.None);
         var result = await replayed.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
         await scheduler.StopAsync(CancellationToken.None);
-        Assert.Equal("request-missing", result.Outcome);
+        Assert.Equal(FontTaskOutcome.RequestMissing, result.Outcome);
         Assert.Equal(0, normalizer.LatestPlanRequestCalls);
         Assert.Equal(0, normalizer.ExecuteCalls);
         Assert.Single(repository.OperationRequests);

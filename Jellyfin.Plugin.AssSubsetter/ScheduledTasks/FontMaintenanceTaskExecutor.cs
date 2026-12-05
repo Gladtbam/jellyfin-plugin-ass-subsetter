@@ -192,7 +192,7 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
         progress.Report(0);
         if (!await TryEnterTaskAsync(cancellationToken).ConfigureAwait(false))
         {
-            return new FontTaskExecutionResult(null, "task-active");
+            return new FontTaskExecutionResult(null, FontTaskOutcome.TaskActive);
         }
 
         try
@@ -211,7 +211,7 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
         OperationRequest? request = await ClaimAnalysisOrRebuildRequestAsync(allowScheduledWork, cancellationToken).ConfigureAwait(false);
         if (request is null)
         {
-            return new FontTaskExecutionResult(null, "request-missing");
+            return new FontTaskExecutionResult(null, FontTaskOutcome.RequestMissing);
         }
 
         try
@@ -232,7 +232,7 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
 
             return new FontTaskExecutionResult(
                 batchId,
-                status == OperationRequestStatus.Complete ? (scan.HasChanges ? "analyzed" : "no-changes") : batchStatus.ToString(),
+                status == OperationRequestStatus.Complete ? (scan.HasChanges ? FontTaskOutcome.Analyzed : FontTaskOutcome.NoChanges) : FontTaskExecutionResult.FromBatch(batchStatus),
                 request.Id);
         }
         catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
@@ -254,7 +254,7 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
         ArgumentNullException.ThrowIfNull(progress);
         if (!await TryEnterTaskAsync(cancellationToken).ConfigureAwait(false))
         {
-            return new FontTaskExecutionResult(null, "task-active");
+            return new FontTaskExecutionResult(null, FontTaskOutcome.TaskActive);
         }
 
         try
@@ -276,19 +276,19 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
         {
             if (!allowScheduledWork)
             {
-                return new FontTaskExecutionResult(null, "request-missing");
+                return new FontTaskExecutionResult(null, FontTaskOutcome.RequestMissing);
             }
 
             AnalysisBatch? analysis = await _repository.GetLatestCompleteAnalysisAsync(cancellationToken).ConfigureAwait(false);
             if (analysis is null)
             {
-                return new FontTaskExecutionResult(null, "analysis-missing");
+                return new FontTaskExecutionResult(null, FontTaskOutcome.AnalysisMissing);
             }
 
             IReadOnlyList<FontFileRecord> inventory = await _repository.LoadPublishedInventoryAsync(cancellationToken).ConfigureAwait(false);
             if (!IsCurrent(analysis, inventory))
             {
-                return new FontTaskExecutionResult(analysis.Id, "analysis-stale");
+                return new FontTaskExecutionResult(analysis.Id, FontTaskOutcome.AnalysisStale);
             }
 
             long[] selectedFileIds =
@@ -302,7 +302,7 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
             ];
             if (selectedFileIds.Length == 0)
             {
-                return new FontTaskExecutionResult(analysis.Id, "no-candidates");
+                return new FontTaskExecutionResult(analysis.Id, FontTaskOutcome.NoCandidates);
             }
 
             OperationRequest scheduled = await _requestStore.CreateAsync(
@@ -313,9 +313,9 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
                 cancellationToken).ConfigureAwait(false);
             if (scheduled.Status != OperationRequestStatus.Pending)
             {
-                string outcome = scheduled.Status == OperationRequestStatus.Running
-                    ? "request-active"
-                    : "request-already-processed";
+                FontTaskOutcome outcome = scheduled.Status == OperationRequestStatus.Running
+                    ? FontTaskOutcome.RequestActive
+                    : FontTaskOutcome.RequestAlreadyProcessed;
                 return new FontTaskExecutionResult(analysis.Id, outcome, scheduled.Id);
             }
 
@@ -324,7 +324,7 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
                 cancellationToken).ConfigureAwait(false);
             if (request is null)
             {
-                return new FontTaskExecutionResult(analysis.Id, "request-active");
+                return new FontTaskExecutionResult(analysis.Id, FontTaskOutcome.RequestActive);
             }
         }
 
@@ -351,7 +351,7 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
     {
         if (!await TryEnterTaskAsync(cancellationToken).ConfigureAwait(false))
         {
-            return new FontTaskExecutionResult(null, "task-active");
+            return new FontTaskExecutionResult(null, FontTaskOutcome.TaskActive);
         }
 
         try
@@ -360,7 +360,7 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
                 FontOperationKind.Restore,
                 cancellationToken).ConfigureAwait(false);
             return request is null
-                ? new FontTaskExecutionResult(null, "request-missing")
+                ? new FontTaskExecutionResult(null, FontTaskOutcome.RequestMissing)
                 : await ExecuteRequestAsync(request, _restore, cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -373,7 +373,7 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
     {
         if (!await TryEnterTaskAsync(cancellationToken).ConfigureAwait(false))
         {
-            return new FontTaskExecutionResult(null, "task-active");
+            return new FontTaskExecutionResult(null, FontTaskOutcome.TaskActive);
         }
 
         try
@@ -393,7 +393,7 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
             : await _repository.ClaimNextOperationAsync(FontOperationKind.Purge, cancellationToken).ConfigureAwait(false);
         if (request is null)
         {
-            return new FontTaskExecutionResult(null, "request-missing");
+            return new FontTaskExecutionResult(null, FontTaskOutcome.RequestMissing);
         }
 
         try
@@ -407,10 +407,12 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
             int purged = await _purge(new ScaledProgress(progress, 5, 95), cancellationToken).ConfigureAwait(false);
             progress.Report(95);
             await CompleteRequestAsync(request, OperationRequestStatus.Complete, null).ConfigureAwait(false);
-            return new FontTaskExecutionResult(
-                null,
-                "purged:" + purged.ToString(CultureInfo.InvariantCulture),
-                request.Id);
+            if (_logger.IsEnabled(LogLevel.Information))
+            {
+                _logger.LogInformation("[AssSubsetter] Quarantine purge completed. RequestId: {RequestId}; PurgedFiles: {PurgedFiles}.", request.Id, purged);
+            }
+
+            return new FontTaskExecutionResult(null, FontTaskOutcome.Purged, request.Id);
         }
         catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
         {
@@ -430,7 +432,7 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
     {
         if (!await TryEnterTaskAsync(cancellationToken).ConfigureAwait(false))
         {
-            return new FontTaskExecutionResult(null, "task-active");
+            return new FontTaskExecutionResult(null, FontTaskOutcome.TaskActive);
         }
 
         try
@@ -459,18 +461,18 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
 
         if (!allowScheduledWork)
         {
-            return new FontTaskExecutionResult(null, "request-missing");
+            return new FontTaskExecutionResult(null, FontTaskOutcome.RequestMissing);
         }
 
         OperationRequest? created = await _filenameNormalizer.CreateCurrentRequestAsync(cancellationToken).ConfigureAwait(false);
         if (created is null)
         {
-            return new FontTaskExecutionResult(null, "rename-candidates-empty");
+            return new FontTaskExecutionResult(null, FontTaskOutcome.RenameCandidatesEmpty);
         }
 
         request = await _repository.ClaimNextOperationAsync(FontOperationKind.NormalizeNames, cancellationToken).ConfigureAwait(false);
         return request is null
-            ? new FontTaskExecutionResult(null, "request-active", created.Id)
+            ? new FontTaskExecutionResult(null, FontTaskOutcome.RequestActive, created.Id)
             : await ExecuteRequestAsync(request, (operation, token) => _filenameNormalizer.ExecuteAsync(operation, token, progress), cancellationToken).ConfigureAwait(false);
     }
 
@@ -607,7 +609,7 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
                 requestStatus == OperationRequestStatus.Failed
                     ? batch.Status == MaintenanceBatchStatus.Running ? "The maintenance batch was interrupted; its durable manifest remains recoverable." : "The maintenance batch failed."
                     : null).ConfigureAwait(false);
-            return new FontTaskExecutionResult(batch.Id, batch.Status.ToString(), request.Id);
+            return new FontTaskExecutionResult(batch.Id, FontTaskExecutionResult.FromBatch(batch.Status), request.Id);
         }
         catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
         {

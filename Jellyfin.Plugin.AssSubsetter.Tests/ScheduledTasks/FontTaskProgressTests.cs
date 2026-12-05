@@ -23,7 +23,7 @@ public sealed class FontTaskProgressTests
             {
                 foreach (double value in new[] { 40d, 10d, double.NaN, -20d, 150d, 90d, 100d }) progress.Report(value);
                 Assert.DoesNotContain(100d, reports);
-                return Task.FromResult(new FontTaskExecutionResult(7, "analyzed", 3));
+                return Task.FromResult(new FontTaskExecutionResult(7, FontTaskOutcome.Analyzed, 3));
             });
         var logger = new RecordingLogger<FontCacheUpdateTask>();
         var task = new FontCacheUpdateTask(executor.Object, () => new PluginConfiguration(), logger);
@@ -35,9 +35,9 @@ public sealed class FontTaskProgressTests
     }
 
     [Theory]
-    [InlineData("Cancelled")]
-    [InlineData("Failed")]
-    public async Task ReturnedUnsuccessfulBatchDoesNotCompleteProgress(string outcome)
+    [InlineData(FontTaskOutcome.Cancelled)]
+    [InlineData(FontTaskOutcome.Failed)]
+    public async Task ReturnedUnsuccessfulBatchDoesNotCompleteProgress(FontTaskOutcome outcome)
     {
         var reports = new List<double>();
         var executor = new Mock<IFontMaintenanceTaskExecutor>();
@@ -50,7 +50,7 @@ public sealed class FontTaskProgressTests
         var logger = new RecordingLogger<FontCacheUpdateTask>();
         var task = CreateQuarantineTask(executor.Object, logger);
 
-        Exception exception = outcome == "Cancelled"
+        Exception exception = outcome == FontTaskOutcome.Cancelled
             ? await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task.ExecuteAsync(new InlineProgress(reports.Add), CancellationToken.None))
             : await Assert.ThrowsAsync<InvalidOperationException>(() => task.ExecuteAsync(new InlineProgress(reports.Add), CancellationToken.None));
 
@@ -121,7 +121,7 @@ public sealed class FontTaskProgressTests
                 progress.Report(20);
                 progress.Report(100);
                 Assert.DoesNotContain(100d, reports);
-                return Task.FromResult(new FontTaskExecutionResult(1, "Partial"));
+                return Task.FromResult(new FontTaskExecutionResult(1, FontTaskOutcome.Partial));
             });
         var task = CreateQuarantineTask(executor.Object, NullLogger<FontCacheUpdateTask>.Instance);
 
@@ -143,7 +143,7 @@ public sealed class FontTaskProgressTests
             {
                 delayed = progress;
                 progress.Report(35);
-                return Task.FromResult(new FontTaskExecutionResult(9, fails ? "Failed" : "Complete", 4));
+                return Task.FromResult(new FontTaskExecutionResult(9, fails ? FontTaskOutcome.Failed : FontTaskOutcome.Complete, 4));
             });
         var task = CreateQuarantineTask(executor.Object, NullLogger<FontCacheUpdateTask>.Instance);
         if (fails)

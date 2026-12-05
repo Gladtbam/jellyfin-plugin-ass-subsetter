@@ -16,7 +16,7 @@ public sealed class FontCacheUpdateRetentionTests
     {
         var executor = new Mock<IFontMaintenanceTaskExecutor>(MockBehavior.Strict);
         executor.Setup(item => item.RunScheduledMaintenanceAsync(FontMaintenanceStages.Analyze, retentionCount, It.IsAny<IProgress<double>>(), CancellationToken.None))
-            .ReturnsAsync(new FontTaskExecutionResult(1, "analyzed"));
+            .ReturnsAsync(new FontTaskExecutionResult(1, FontTaskOutcome.Analyzed));
         var configuration = new PluginConfiguration();
         var progress = new List<double>();
         var task = new FontCacheUpdateTask(

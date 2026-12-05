@@ -60,7 +60,7 @@ public sealed class FontCacheUpdateTaskTests
         using var cancellation = new CancellationTokenSource();
         CancellationToken token = cancellation.Token;
         executor.Setup(item => item.RunScheduledMaintenanceAsync(expectedStages, It.IsAny<int>(), It.IsAny<IProgress<double>>(), token))
-            .ReturnsAsync(new FontTaskExecutionResult(null, "Complete"));
+            .ReturnsAsync(new FontTaskExecutionResult(null, FontTaskOutcome.Complete));
         var task = CreateTask(executor.Object, configuration);
 
         await task.ExecuteAsync(new InlineProgress(_ => { }), token);

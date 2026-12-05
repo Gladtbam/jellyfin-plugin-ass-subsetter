@@ -59,11 +59,11 @@ public sealed class FontRestoreRequestWorker : BackgroundService, IFontRestoreRe
             try
             {
                 FontTaskExecutionResult result = await _executor.RestoreQuarantinedFontsAsync(stoppingToken).ConfigureAwait(false);
-                if (result.Outcome == "request-missing")
+                if (result.Outcome == FontTaskOutcome.RequestMissing)
                 {
                     await _signal.WaitAsync(stoppingToken).ConfigureAwait(false);
                 }
-                else if (result.Outcome == "task-active")
+                else if (result.Outcome == FontTaskOutcome.TaskActive)
                 {
                     await _signal.WaitAsync(_retryDelay, stoppingToken).ConfigureAwait(false);
                 }

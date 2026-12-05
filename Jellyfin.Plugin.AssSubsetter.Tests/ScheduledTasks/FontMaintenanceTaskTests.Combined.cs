@@ -88,7 +88,7 @@ public sealed partial class FontMaintenanceTaskTests
             new InlineProgress(progress.Add),
             token);
 
-        Assert.Equal("Complete", result.Outcome);
+        Assert.Equal(FontTaskOutcome.Complete, result.Outcome);
         Assert.Equal(["analyze", "prune-history", "quarantine", "purge", "rename", "optimize-database"], phases);
         Assert.Equal(progress.Order(), progress);
         Assert.Equal(100, progress[^1]);
@@ -113,7 +113,7 @@ public sealed partial class FontMaintenanceTaskTests
             new InlineProgress(_ => { }),
             token);
 
-        Assert.Equal("Failed", result.Outcome);
+        Assert.Equal(FontTaskOutcome.Failed, result.Outcome);
         Assert.Equal(0, normalizer.LatestPlanRequestCalls);
         Assert.False(executor.IsBusy);
     }
@@ -133,14 +133,14 @@ public sealed partial class FontMaintenanceTaskTests
             Assert.True(executor.IsBusy);
             Assert.Equal(0, signals);
             Assert.Equal(OperationRequestStatus.Complete, Assert.Single(repository.OperationRequests).Status);
-            Assert.Equal("task-active", executor.ExecutePendingOperationAsync(FontOperationKind.Purge, new InlineProgress(_ => { }), CancellationToken.None).GetAwaiter().GetResult().Outcome);
+            Assert.Equal(FontTaskOutcome.TaskActive, executor.ExecutePendingOperationAsync(FontOperationKind.Purge, new InlineProgress(_ => { }), CancellationToken.None).GetAwaiter().GetResult().Outcome);
             pruned++;
             if (failCleanup) throw new IOException("cleanup failed");
         };
         if (failCleanup)
             await Assert.ThrowsAsync<IOException>(() => executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Analyze, 0, new InlineProgress(_ => { }), CancellationToken.None));
         else
-            Assert.Equal("analyzed", (await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Analyze, 0, new InlineProgress(_ => { }), CancellationToken.None)).Outcome);
+            Assert.Equal(FontTaskOutcome.Analyzed, (await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Analyze, 0, new InlineProgress(_ => { }), CancellationToken.None)).Outcome);
         Assert.Equal(1, pruned);
         Assert.Equal(1, signals);
         Assert.False(executor.IsBusy);
@@ -162,7 +162,7 @@ public sealed partial class FontMaintenanceTaskTests
         if (cancel)
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Analyze, 1, new InlineProgress(_ => { }), cts.Token));
         else
-            Assert.Equal("Failed", (await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Analyze, 1, new InlineProgress(_ => { }), cts.Token)).Outcome);
+            Assert.Equal(FontTaskOutcome.Failed, (await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Analyze, 1, new InlineProgress(_ => { }), cts.Token)).Outcome);
         Assert.False(executor.IsBusy);
     }
 
@@ -182,7 +182,7 @@ public sealed partial class FontMaintenanceTaskTests
         int pruned = 0;
         repository.BeforePrune = _ => pruned++;
         using var executor = CreateExecutor(repository, refresh: (_, _, _) => Task.FromResult(new FontInventoryScanResult(generation, false, FontAnalysisInputSnapshot.Empty, [])));
-        Assert.Equal("no-changes", (await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Analyze, 1, new InlineProgress(_ => { }), CancellationToken.None)).Outcome);
+        Assert.Equal(FontTaskOutcome.NoChanges, (await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Analyze, 1, new InlineProgress(_ => { }), CancellationToken.None)).Outcome);
         Assert.Equal(1, pruned);
     }
 
@@ -204,7 +204,7 @@ public sealed partial class FontMaintenanceTaskTests
         using (executor)
         {
             var result = await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Quarantine, 0, new InlineProgress(_ => { }), CancellationToken.None);
-            Assert.Equal(hasAnalysis ? "no-candidates" : "analysis-missing", result.Outcome);
+            Assert.Equal(hasAnalysis ? FontTaskOutcome.NoCandidates : FontTaskOutcome.AnalysisMissing, result.Outcome);
             Assert.Equal(hasAnalysis ? 1 : 0, purges);
         }
     }
@@ -233,7 +233,7 @@ public sealed partial class FontMaintenanceTaskTests
         if (purgeFails)
             await Assert.ThrowsAsync<IOException>(() => executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Quarantine, 0, new InlineProgress(_ => { }), CancellationToken.None));
         else
-            Assert.Equal(status.ToString(), (await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Quarantine, 0, new InlineProgress(_ => { }), CancellationToken.None)).Outcome);
+            Assert.Equal(Enum.Parse<FontTaskOutcome>(status.ToString()), (await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Quarantine, 0, new InlineProgress(_ => { }), CancellationToken.None)).Outcome);
         Assert.Equal(status == MaintenanceBatchStatus.Complete ? 1 : 0, purges);
         Assert.Equal(status == MaintenanceBatchStatus.Failed ? OperationRequestStatus.Failed : status == MaintenanceBatchStatus.Cancelled ? OperationRequestStatus.Cancelled : OperationRequestStatus.Complete,
             (await repository.GetOperationRequestAsync(request.Id, CancellationToken.None))!.Status);

@@ -34,14 +34,14 @@ internal static class FontScheduledTaskExecution
         {
             cancellationToken.ThrowIfCancellationRequested();
             FontTaskExecutionResult result = await execute(taskProgress, cancellationToken).ConfigureAwait(false);
-            if (result.Outcome == "task-active")
+            if (result.Outcome == FontTaskOutcome.TaskActive)
             {
                 throw new OperationCanceledException("Another font maintenance task is active; this scheduled execution was cancelled.");
             }
 
-            if (IsIncompleteOutcome(result.Outcome))
+            if (result.IsIncomplete)
             {
-                Exception exception = result.Outcome == "Cancelled"
+                Exception exception = result.Outcome == FontTaskOutcome.Cancelled
                     ? new OperationCanceledException("The font maintenance batch was cancelled.")
                     : new InvalidOperationException("The font maintenance batch did not complete: " + result.Outcome);
                 if (result.OperationRequestId.HasValue)
@@ -100,8 +100,6 @@ internal static class FontScheduledTaskExecution
             taskProgress.Stop();
         }
     }
-
-    internal static bool IsIncompleteOutcome(string outcome) => outcome is "Cancelled" or "Failed" or "Running" or "Stale";
 
     private static long? GetBatchId(Exception exception)
         => exception.Data[BatchIdDataKey] is long batchId ? batchId : null;

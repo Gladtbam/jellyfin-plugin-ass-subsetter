@@ -15,7 +15,7 @@ public sealed partial class FontMaintenanceTaskExecutor
     {
         if (!await TryEnterTaskAsync(cancellationToken).ConfigureAwait(false))
         {
-            return new(null, "task-active");
+            return new(null, FontTaskOutcome.TaskActive);
         }
 
         try
@@ -23,7 +23,7 @@ public sealed partial class FontMaintenanceTaskExecutor
             var group = await _repository.ClaimRenameCandidateRefreshGroupAsync(cancellationToken).ConfigureAwait(false);
             if (group.Count == 0)
             {
-                return new(null, "request-missing");
+                return new(null, FontTaskOutcome.RequestMissing);
             }
 
             var first = group[0];
@@ -41,13 +41,13 @@ public sealed partial class FontMaintenanceTaskExecutor
                         await _ensureCandidates(cancellationToken).ConfigureAwait(false);
                     }
 
-                    return new(null, "superseded", first.Id);
+                    return new(null, FontTaskOutcome.Superseded, first.Id);
                 }
 
                 if (context.IsCurrent)
                 {
                     await CompleteCandidateGroupAsync(group, OperationRequestStatus.Complete, null, JsonSerializer.Serialize(context.State, _jsonOptions)).ConfigureAwait(false);
-                    return new(null, "reused-calculation", first.Id);
+                    return new(null, FontTaskOutcome.ReusedCalculation, first.Id);
                 }
 
                 FontRenameCandidateState state;
@@ -55,13 +55,13 @@ public sealed partial class FontMaintenanceTaskExecutor
                 if (root is not null && root.Status is OperationRequestStatus.Complete or OperationRequestStatus.Failed or OperationRequestStatus.Cancelled)
                 {
                     await CompleteCandidateGroupAsync(group, root.Status, root.Error, root.ResultJson).ConfigureAwait(false);
-                    return new(null, "reused-calculation", first.Id);
+                    return new(null, FontTaskOutcome.ReusedCalculation, first.Id);
                 }
 
                 state = await (_rebuildCandidates ?? throw new InvalidOperationException("Candidate calculator is unavailable."))(rootId, cancellationToken).ConfigureAwait(false);
                 var status = state.Status == FontRenameCandidateGenerationStatus.Ready ? OperationRequestStatus.Complete : OperationRequestStatus.Failed;
                 await CompleteCandidateGroupAsync(group, status, state.Error, JsonSerializer.Serialize(state, _jsonOptions)).ConfigureAwait(false);
-                return new(null, state.Status.ToString().ToLowerInvariant(), first.Id);
+                return new(null, status == OperationRequestStatus.Complete ? FontTaskOutcome.Complete : FontTaskOutcome.Failed, first.Id);
             }
             catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
             {

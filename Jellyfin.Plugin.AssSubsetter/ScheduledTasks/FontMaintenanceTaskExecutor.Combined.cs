@@ -42,7 +42,7 @@ public sealed partial class FontMaintenanceTaskExecutor
             steps.Add((FontMaintenanceStages.Rename, (stageProgress, token) => RunFilenameOperationCoreAsync(stageProgress, allowScheduledWork: true, token)));
         }
 
-        FontTaskExecutionResult result = new(null, "all-stages-disabled");
+        FontTaskExecutionResult result = new(null, FontTaskOutcome.AllStagesDisabled);
         if (steps.Count == 0)
         {
             return result;
@@ -50,7 +50,7 @@ public sealed partial class FontMaintenanceTaskExecutor
 
         if (!await TryEnterTaskAsync(cancellationToken).ConfigureAwait(false))
         {
-            return new FontTaskExecutionResult(null, "task-active");
+            return new FontTaskExecutionResult(null, FontTaskOutcome.TaskActive);
         }
 
         try
@@ -73,7 +73,7 @@ public sealed partial class FontMaintenanceTaskExecutor
                         result.Outcome);
                 }
 
-                if (FontScheduledTaskExecution.IsIncompleteOutcome(result.Outcome))
+                if (result.IsIncomplete)
                 {
                     return result;
                 }
@@ -104,7 +104,7 @@ public sealed partial class FontMaintenanceTaskExecutor
     private async Task<FontTaskExecutionResult> RunAnalysisAndPruneCoreAsync(int retentionCount, IProgress<double> progress, CancellationToken cancellationToken)
     {
         FontTaskExecutionResult result = await RunAnalysisCoreAsync(new ScaledProgress(progress, 0, 90), true, cancellationToken).ConfigureAwait(false);
-        if (result.Outcome is "analyzed" or "no-changes")
+        if (result.Outcome is FontTaskOutcome.Analyzed or FontTaskOutcome.NoChanges)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var (deletedBatches, deletedGenerations) = await PruneHistoryCoreAsync(retentionCount, new ScaledProgress(progress, 90, 99), cancellationToken).ConfigureAwait(false);
@@ -120,11 +120,11 @@ public sealed partial class FontMaintenanceTaskExecutor
     private async Task<FontTaskExecutionResult> RunQuarantineAndPurgeCoreAsync(IProgress<double> progress, CancellationToken cancellationToken)
     {
         FontTaskExecutionResult result = await RunQuarantineCoreAsync(new ScaledProgress(progress, 0, 90), true, cancellationToken).ConfigureAwait(false);
-        bool completedEarlier = result.Outcome == "request-already-processed"
+        bool completedEarlier = result.Outcome == FontTaskOutcome.RequestAlreadyProcessed
             && result.OperationRequestId is long requestId
             && (await _repository.GetOperationRequestAsync(requestId, cancellationToken).ConfigureAwait(false))?.Status == OperationRequestStatus.Complete
             && (await _repository.GetMaintenanceBatchByOperationRequestAsync(requestId, cancellationToken).ConfigureAwait(false))?.Status == MaintenanceBatchStatus.Complete;
-        if (result.Outcome is "Complete" or "no-candidates" || completedEarlier)
+        if (result.Outcome is FontTaskOutcome.Complete or FontTaskOutcome.NoCandidates || completedEarlier)
         {
             cancellationToken.ThrowIfCancellationRequested();
             FontTaskExecutionResult cleanup = await RunPurgeCoreAsync(new ScaledProgress(progress, 90, 99), true, cancellationToken).ConfigureAwait(false);
