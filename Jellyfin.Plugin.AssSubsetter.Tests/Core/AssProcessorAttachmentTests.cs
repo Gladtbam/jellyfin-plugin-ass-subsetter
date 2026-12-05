@@ -1,9 +1,11 @@
 using Jellyfin.Plugin.AssSubsetter.Configuration;
 using Jellyfin.Plugin.AssSubsetter.Core;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 using Jellyfin.Plugin.AssSubsetter.Models;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Fixtures;
+using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Inventory;
 using Microsoft.Extensions.Logging.Abstractions;
 using SkiaSharp;
 
@@ -12,7 +14,7 @@ namespace Jellyfin.Plugin.AssSubsetter.Tests.Core;
 public sealed class AssProcessorAttachmentTests
 {
     [Fact]
-    public async Task GenerateSubsetArtifactAsync_ShouldGiveEachStyleUniqueAttachmentNameAndKeepSharedFamily()
+    public async Task GenerateSubsetArtifactAsync_ShouldSubsetAFaceSharedByEveryStyleOnceUnderTheSharedFamily()
     {
         var root = Path.Join(Path.GetTempPath(), "AssProcessorAttachmentTests_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -34,18 +36,16 @@ public sealed class AssProcessorAttachmentTests
 
             var artifact = await processor.GenerateSubsetArtifactAsync(input, TestContext.Current.CancellationToken);
 
+            // Three copies of one static Face would only make libass pick among identical fonts.
             Assert.NotNull(artifact);
-            Assert.Equal(3, artifact.Fonts.Count);
-            Assert.Equal(3, artifact.Fonts.Select(font => font.FileName).Distinct(StringComparer.OrdinalIgnoreCase).Count());
-            foreach (var font in artifact.Fonts)
-            {
-                Assert.EndsWith(".ttf", font.FileName, StringComparison.Ordinal);
-                Assert.Equal("font/ttf", font.MimeType);
-                using var subset = SKData.CreateCopy(font.Data);
-                using var typeface = SKTypeface.FromData(subset);
-                Assert.NotNull(typeface);
-                Assert.Equal("SHAREDFAMILY", typeface.FamilyName);
-            }
+            var font = Assert.Single(artifact.Fonts);
+            Assert.EndsWith(".ttf", font.FileName, StringComparison.Ordinal);
+            Assert.Equal("font/ttf", font.MimeType);
+            using var subset = SKData.CreateCopy(font.Data);
+            using var typeface = SKTypeface.FromData(subset);
+            Assert.NotNull(typeface);
+            Assert.Equal("SHAREDFAMILY", typeface.FamilyName);
+            Assert.True(typeface.ContainsGlyphs("ABC"));
 
             Assert.Contains("Style: Regular,SHAREDFAMILY,20,0,0", artifact.AssContent, StringComparison.Ordinal);
             Assert.Contains("Style: Bold,SHAREDFAMILY,20,-1,0", artifact.AssContent, StringComparison.Ordinal);
@@ -89,6 +89,55 @@ public sealed class AssProcessorAttachmentTests
             using var typeface = SKTypeface.FromData(subset);
             Assert.NotNull(typeface);
             Assert.Equal("SHAREDFAMILY", typeface.FamilyName);
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public async Task GenerateSubsetArtifactAsync_ShouldKeepTrickyFontsRecognisableAndHinted()
+    {
+        var root = Path.Join(Path.GetTempPath(), "AssProcessorAttachmentTests_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var fontPath = Path.Join(root, "kaiu.ttf");
+            var font = FreeTypeTrickyFontsTests.Named("DFKai-SB", tables =>
+            {
+                tables["fpgm"] = [0xB0, 0x00, 0x2C];
+                tables["prep"] = [0xB0, 0x00, 0x2C];
+                tables["cvt "] = [0x00, 0x10, 0x00, 0x20];
+            });
+            await File.WriteAllBytesAsync(fontPath, font, TestContext.Current.CancellationToken);
+            var input = Path.Join(root, "input.ass");
+            const string Content = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Regular,DFKai-SB,20\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Regular,{\\fnDFKai-SB}!";
+            await File.WriteAllTextAsync(input, Content, TestContext.Current.CancellationToken);
+            var processor = new AssProcessor(
+                () => new PluginConfiguration(),
+                (_, _, _) => Task.FromResult<FontFileLease?>(new FontFileLease(fontPath, 0, () => ValueTask.CompletedTask)),
+                () => "SHAREDFAMILY",
+                new AssDocumentParser(),
+                NullLogger<AssProcessor>.Instance);
+
+            var artifact = await processor.GenerateSubsetArtifactAsync(input, TestContext.Current.CancellationToken);
+
+            // FreeType runs the hinting programs of fonts whose family name contains DFKai-SB even when libass asks for
+            // none, because they assemble the glyphs: the subset keeps them, and the name that marks the font.
+            Assert.NotNull(artifact);
+            var subset = Assert.Single(artifact.Fonts).Data.ToArray();
+            Assert.Contains("Style: Regular,SHAREDFAMILY-DFKai-SB,20", artifact.AssContent, StringComparison.Ordinal);
+            Assert.Contains("{\\fnSHAREDFAMILY-DFKai-SB}!", artifact.AssContent, StringComparison.Ordinal);
+            Assert.Contains(FontNameRewriterTests.ReadNames(subset), name => name is { NameId: 1, Value: "SHAREDFAMILY-DFKai-SB" });
+            var tags = OpenTypeFontReader.Read(subset).Faces[0].Tables.Keys.Select(OpenTypeTag.ToString).ToArray();
+            Assert.Contains("fpgm", tags);
+            Assert.Contains("prep", tags);
+            Assert.Contains("cvt ", tags);
+            if (FreeTypeFontVerifier.IsAvailable)
+            {
+                Assert.True(FreeTypeFontVerifier.IsTricky(subset, 0));
+            }
         }
         finally
         {

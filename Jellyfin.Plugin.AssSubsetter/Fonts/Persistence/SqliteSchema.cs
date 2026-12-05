@@ -16,7 +16,7 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 public static class SqliteSchema
 {
     /// <summary>The supported font catalog schema version.</summary>
-    public const int CurrentVersion = 9;
+    public const int CurrentVersion = 10;
 
     // Version 8 shipped from v4.0.0.0 through v4.2.0.0. Deep evidence moves from a row per file, deleted with its
     // generation, to a row per content. The newest file's evidence wins when several files share one content.
@@ -39,6 +39,40 @@ public static class SqliteSchema
         JOIN font_deep_evidence e ON e.file_id = newest.file_id
         JOIN font_file f ON f.id = newest.file_id;
         DROP TABLE font_deep_evidence;
+        """;
+
+    // Nothing ever wrote the axis and named-instance tables of version 9 and earlier, so they are replaced rather than
+    // altered: the axis name becomes its name ID, and an instance gains the names, style and position that lookup
+    // resolves it by. Inventories written before are inspected again, which the inspection version enforces.
+    private const string UpgradeFrom9 = """
+        DROP TABLE font_axis;
+        DROP TABLE font_named_instance;
+        CREATE TABLE "font_axis" (
+            "id" INTEGER NOT NULL CONSTRAINT "PK_font_axis" PRIMARY KEY AUTOINCREMENT,
+            "face_id" INTEGER NOT NULL,
+            "tag" INTEGER NOT NULL,
+            "minimum_value" REAL NOT NULL,
+            "default_value" REAL NOT NULL,
+            "maximum_value" REAL NOT NULL,
+            "flags" INTEGER NOT NULL,
+            "name_id" INTEGER NOT NULL,
+            CONSTRAINT "FK_font_axis_font_face_face_id" FOREIGN KEY ("face_id") REFERENCES "font_face" ("id") ON DELETE CASCADE
+        );
+        CREATE TABLE "font_named_instance" (
+            "id" INTEGER NOT NULL CONSTRAINT "PK_font_named_instance" PRIMARY KEY AUTOINCREMENT,
+            "face_id" INTEGER NOT NULL,
+            "instance_index" INTEGER NOT NULL,
+            "subfamily_name" TEXT NOT NULL,
+            "full_name" TEXT NOT NULL,
+            "post_script_name" TEXT NULL,
+            "weight" INTEGER NOT NULL,
+            "width" INTEGER NOT NULL,
+            "is_italic" INTEGER NOT NULL,
+            "coordinates_json" TEXT NOT NULL,
+            CONSTRAINT "FK_font_named_instance_font_face_face_id" FOREIGN KEY ("face_id") REFERENCES "font_face" ("id") ON DELETE CASCADE
+        );
+        CREATE UNIQUE INDEX "IX_font_axis_face_id_tag" ON "font_axis" ("face_id", "tag");
+        CREATE UNIQUE INDEX "IX_font_named_instance_face_id_instance_index" ON "font_named_instance" ("face_id", "instance_index");
         """;
 
     /// <summary>Creates the current schema and singleton, or upgrades an earlier schema, in one transaction.</summary>
@@ -100,6 +134,7 @@ public static class SqliteSchema
     private static string? UpgradeScript(int fromVersion) => fromVersion switch
     {
         8 => UpgradeFrom8,
+        9 => UpgradeFrom9,
         _ => null,
     };
 }

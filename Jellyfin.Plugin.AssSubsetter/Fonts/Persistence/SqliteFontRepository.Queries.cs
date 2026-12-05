@@ -124,6 +124,7 @@ public sealed partial class SqliteFontRepository
             .Where(alias => filesQuery.Select(file => file.Id).Contains(alias.FileId)).OrderBy(alias => alias.NormalizedPath)
             .ToListAsync(cancellationToken).ConfigureAwait(false);
         var metadata = await LoadFaceMetadataAsync(context, facesQuery.Select(face => face.Id), includeCoverage, cancellationToken).ConfigureAwait(false);
+        var variation = await FontVariationCodec.LoadAsync(context, facesQuery.Select(face => face.Id), cancellationToken).ConfigureAwait(false);
         var facesByFile = faces.ToLookup(face => face.FileId);
         var aliasesByFile = aliases.ToLookup(alias => alias.FileId);
         return
@@ -146,7 +147,9 @@ public sealed partial class SqliteFontRepository
                         RetentionScore = face.RetentionScore, IsRuntimePreferred = face.IsRuntimePreferred,
                         Names = [.. metadata.Names[face.Id].Select(name => name.Name)],
                         NameRecords = metadata.Evidence.GetValueOrDefault(face.Id) ?? [],
-                        UnicodeCoverage = metadata.Coverage.GetValueOrDefault(face.Id) ?? []
+                        UnicodeCoverage = metadata.Coverage.GetValueOrDefault(face.Id) ?? [],
+                        VariationAxes = [.. variation.Axes[face.Id]],
+                        NamedInstances = [.. variation.Instances[face.Id]]
                     })
                 ]
             })
@@ -167,6 +170,7 @@ public sealed partial class SqliteFontRepository
         var names = await context.Set<FaceNameRow>().Where(name => faceIds.Contains(name.FaceId)).OrderBy(name => name.Ordinal)
             .Select(name => new { name.FaceId, name.Name }).ToListAsync(cancellationToken).ConfigureAwait(false);
         var namesByFace = names.ToLookup(name => name.FaceId, name => name.Name);
+        var variation = await FontVariationCodec.LoadAsync(context, faceIds, cancellationToken).ConfigureAwait(false);
         // Stream the joined projection and build each runtime face once, avoiding metadata dictionaries and record copies.
         var query = from file in context.Set<FontFileRow>()
                     join face in context.Set<FontFaceRow>() on file.Id equals face.FileId
@@ -191,7 +195,9 @@ public sealed partial class SqliteFontRepository
             {
                 ContentHash = Convert.ToHexString(face.Sha256),
                 NameRecords = face.NamesJson is null ? [] : JsonSerializer.Deserialize<OpenTypeNameRecord[]>(face.NamesJson) ?? [],
-                UnicodeCoverage = face.Coverage is null ? [] : UnicodeCoverageCodec.Decode(face.Coverage)
+                UnicodeCoverage = face.Coverage is null ? [] : UnicodeCoverageCodec.Decode(face.Coverage),
+                VariationAxes = [.. variation.Axes[face.Id]],
+                NamedInstances = [.. variation.Instances[face.Id]]
             });
         }
 

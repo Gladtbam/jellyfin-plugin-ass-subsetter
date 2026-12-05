@@ -51,6 +51,7 @@ internal sealed class FontDbContext : DbContext
         font_axis.HasOne<FontFaceRow>().WithMany().HasForeignKey(row => row.FaceId).OnDelete(DeleteBehavior.Cascade);
 
         var font_named_instance = Configure<FontNamedInstanceRow>(modelBuilder, "font_named_instance", nameof(FontNamedInstanceRow.Id));
+        font_named_instance.HasIndex(nameof(FontNamedInstanceRow.FaceId), nameof(FontNamedInstanceRow.InstanceIndex)).IsUnique();
         font_named_instance.HasOne<FontFaceRow>().WithMany().HasForeignKey(row => row.FaceId).OnDelete(DeleteBehavior.Cascade);
 
         var face_table = Configure<FaceTableRow>(modelBuilder, "face_table", nameof(FaceTableRow.Id));
@@ -145,7 +146,6 @@ internal sealed class FontDbContext : DbContext
         operation_request.HasIndex(nameof(OperationRequestRow.OperationKind), nameof(OperationRequestRow.Status), nameof(OperationRequestRow.CreatedUtc)).HasDatabaseName("ix_operation_request_status");
         quarantine_item.HasIndex(nameof(QuarantineItemRow.Status), nameof(QuarantineItemRow.ExpiresUtc)).HasDatabaseName("ix_quarantine_item_expiry");
         analysis_batch.HasIndex(nameof(AnalysisBatchRow.GenerationId)).HasDatabaseName("ix_analysis_batch_generation");
-        font_named_instance.HasIndex(nameof(FontNamedInstanceRow.FaceId)).HasDatabaseName("ix_font_named_instance_face");
         font_relation.HasIndex(nameof(FontRelationRow.LeftFaceId)).HasDatabaseName("ix_font_relation_left_face");
         font_relation.HasIndex(nameof(FontRelationRow.RightFaceId)).HasDatabaseName("ix_font_relation_right_face");
         duplicate_group.HasIndex(nameof(DuplicateGroupRow.RetainedFaceId)).HasDatabaseName("ix_duplicate_group_retained_face");

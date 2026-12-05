@@ -118,13 +118,14 @@ internal static class FontDatabaseRows
         public string NamesJson { get; set; } = null!;
     }
 
+    // One row per variation axis, inserted in fvar order, which the identifier keeps.
     internal sealed class FontAxisRow
     {
         public long Id { get; set; }
 
         public long FaceId { get; set; }
 
-        public int Tag { get; set; }
+        public long Tag { get; set; }
 
         public double MinimumValue { get; set; }
 
@@ -134,16 +135,29 @@ internal static class FontDatabaseRows
 
         public int Flags { get; set; }
 
-        public string? Name { get; set; }
+        public int NameId { get; set; }
     }
 
+    // One row per named instance, with the names, style and coordinates lookup resolves it by.
     internal sealed class FontNamedInstanceRow
     {
         public long Id { get; set; }
 
         public long FaceId { get; set; }
 
+        public int InstanceIndex { get; set; }
+
         public string SubfamilyName { get; set; } = null!;
+
+        public string FullName { get; set; } = null!;
+
+        public string? PostScriptName { get; set; }
+
+        public int Weight { get; set; }
+
+        public int Width { get; set; }
+
+        public bool IsItalic { get; set; }
 
         public string CoordinatesJson { get; set; } = null!;
     }

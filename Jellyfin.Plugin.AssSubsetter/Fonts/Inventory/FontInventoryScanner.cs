@@ -87,13 +87,22 @@ public sealed class FontInventoryScanner : IDisposable
 
             await _repository.InitializeAsync(cancellationToken).ConfigureAwait(false);
             var policy = _policyFactory();
+            var published = await _repository.GetPublishedAnalysisForReuseAsync(validateFaceScores: true, cancellationToken).ConfigureAwait(false);
             var previous = await _repository.LoadPublishedInventoryForReuseAsync(cancellationToken).ConfigureAwait(false);
+
+            // Records an older inspector wrote lack evidence it now extracts, so they are inspected again rather than
+            // reused. A publication between the two reads leaves the version unproven, which is treated the same way.
+            if (previous.Count > 0
+                && (published.Input?.InspectionVersion != FontFaceInspector.InspectionVersion || published.GenerationId != previous[0].GenerationId))
+            {
+                previous = [];
+            }
+
             var startedUtc = _timeProvider.GetUtcNow();
             var stopwatch = Stopwatch.StartNew();
             var mustVerify = forceRebuild ? _verifyAll : await LoadVerificationScheduleAsync(previous, startedUtc, cancellationToken).ConfigureAwait(false);
             (var records, var reusedCount, var verifiedCount) = await ObserveAsync(policy, previous, mustVerify, progress, cancellationToken).ConfigureAwait(false);
             var input = FontInventoryInputComparer.Capture(records, policy, PhysicalFontAnalysisEvidenceSource.AnalysisCompatibilityKey);
-            var published = await _repository.GetPublishedAnalysisForReuseAsync(validateFaceScores: true, cancellationToken).ConfigureAwait(false);
             var reasons = FontInventoryInputComparer.GetChangeReasons(published.Input, input).ToList();
 
             if (forceRebuild)
@@ -463,6 +472,10 @@ public sealed class FontInventoryScanner : IDisposable
                     Names = inspected.Names,
                     NameRecords = inspected.NameRecords,
                     UnicodeCoverage = inspected.UnicodeCoverage,
+
+                    // Axes that share a tag cannot be pinned or stored one by one, so the Face is kept as static.
+                    VariationAxes = FontNamedInstanceReader.HasDistinctTags(inspected.VariationAxes) ? inspected.VariationAxes : [],
+                    NamedInstances = inspected.NamedInstances,
                     Weight = inspected.Weight,
                     Width = inspected.Width,
                     Slant = inspected.Slant,

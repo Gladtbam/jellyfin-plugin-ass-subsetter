@@ -11,4 +11,13 @@ public sealed record SubsetArtifact(string AssContent, IReadOnlyList<SubsetFontA
 {
     /// <summary>Gets a value indicating whether any requested font could not be prepared.</summary>
     public bool HasMissingFonts { get; init; }
+
+    /// <summary>
+    ///     Gets the family name the fallback attachments are embedded under, which a renderer uses as its default
+    ///     family, or <see langword="null" /> when the artifact has none. Only SUP artifacts carry fallback fonts.
+    /// </summary>
+    public string? FallbackFamily { get; init; }
+
+    /// <summary>Gets the number of distinct characters no attachment can draw, which render blank.</summary>
+    public int UncoveredCharacterCount { get; init; }
 }

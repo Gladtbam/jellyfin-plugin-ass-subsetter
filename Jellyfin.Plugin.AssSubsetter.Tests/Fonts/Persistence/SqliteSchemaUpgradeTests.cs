@@ -30,6 +30,41 @@ public sealed class SqliteSchemaUpgradeTests : IDisposable
     }
 
     [Fact]
+    public async Task InitializeAsync_ShouldUpgradeAVersion9CatalogToTheSchemaOfAFreshOne()
+    {
+        // Version 9 was never released, but development builds wrote it; its axis tables held no rows.
+        var path = Path.Join(_root, "version9.db");
+        await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString()))
+        {
+            await connection.OpenAsync(TestContext.Current.CancellationToken);
+            await ExecuteAsync(connection, SqliteSchemaVersion8.Sql + """
+                CREATE TABLE "deep_evidence_cache" (
+                    "physical_identity" TEXT NOT NULL,
+                    "size" INTEGER NOT NULL,
+                    "modified_utc" TEXT NOT NULL,
+                    "sha256" BLOB NOT NULL,
+                    "evidence_key" TEXT NOT NULL,
+                    "payload_gzip" BLOB NOT NULL,
+                    CONSTRAINT "PK_deep_evidence_cache" PRIMARY KEY ("physical_identity", "size", "modified_utc", "sha256")
+                );
+                DROP TABLE font_deep_evidence;
+                INSERT INTO scan_generation(id, status, created_utc, input_json, change_reasons_json) VALUES (1, 2, '2026-01-01', '{}', '[]');
+                INSERT INTO font_file(id, generation_id, path, normalized_path, physical_identity, size, modified_utc, sha256, directory_policy, link_kind, health)
+                VALUES (1, 1, 'a.ttf', 'A.TTF', 'a', 10, $modified, x'0A', 0, 0, 0);
+                INSERT INTO font_face(id, file_id, face_index, strict_fingerprint, family_name, style_name, weight, width, slant, is_italic, is_fixed_pitch, technology, units_per_em, retention_score, is_runtime_preferred)
+                VALUES (1, 1, 0, x'00', 'Example', 'Regular', 400, 5, 0, 0, 0, 'TrueType', 1000, 0, 0);
+                PRAGMA user_version = 9;
+                """, ("$modified", _modified));
+        }
+
+        await using var upgraded = await OpenDatabaseAsync(path);
+        await using var fresh = await OpenDatabaseAsync(Path.Join(_root, "fresh9.db"));
+        Assert.Equal(await ReadSchemaAsync(fresh), await ReadSchemaAsync(upgraded));
+        await using var upgradedConnection = await upgraded.OpenConnectionAsync(CancellationToken.None);
+        Assert.Equal(1L, await ScalarAsync(upgradedConnection, "SELECT COUNT(*) FROM font_face;"));
+    }
+
+    [Fact]
     public async Task InitializeAsync_ShouldKeepInventoryAndTheNewestEvidenceForEachContent()
     {
         var path = await CreateVersion8CatalogAsync("evidence", async connection =>

@@ -77,6 +77,48 @@ public sealed class FontNameRewriterTests
             ReadNames(renamed));
     }
 
+    [Fact]
+    public void RenameFontFamily_ShouldRecomputeTableChecksumsAndTheChecksumAdjustment()
+    {
+        var renamed = Assert.IsType<byte[]>(FontNameRewriter.RenameFontFamily(GeneratedAnalysisFont.Create(), NewName));
+
+        Assert.Equal(0xB1B0AFBAu, Checksum(renamed));
+        var numTables = BinaryPrimitives.ReadUInt16BigEndian(renamed.AsSpan(4, 2));
+        for (var index = 0; index < numTables; index++)
+        {
+            var record = renamed.AsSpan(12 + (index * 16), 16);
+            var data = renamed.AsSpan((int)BinaryPrimitives.ReadUInt32BigEndian(record[8..]), (int)BinaryPrimitives.ReadUInt32BigEndian(record[12..])).ToArray();
+            if (BinaryPrimitives.ReadUInt32BigEndian(record) == OpenTypeTag.FromString("head"))
+            {
+                // The head checksum is taken with checksumAdjustment zeroed.
+                data.AsSpan(8, 4).Clear();
+            }
+
+            Assert.Equal(BinaryPrimitives.ReadUInt32BigEndian(record[4..]), Checksum(data));
+        }
+    }
+
+    [Fact]
+    public void GetFileType_ShouldFollowTheOutlineFormat()
+    {
+        Assert.Equal((".otf", "font/otf"), FontNameRewriter.GetFileType("OTTO\0\0"u8));
+        Assert.Equal((".ttf", "font/ttf"), FontNameRewriter.GetFileType(GeneratedAnalysisFont.Create()));
+    }
+
+    private static uint Checksum(byte[] data)
+    {
+        var sum = 0u;
+        Span<byte> word = stackalloc byte[4];
+        for (var offset = 0; offset < data.Length; offset += 4)
+        {
+            word.Clear();
+            data.AsSpan(offset, Math.Min(4, data.Length - offset)).CopyTo(word);
+            sum = unchecked(sum + BinaryPrimitives.ReadUInt32BigEndian(word));
+        }
+
+        return sum;
+    }
+
     internal static List<(int PlatformId, int EncodingId, int LanguageId, int NameId, string Value)> ReadNames(byte[] font)
     {
         var name = OpenTypeFontReader.Read(font).Faces[0].Tables[OpenTypeTag.FromString("name")].Data.ToArray();

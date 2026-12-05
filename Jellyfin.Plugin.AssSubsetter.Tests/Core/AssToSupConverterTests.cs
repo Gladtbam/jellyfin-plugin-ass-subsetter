@@ -1,13 +1,37 @@
+using System.Buffers.Binary;
 using System.Runtime.InteropServices;
+using System.Text;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
 using Jellyfin.Plugin.AssSubsetter.Core;
+using Jellyfin.Plugin.AssSubsetter.Models;
 using Jellyfin.Plugin.AssSubsetter.Native;
+using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Fixtures;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Jellyfin.Plugin.AssSubsetter.Tests.Core;
 
 public sealed class AssToSupConverterTests : IDisposable
 {
+    private static readonly Lazy<bool> _libassAvailable = new(() =>
+    {
+        try
+        {
+            LibassNative.RegisterResolver();
+            var library = LibassNative.AssLibraryInit();
+            if (library == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            LibassNative.AssLibraryDone(library);
+            return true;
+        }
+        catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            return false;
+        }
+    });
+
     private readonly string _tempDir = Path.Join(Path.GetTempPath(), $"ass-subsetter-sup-{Guid.NewGuid():N}");
 
     public AssToSupConverterTests()
@@ -16,33 +40,30 @@ public sealed class AssToSupConverterTests : IDisposable
     }
 
     [Fact]
-    public void ComposeFrame_ClipsAndBlendsInTheSubtitleRegion()
+    public void Compose_ClipsAndBlendsInTheSubtitleRegion()
     {
         using var images = new AssImages();
         var top = images.Add(1, 3, 2, 3, 2, 0x0000FF7F, [255, 0, 255, 255, 255, 255]);
         var first = images.Add(-1, 2, 4, 2, 5, 0xFF000000, [255, 255, 0, 255, 199, 255, 255, 255, 255, 199], top);
 
-        var rgba = Compose(first, 6, 5, out var x, out var y, out var width, out var height);
+        var bitmap = Assert.Single(new SupFrameComposer().Compose(first, 6, 5).ToArray());
 
-        Assert.Equal((0, 2, 3, 3), (x, y, width, height));
+        Assert.Equal((0, 2, 3, 3), (bitmap.X, bitmap.Y, bitmap.Width, bitmap.Height));
         Assert.Equal<byte>(
             [
                 255, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 255,
                 255, 0, 0, 255, 127, 0, 128, 255, 255, 0, 0, 255,
                 0, 0, 0, 0, 0, 0, 255, 128, 0, 0, 255, 128
-            ], rgba);
+            ], bitmap.Pixels[..36]);
     }
 
     [Fact]
-    public void ComposeFrame_PreservesTransparentLayerBounds()
+    public void Compose_SkipsFullyTransparentLayers()
     {
         using var images = new AssImages();
         var image = images.Add(2, 3, 1, 1, 1, 0xFFFFFFFF, [255]);
 
-        var rgba = Compose(image, 6, 5, out var x, out var y, out var width, out var height);
-
-        Assert.Equal((2, 3, 1, 1), (x, y, width, height));
-        Assert.Equal<byte>([0, 0, 0, 0], rgba);
+        Assert.True(new SupFrameComposer().Compose(image, 6, 5).IsEmpty);
     }
 
     [Theory]
@@ -50,59 +71,56 @@ public sealed class AssToSupConverterTests : IDisposable
     [InlineData(-2, 0)]
     [InlineData(0, 5)]
     [InlineData(0, -2)]
-    public void ComposeFrame_FullyClippedLayerReturnsEmptyRegion(int imageX, int imageY)
+    public void Compose_FullyClippedLayerReturnsNothing(int imageX, int imageY)
     {
         using var images = new AssImages();
         var image = images.Add(imageX, imageY, 2, 2, 2, 0xFFFFFFFF, [255, 255, 255, 255]);
 
-        var rgba = Compose(image, 6, 5, out var x, out var y, out var width, out var height);
-
-        Assert.Equal((0, 0, 0, 0), (x, y, width, height));
-        Assert.Empty(rgba);
+        Assert.True(new SupFrameComposer().Compose(image, 6, 5).IsEmpty);
     }
 
     [Fact]
-    public async Task ParseEvents_PreservesAnimationAfterTextCommas()
+    public void Compose_ShouldSplitATopSignFromBottomDialogue()
     {
-        var input = Path.Join(_tempDir, "animation.ass");
-        await File.WriteAllTextAsync(input,
-            "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,Hello, {\\t(0,1000,\\fs60)}world",
-            TestContext.Current.CancellationToken);
-        var ev = Assert.Single(AssToSupConverter.ParseAssEvents(input));
-        Assert.True(ev.HasAnimation);
+        using var images = new AssImages();
+        var sign = images.Add(10, 5, 100, 20, 100, 0xFFFFFF00, Filled(100 * 20));
+        var dialogue = images.Add(20, 400, 80, 30, 80, 0xFFD70000, Filled(80 * 30), sign);
+
+        var bitmaps = new SupFrameComposer().Compose(dialogue, 200, 480).ToArray();
+
+        Assert.Equal([(10, 5, 100, 20), (20, 400, 80, 30)], bitmaps.Select(bitmap => (bitmap.X, bitmap.Y, bitmap.Width, bitmap.Height)).Order());
     }
 
     [Fact]
-    public async Task ConvertAsync_ShouldPreserveExistingOutput_WhenConversionFails()
+    public void Compose_ShouldSplitSideBySideSignsAtAColumnGap()
     {
-        var input = Path.Join(_tempDir, "empty.ass");
-        var output = Path.Join(_tempDir, "subtitle.sup");
-        await File.WriteAllTextAsync(
-            input,
-            "[Events]\nFormat: Layer, Start, End, Style, Text",
-            TestContext.Current.CancellationToken);
-        await File.WriteAllTextAsync(output, "old-cache", TestContext.Current.CancellationToken);
-        using var converter = new AssToSupConverter(
-            () => new PluginConfiguration(),
-            NullLogger<AssToSupConverter>.Instance);
+        using var images = new AssImages();
+        var left = images.Add(5, 10, 40, 20, 40, 0xFFFFFF00, Filled(40 * 20));
+        var right = images.Add(150, 12, 40, 16, 40, 0xFFFFFF00, Filled(40 * 16), left);
 
-        var result = await converter.ConvertAsync(
-            input,
-            output,
-            1920,
-            1080,
-            TestContext.Current.CancellationToken);
+        var bitmaps = new SupFrameComposer().Compose(right, 200, 100).ToArray();
 
-        Assert.False(result);
-        Assert.Equal("old-cache", await File.ReadAllTextAsync(output, TestContext.Current.CancellationToken));
-        Assert.Empty(Directory.GetFiles(_tempDir, "*.partial.sup"));
+        Assert.Equal([(5, 10, 40, 20), (150, 12, 40, 16)], bitmaps.Select(bitmap => (bitmap.X, bitmap.Y, bitmap.Width, bitmap.Height)).Order());
     }
 
     [Fact]
-    public void ComposeFrame_ShouldMatchPerPixelBlendingOnARecycledCanvas()
+    public void Compose_ShouldKeepOneRegionWhenSplittingSavesLittle()
+    {
+        using var images = new AssImages();
+        var upper = images.Add(0, 0, 100, 50, 100, 0xFFFFFF00, Filled(100 * 50));
+        var lower = images.Add(0, 52, 100, 48, 100, 0xFFFFFF00, Filled(100 * 48), upper);
+
+        var bitmap = Assert.Single(new SupFrameComposer().Compose(lower, 200, 200).ToArray());
+
+        Assert.Equal((0, 0, 100, 100), (bitmap.X, bitmap.Y, bitmap.Width, bitmap.Height));
+    }
+
+    [Fact]
+    public void Compose_ShouldMatchPerPixelBlendingInOneOrTwoRegions()
     {
         var random = new Random(20261205);
-        var canvas = Array.Empty<byte>();
+        var composer = new SupFrameComposer();
+        var splits = 0;
         for (var frame = 0; frame < 400; frame++)
         {
             using var images = new AssImages();
@@ -124,11 +142,224 @@ public sealed class AssToSupConverterTests : IDisposable
             }
 
             var expected = ReferenceCompose(first, 64, 48, out var x, out var y, out var cropWidth, out var cropHeight);
-            var length = AssToSupConverter.ComposeFrame(first, 64, 48, ref canvas, out var actualX, out var actualY, out var actualWidth, out var actualHeight);
 
-            Assert.Equal((x, y, cropWidth, cropHeight), (actualX, actualY, actualWidth, actualHeight));
-            Assert.Equal(expected, canvas[..length]);
+            var single = composer.Compose(first, 64, 48, allowSplit: false).ToArray();
+            Assert.Equal(expected.Length == 0 ? 0 : 1, single.Length);
+            if (single.Length == 0)
+            {
+                continue;
+            }
+
+            Assert.Equal((x, y, cropWidth, cropHeight), (single[0].X, single[0].Y, single[0].Width, single[0].Height));
+            Assert.Equal(expected, single[0].Pixels[..expected.Length]);
+
+            // Split regions must be disjoint, inside the single region, and together hold exactly its pixels.
+            var regions = composer.Compose(first, 64, 48).ToArray();
+            Assert.InRange(regions.Length, 1, 2);
+            splits += regions.Length - 1;
+            if (regions.Length == 2)
+            {
+                var (a, b) = (regions[0], regions[1]);
+                Assert.True(a.X + a.Width <= b.X || b.X + b.Width <= a.X || a.Y + a.Height <= b.Y || b.Y + b.Height <= a.Y);
+            }
+
+            var pasted = new byte[expected.Length];
+            foreach (var region in regions)
+            {
+                Assert.True(region.X >= x && region.Y >= y && region.X + region.Width <= x + cropWidth && region.Y + region.Height <= y + cropHeight);
+                for (var row = 0; row < region.Height; row++)
+                {
+                    region.Pixels.AsSpan(row * region.Width * 4, region.Width * 4)
+                        .CopyTo(pasted.AsSpan((((region.Y - y + row) * cropWidth) + region.X - x) * 4));
+                }
+            }
+
+            Assert.Equal(expected, pasted);
         }
+
+        Assert.True(splits > 20, $"Only {splits} frames were split.");
+    }
+
+    [Fact]
+    public void BuildTimePoints_StaticEventsNeedOnlyTheirBoundaries()
+    {
+        var timeline = Timeline((1000, 3000, ""), (2000, 5000, "{\\pos(10,10)\\org(5,5)\\frz10}static"));
+
+        Assert.Equal([1000L, 2000, 3000, 5000], timeline.BuildTimePoints(24));
+    }
+
+    [Fact]
+    public void BuildTimePoints_ShouldShareOneGridAcrossOverlappingAnimations()
+    {
+        // Thirty signs starting 7 ms apart used to be sampled on thirty interleaved grids.
+        var timeline = new SupTimeline();
+        for (var i = 0; i < 30; i++)
+        {
+            Add(timeline, i * 7, 5000 + (i * 7), $"{{\\move({i},0,{i + 100},50)}}sign");
+        }
+
+        var points = timeline.BuildTimePoints(24);
+
+        Assert.Equal(24, points.Count(point => point is >= 2000 and < 3000));
+        var grid = Enumerable.Range(0, 200).Select(frame => frame * 1000L / 24).ToHashSet();
+        Assert.All(points.Where(point => point is >= 1000 and < 5000), point => Assert.Contains(point, grid));
+        Assert.Equal(points.Order().Distinct(), points);
+    }
+
+    [Fact]
+    public void BuildTimePoints_ShouldNotSampleCloseToABoundary()
+    {
+        var timeline = Timeline((0, 1000, "{\\move(0,0,100,100)}moving"), (501, 700, "static"));
+
+        var points = timeline.BuildTimePoints(24);
+
+        // A grid frame within half a frame of a boundary would be shown for a millisecond or two.
+        Assert.Contains(501L, points);
+        Assert.Contains(700L, points);
+        Assert.DoesNotContain(points, point => point != 501 && Math.Abs(point - 501) < 21);
+        Assert.DoesNotContain(points, point => point != 700 && Math.Abs(point - 700) < 21);
+        Assert.DoesNotContain(999L, points);
+    }
+
+    [Fact]
+    public void BuildTimePoints_ShouldShowAFinishedFadeInEvenNextToAnEarlierBoundary()
+    {
+        // The fade-in ends at 1290. The grid frame after it is within half a frame of the boundary at 1280, which still
+        // shows the fade unfinished, so only the fade's own end shows the settled line before 2280.
+        var timeline = Timeline((1000, 3000, "{\\fad(290,0)}fading"), (1280, 2280, "next"));
+
+        var points = timeline.BuildTimePoints(24);
+
+        Assert.Contains(1290L, points);
+        Assert.Equal(points.Order().Distinct(), points);
+    }
+
+    [Fact]
+    public void BuildTimePoints_ShouldSampleFadesOnlyWhileFading()
+    {
+        var timeline = Timeline((0, 10000, "{\\fad(500,1000)}fading"));
+
+        var points = timeline.BuildTimePoints(24);
+
+        Assert.DoesNotContain(points, point => point is > 600 and < 9000);
+        Assert.Contains(points, point => point is >= 500 and < 542);
+        Assert.True(points.Count(point => point is > 0 and < 500) >= 10);
+        Assert.True(points.Count(point => point is > 9000 and < 10000) >= 20);
+    }
+
+    [Theory]
+    [InlineData("", "{\\k20}ka{\\k30}ra", "Continuous")]
+    [InlineData("", "{\\K20}ka", "Continuous")]
+    [InlineData("", "{\\kf20}ka", "Continuous")]
+    [InlineData("", "{\\ko20}ka", "Continuous")]
+    [InlineData("", "{\\kt10\\k5}ka", "Continuous")]
+    [InlineData("", "{\\ k10}spaced", "Continuous")]
+    [InlineData("", "{\\t(\\frz30)}spin", "Continuous")]
+    [InlineData("", "{\\move(0,0,10,10)}move", "Continuous")]
+    [InlineData("", "{\\fade(255,0,255,0,100,200,300)}fade", "Continuous")]
+    [InlineData("", "{\\fad(100,200)}{\\t(\\bord3)}both", "Continuous")]
+    [InlineData("", "{\\fad(100,200)\\pos(1,2)}fade", "Fade")]
+    [InlineData("", "{\\org(10,10)\\frz30}origin only", "None")]
+    [InlineData("", "{\\fax0.1\\fs20\\fn move\\b1\\blur3\\clip(0,0,5,5)}look-alikes", "None")]
+    [InlineData("", "\\move(0,0,1,1) outside a block", "None")]
+    [InlineData("", "{unclosed \\move(0,0,1,1)", "None")]
+    [InlineData("Banner;5", "text", "Continuous")]
+    [InlineData("Scroll up;0;100;5", "text", "Continuous")]
+    [InlineData("Scroll down;0;100;5", "text", "Continuous")]
+    [InlineData("banner;5", "text", "None")]
+    [InlineData("Karaoke", "text", "None")]
+    public void Classify_ShouldFollowLibassTagsAndEffects(string effect, string text, string expected)
+    {
+        // The enum is internal, so the cases name it; a public test method cannot take it as a parameter.
+        Assert.Equal(expected, SupTimeline.Classify(Encoding.UTF8.GetBytes(effect), Encoding.UTF8.GetBytes(text), out _, out _).ToString());
+    }
+
+    [Fact]
+    public void Classify_ShouldReadFadeLengths()
+    {
+        Assert.Equal(SupTimeline.Animation.Fade, SupTimeline.Classify([], "{\\fad( 150 , 250 )}x"u8, out var fadeIn, out var fadeOut));
+        Assert.Equal((150, 250), (fadeIn, fadeOut));
+    }
+
+    [Fact]
+    public void LibassStructs_ShouldMatchTheCLayout()
+    {
+        var is64 = IntPtr.Size == 8;
+        Assert.Equal(is64 ? 80 : 56, Marshal.SizeOf<LibassNative.AssEvent>());
+        Assert.Equal(16, (int)Marshal.OffsetOf<LibassNative.AssEvent>(nameof(LibassNative.AssEvent._readOrder)));
+        Assert.Equal(is64 ? 56 : 44, (int)Marshal.OffsetOf<LibassNative.AssEvent>(nameof(LibassNative.AssEvent._effect)));
+        Assert.Equal(is64 ? 64 : 48, (int)Marshal.OffsetOf<LibassNative.AssEvent>(nameof(LibassNative.AssEvent._text)));
+        Assert.Equal(8, (int)Marshal.OffsetOf<LibassNative.AssTrack>(nameof(LibassNative.AssTrack._nEvents)));
+        Assert.Equal(is64 ? 24 : 20, (int)Marshal.OffsetOf<LibassNative.AssTrack>(nameof(LibassNative.AssTrack._events)));
+    }
+
+    [Fact]
+    public void ReadTimeline_ShouldUseTheTimesLibassParsed()
+    {
+        SkipUnlessLibass();
+        var script = Script(
+            "Dialogue: 0,0:00:05.5,0:00:07.00,Default,,0,0,0,,one fraction digit is centiseconds × 10",
+            "Dialogue: 0,0:00:05.500,0:00:12.00,Default,,0,0,0,Banner;5,three digits are read the same way",
+            "Dialogue: 0,0:00:20.00,0:00:19.00,Default,,0,0,0,,never shown");
+        var library = LibassNative.AssLibraryInit();
+        var track = IntPtr.Zero;
+        try
+        {
+            track = AssToSupConverter.ReadTrack(library, script);
+
+            var timeline = AssToSupConverter.ReadTimeline(track);
+
+            Assert.Equal(2, timeline.EventCount);
+            Assert.Equal(12000, timeline.EndMs);
+            var points = timeline.BuildTimePoints(24);
+            Assert.Equal(5050, points[0]);
+            Assert.Contains(7000L, points);
+            Assert.Contains(10000L, points);
+            Assert.Equal(12000, points[^1]);
+            Assert.DoesNotContain(points, point => point is > 5050 and < 7000 or > 7000 and < 10000);
+            Assert.Contains(points, point => point is > 10000 and < 12000);
+        }
+        finally
+        {
+            if (track != IntPtr.Zero)
+            {
+                LibassNative.AssFreeTrack(track);
+            }
+
+            LibassNative.AssLibraryDone(library);
+        }
+    }
+
+    [Fact]
+    public async Task ConvertAsync_ShouldWriteTimedTwoObjectDisplaySetsThatDecode()
+    {
+        SkipUnlessLibass();
+        var sets = await ConvertAsync(
+            "Dialogue: 0,0:00:00.5,0:00:01.00,Default,,0,0,0,,{\\an7\\pos(10,10)\\p1}m 0 0 l 40 0 40 20 0 20{\\p0}",
+            "Dialogue: 0,0:00:00.5,0:00:01.00,Default,,0,0,0,,{\\an7\\pos(10,300)\\c&H00D7FF&\\p1}m 0 0 l 60 0 60 20 0 20{\\p0}",
+            "Dialogue: 0,0:00:02.00,0:00:03.00,Default,,0,0,0,Banner;5,{\\p1}m 0 0 l 20 0 20 20 0 20{\\p0}",
+            "Dialogue: 0,0:00:04.00,0:00:05.00,Default,,0,0,0,,{\\an7\\move(30,30,30,30)\\p1}m 0 0 l 20 0 20 20 0 20{\\p0}");
+
+        // The first line starts at 50 ms as libass reads it, with the sign and dialogue as two objects. libass pads
+        // its bitmaps to whole rasterizer tiles, so each object covers its drawing rather than matching it.
+        var first = sets[0];
+        Assert.Equal(50u * 90, first.Pts);
+        var objects = first.Objects.OrderBy(o => o.Y).ToList();
+        Assert.Equal(2, objects.Count);
+        Assert.True(Covers(objects[0], new PgsWindow(10, 10, 40, 20)) && objects[0].Y + objects[0].Height < 300, $"{objects[0]}");
+        Assert.True(Covers(objects[1], new PgsWindow(10, 300, 60, 20)), $"{objects[1]}");
+        Assert.Equal(objects, first.Windows.OrderBy(window => window.Y));
+        Assert.Equal((1000u * 90, 0), (sets[1].Pts, sets[1].Objects.Count));
+        Assert.Equal(objects, sets[1].Windows.OrderBy(window => window.Y));
+
+        // The banner moves on every frame of the shared grid, never closer together than half a frame.
+        var banner = sets.Where(set => set.Pts >= 2000 * 90 && set.Pts < 3000 * 90).ToList();
+        Assert.InRange(banner.Count, 20, 26);
+        Assert.All(banner.Zip(banner.Skip(1)), pair => Assert.True(pair.Second.Pts - pair.First.Pts >= 20 * 90));
+        Assert.Equal(banner.Count, banner.Select(set => set.Objects[0].X).Distinct().Count());
+
+        // A \move that stays put renders the same image every frame, which libass reports as unchanged.
+        Assert.Equal([4000 * 90, 5000 * 90], sets.Where(set => set.Pts >= 4000 * 90).Select(set => set.Pts));
     }
 
     public void Dispose()
@@ -139,29 +370,101 @@ public sealed class AssToSupConverterTests : IDisposable
         }
     }
 
-    private static byte[] Compose(IntPtr firstImage, int width, int height, out int x, out int y, out int cropWidth, out int cropHeight)
+    private static void SkipUnlessLibass()
     {
-        var canvas = Array.Empty<byte>();
-        var length = AssToSupConverter.ComposeFrame(firstImage, width, height, ref canvas, out x, out y, out cropWidth, out cropHeight);
-        return canvas[..length];
+        if (!_libassAvailable.Value)
+        {
+            Assert.Skip("libass is not installed.");
+        }
     }
 
-    // The per-pixel blend the converter used before it clipped rows and recycled its canvas.
+    private static bool Covers(PgsWindow outer, PgsWindow inner)
+        => outer.X <= inner.X && outer.Y <= inner.Y
+            && outer.X + outer.Width >= inner.X + inner.Width && outer.Y + outer.Height >= inner.Y + inner.Height;
+
+    private static string Script(params string[] events)
+        => "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n\n[V4+ Styles]\n"
+            + "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+            + "Style: Default,Deterministic Subset Fixture,32,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,2,10,10,10,1\n\n"
+            + "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+            + string.Join('\n', events) + '\n';
+
+    private static SupTimeline Timeline(params (long Start, long End, string Text)[] events)
+    {
+        var timeline = new SupTimeline();
+        foreach (var (start, end, text) in events)
+        {
+            Add(timeline, start, end, text);
+        }
+
+        return timeline;
+    }
+
+    private static void Add(SupTimeline timeline, long start, long end, string text)
+        => timeline.AddEvent(start, end - start, [], Encoding.UTF8.GetBytes(text));
+
+    private static byte[] Filled(int length) => Enumerable.Repeat((byte)255, length).ToArray();
+
+    private async Task<List<DecodedSet>> ConvertAsync(params string[] events)
+    {
+        var artifact = new SubsetArtifact(Script(events), [new SubsetFontAttachment("fixture.ttf", "font/ttf", GeneratedAnalysisFont.Create())]);
+        var output = Path.Join(_tempDir, "subtitle.sup");
+        using var converter = new AssToSupConverter(() => new PluginConfiguration(), NullLogger<AssToSupConverter>.Instance, new PreparedProcessor(artifact));
+
+        Assert.True(await converter.ConvertAsync("not-read.ass", output, 640, 360, TestContext.Current.CancellationToken));
+
+        var sets = new List<DecodedSet>();
+        DecodedSet? current = null;
+        foreach (var (type, pts, data) in PgsEncoderTests.ParseSegments(await File.ReadAllBytesAsync(output, TestContext.Current.CancellationToken)))
+        {
+            switch (type)
+            {
+                case 0x16:
+                    current = new DecodedSet(pts, [], []);
+                    for (var i = 0; i < data[10]; i++)
+                    {
+                        current.Objects.Add(new PgsWindow(BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(15 + (i * 8))), BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(17 + (i * 8))), 0, 0));
+                    }
+
+                    break;
+                case 0x17:
+                    for (var i = 0; i < data[0]; i++)
+                    {
+                        current!.Windows.Add(new PgsWindow(
+                            BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(2 + (i * 9))),
+                            BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(4 + (i * 9))),
+                            BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(6 + (i * 9))),
+                            BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(8 + (i * 9)))));
+                    }
+
+                    break;
+                case 0x15:
+                    var id = BinaryPrimitives.ReadUInt16BigEndian(data);
+                    current!.Objects[id] = current.Objects[id] with { Width = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(7)), Height = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(9)) };
+                    break;
+                case 0x80:
+                    sets.Add(current!);
+                    break;
+            }
+        }
+
+        return sets;
+    }
+
+    // The per-pixel blend of the single-region composer. Layers that are fully transparent or fully clipped are
+    // skipped: they add no pixel, and letting their clamped edges widen the region only made the object larger.
     private static byte[] ReferenceCompose(IntPtr firstImage, int width, int height, out int cropX, out int cropY, out int cropW, out int cropH)
     {
         int minX = width, minY = height, maxX = 0, maxY = 0;
         for (var current = firstImage; current != IntPtr.Zero;)
         {
             var img = Marshal.PtrToStructure<LibassNative.AssImage>(current);
-            if (img._w > 0 && img._h > 0 && img._bitmap != IntPtr.Zero)
-            {
-                minX = Math.Min(minX, Math.Max(img._dstX, 0));
-                minY = Math.Min(minY, Math.Max(img._dstY, 0));
-                maxX = Math.Max(maxX, Math.Min(img._dstX + img._w, width));
-                maxY = Math.Max(maxY, Math.Min(img._dstY + img._h, height));
-            }
-
             current = img._next;
+            int x0 = Math.Max(img._dstX, 0), y0 = Math.Max(img._dstY, 0), x1 = Math.Min(img._dstX + img._w, width), y1 = Math.Min(img._dstY + img._h, height);
+            if (img._w > 0 && img._h > 0 && img._bitmap != IntPtr.Zero && (img._color & 0xFF) != 0xFF && x1 > x0 && y1 > y0)
+            {
+                (minX, minY, maxX, maxY) = (Math.Min(minX, x0), Math.Min(minY, y0), Math.Max(maxX, x1), Math.Max(maxY, y1));
+            }
         }
 
         if (maxX <= minX || maxY <= minY)
@@ -210,6 +513,16 @@ public sealed class AssToSupConverterTests : IDisposable
         }
 
         return canvas;
+    }
+
+    private sealed record DecodedSet(uint Pts, List<PgsWindow> Objects, List<PgsWindow> Windows);
+
+    private sealed class PreparedProcessor(SubsetArtifact artifact) : AssProcessor(
+        () => new PluginConfiguration(), (_, _, _) => Task.FromResult<Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.FontFileLease?>(null),
+        () => "test", new AssDocumentParser(), NullLogger<AssProcessor>.Instance)
+    {
+        public override Task<SubsetArtifact?> GenerateSupArtifactAsync(string inputAssPath, CancellationToken cancellationToken = default)
+            => Task.FromResult<SubsetArtifact?>(artifact);
     }
 
     private sealed class AssImages : IDisposable

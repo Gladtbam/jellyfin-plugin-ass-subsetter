@@ -284,6 +284,7 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
             _logger.LogInformation("[AssSubsetter] Found {Count} ASS subtitle file(s) for next episode. Starting prefetch...", assPaths.Count);
         }
 
+        var geometry = _subtitleStreamResolver.GetVideoGeometry(nextEpisode);
         foreach (var assPath in assPaths)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -294,7 +295,7 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
                     _logger.LogInformation("[AssSubsetter] Prefetch processing: {AssPath}", assPath);
                 }
 
-                await _cacheService.PrepareSubtitleAsync(nextEpisode.Id, assPath, nextEpisode.Width, nextEpisode.Height, cancellationToken).ConfigureAwait(false);
+                await _cacheService.PrepareSubtitleAsync(nextEpisode.Id, assPath, geometry, cancellationToken).ConfigureAwait(false);
             }
             catch (IOException ex)
             {

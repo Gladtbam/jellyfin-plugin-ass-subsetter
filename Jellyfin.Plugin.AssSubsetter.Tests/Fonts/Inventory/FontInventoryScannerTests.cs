@@ -407,6 +407,70 @@ public sealed class FontInventoryScannerTests : IDisposable
     }
 
     [Fact]
+    public async Task RefreshAsync_ShouldPublishTheAxesAndNamedInstancesOfAVariableFont()
+    {
+        var token = TestContext.Current.CancellationToken;
+        Directory.CreateDirectory(_root);
+        await File.WriteAllBytesAsync(
+            Path.Join(_root, "variable.ttf"),
+            Fixtures.VariableFontFixture.Create(
+                [new("wght", 100, 400, 900)],
+                [new(257, [700])],
+                Fixtures.VariableFontFixture.English(1, "Example"),
+                Fixtures.VariableFontFixture.English(2, "Regular"),
+                Fixtures.VariableFontFixture.English(257, "Bold")),
+            token);
+
+        // Two axes with one tag cannot be pinned one by one, so that font is published as static.
+        await File.WriteAllBytesAsync(
+            Path.Join(_root, "repeated.ttf"),
+            Fixtures.VariableFontFixture.Create(
+                [new("wght", 100, 400, 900), new("wght", 100, 400, 900)],
+                [new(257, [700, 700])],
+                Fixtures.VariableFontFixture.English(1, "Repeated"),
+                Fixtures.VariableFontFixture.English(2, "Regular"),
+                Fixtures.VariableFontFixture.English(257, "Bold")),
+            token);
+        var repository = new InMemoryFontRepository();
+        using var scanner = CreateScanner(repository);
+
+        await StageAndPublishAsync(scanner, repository);
+
+        var faces = await repository.LoadPublishedRuntimeFacesAsync(token);
+        var variable = Assert.Single(faces, face => face.FamilyName == "Example");
+        Assert.Equal([OpenTypeTag.FromString("wght")], variable.VariationAxes.Select(axis => axis.Tag));
+        Assert.Equal(("Example Bold", 700), (Assert.Single(variable.NamedInstances).FullName, variable.NamedInstances[0].Weight));
+        var repeated = Assert.Single(faces, face => face.FamilyName == "Repeated");
+        Assert.Empty(repeated.VariationAxes);
+        Assert.Empty(repeated.NamedInstances);
+    }
+
+    [Fact]
+    public async Task RefreshAsync_ShouldReinspectRecordsWrittenByAnOlderInspector()
+    {
+        Directory.CreateDirectory(_root);
+        using var stream = SKTypeface.Default.OpenStream();
+        using var data = SKData.Create(stream);
+        await File.WriteAllBytesAsync(Path.Combine(_root, "older.ttf"), data.ToArray(), TestContext.Current.CancellationToken);
+        var repository = new InMemoryFontRepository();
+        using var scanner = CreateScanner(repository);
+        var first = await scanner.StageAsync(cancellationToken: TestContext.Current.CancellationToken);
+        var older = await repository.BeginGenerationAsync(first.Input with { InspectionVersion = FontFaceInspector.InspectionVersion - 1 }, [], TestContext.Current.CancellationToken);
+        await repository.WriteInventoryAsync(older, [.. (await repository.LoadInventoryAsync(first.GenerationId, TestContext.Current.CancellationToken)).Select(file => file with { GenerationId = older })], TestContext.Current.CancellationToken);
+        await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = older, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" }, TestContext.Current.CancellationToken);
+
+        var reinspected = await scanner.StageAsync(cancellationToken: TestContext.Current.CancellationToken);
+
+        // Identical evidence still makes a new generation, so the next scan finds the current version and reuses it.
+        Assert.Equal(0, repository.PerformanceSamples[^1].ReusedCount);
+        Assert.True(reinspected.HasChanges);
+        Assert.Contains("inspection-version-changed", FontInventoryInputComparer.GetChangeReasons(first.Input with { InspectionVersion = 1 }, reinspected.Input));
+        await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = reinspected.GenerationId, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" }, TestContext.Current.CancellationToken);
+        await scanner.StageAsync(cancellationToken: TestContext.Current.CancellationToken);
+        Assert.Equal(1, repository.PerformanceSamples[^1].ReusedCount);
+    }
+
+    [Fact]
     public async Task RefreshAsync_ShouldReinspectIncompleteCoverageBeforeReuse()
     {
         Directory.CreateDirectory(_root);

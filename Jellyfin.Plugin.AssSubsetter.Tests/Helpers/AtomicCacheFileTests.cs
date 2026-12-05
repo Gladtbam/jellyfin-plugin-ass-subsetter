@@ -79,6 +79,36 @@ public sealed class AtomicCacheFileTests : IDisposable
         Assert.Empty(Directory.GetFiles(_tempDir, "*.partial.*"));
     }
 
+    [Fact]
+    public async Task WriteAsync_ShouldPublishCompletedOutput_WhenCancelledAfterWriterSucceeds()
+    {
+        // A client that gives up between generation and publication must not throw the finished output away.
+        var output = Path.Join(_tempDir, "subtitle.sup");
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        string? published = null;
+
+        var result = await AtomicCacheFile.WriteAsync(
+            output,
+            async (partial, token) =>
+            {
+                await File.WriteAllTextAsync(partial, "complete-output", token);
+                await cts.CancelAsync();
+                return true;
+            },
+            NullLogger.Instance,
+            cts.Token,
+            (partial, final) =>
+            {
+                published = final;
+                File.Move(partial, final, true);
+            });
+
+        Assert.True(result);
+        Assert.Equal(output, published);
+        Assert.Equal("complete-output", await File.ReadAllTextAsync(output, TestContext.Current.CancellationToken));
+        Assert.Empty(Directory.GetFiles(_tempDir, "*.partial.*"));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_tempDir))

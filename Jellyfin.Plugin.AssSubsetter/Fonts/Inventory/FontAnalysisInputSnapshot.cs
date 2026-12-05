@@ -8,4 +8,10 @@ public sealed record FontAnalysisInputSnapshot(string InventoryFingerprint, stri
 {
     /// <summary>Gets an absent input for explicitly constructed inventories.</summary>
     public static FontAnalysisInputSnapshot Empty { get; } = new(string.Empty, string.Empty, string.Empty);
+
+    /// <summary>
+    /// Gets the <see cref="FontFaceInspector.InspectionVersion"/> that produced the inventory. Inputs stored before the
+    /// version was recorded read as zero, so their records are inspected again rather than reused.
+    /// </summary>
+    public int InspectionVersion { get; init; }
 }

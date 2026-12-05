@@ -1,14 +1,14 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Linq;
+using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using Jellyfin.Plugin.AssSubsetter.Models;
 
 namespace Jellyfin.Plugin.AssSubsetter.Core;
 
 /// <summary>
-///     A lightweight parser for Advanced SubStation Alpha (ASS) files, extracting required font characters.
+///     Works out which characters libass looks up in which font when it renders an Advanced SubStation Alpha (ASS) file.
 /// </summary>
 public class AssDocumentParser
 {
@@ -16,340 +16,140 @@ public class AssDocumentParser
     ///     Parses an ASS file and extracts the unique Unicode codepoints used per font.
     /// </summary>
     /// <param name="filePath">The ASS file path.</param>
-    /// <returns>A dictionary mapping FontName to a HashSet of used Unicode codepoints.</returns>
+    /// <returns>A dictionary mapping each requested font to the Unicode codepoints looked up in it.</returns>
     public Dictionary<FontDescriptor, HashSet<uint>> ExtractUsedCharacters(string filePath)
-    {
-        using var reader = File.OpenText(filePath);
-        return ExtractUsedCharacters(reader, CancellationToken.None);
-    }
+        => ExtractUsedCharacters(SubtitleTextDecoder.ReadAllText(filePath), CancellationToken.None);
 
     /// <summary>Extracts the Unicode codepoints used per font from decoded ASS text.</summary>
-    /// <param name="reader">The caller-owned reader positioned at the start of the ASS text.</param>
+    /// <param name="text">The whole decoded script.</param>
     /// <param name="cancellationToken">Cancels parsing between lines.</param>
     /// <returns>The codepoints used by each font.</returns>
-    internal Dictionary<FontDescriptor, HashSet<uint>> ExtractUsedCharacters(TextReader reader, CancellationToken cancellationToken)
+    internal Dictionary<FontDescriptor, HashSet<uint>> ExtractUsedCharacters(ReadOnlySpan<char> text, CancellationToken cancellationToken)
     {
-        var usedChars = new Dictionary<FontDescriptor, HashSet<uint>>();
-        var styles = new Dictionary<string, FontDescriptor>(StringComparer.OrdinalIgnoreCase);
-
-        var inStyles = false;
-        var inEvents = false;
-
-        var styleNameIndex = -1;
-        var styleFontIndex = -1;
-        var styleBoldIndex = -1;
-        var styleItalicIndex = -1;
-
-        var eventStyleIndex = 3;
-        var eventTextIndex = 9;
-
-        while (reader.ReadLine() is { } line)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var trimmedLine = line.Trim();
-            if (string.IsNullOrEmpty(trimmedLine))
-            {
-                continue;
-            }
-
-            if (trimmedLine.StartsWith('['))
-            {
-                inStyles = trimmedLine.Equals("[V4+ Styles]", StringComparison.OrdinalIgnoreCase) ||
-                           trimmedLine.Equals("[V4 Styles]", StringComparison.OrdinalIgnoreCase);
-                inEvents = trimmedLine.Equals("[Events]", StringComparison.OrdinalIgnoreCase);
-                continue;
-            }
-
-            if (inStyles)
-            {
-                if (trimmedLine.StartsWith("Format:", StringComparison.OrdinalIgnoreCase))
-                {
-                    var formatStr = trimmedLine[7..].Trim();
-                    var columns = formatStr.Split(',').Select(s => s.Trim().ToLowerInvariant()).ToList();
-                    styleNameIndex = columns.IndexOf("name");
-                    styleFontIndex = columns.IndexOf("fontname");
-                    styleBoldIndex = columns.IndexOf("bold");
-                    styleItalicIndex = columns.IndexOf("italic");
-                }
-                else if (trimmedLine.StartsWith("Style:", StringComparison.OrdinalIgnoreCase))
-                {
-                    var styleStr = trimmedLine[6..].Trim();
-                    var parts = styleStr.Split(',');
-                    if (styleNameIndex >= 0 && styleNameIndex < parts.Length &&
-                        styleFontIndex >= 0 && styleFontIndex < parts.Length)
-                    {
-                        var name = NormalizeStyleName(parts[styleNameIndex].Trim());
-                        var fontName = parts[styleFontIndex].Trim();
-                        if (fontName.StartsWith('@'))
-                        {
-                            fontName = fontName[1..]; // Ignore @ vertical font prefix
-                        }
-
-                        int? weight = null;
-                        var isBoldReq = false;
-                        var isItalic = false;
-
-                        if (styleBoldIndex >= 0 && styleBoldIndex < parts.Length)
-                        {
-                            var bStr = parts[styleBoldIndex].Trim();
-                            if (bStr == "-1")
-                            {
-                                isBoldReq = true;
-                            }
-                            else if (int.TryParse(bStr, out var w))
-                            {
-                                if (w == 1)
-                                {
-                                    isBoldReq = true;
-                                }
-                                else if (w > 1)
-                                {
-                                    weight = w;
-                                }
-                            }
-                        }
-
-                        if (styleItalicIndex >= 0 && styleItalicIndex < parts.Length)
-                        {
-                            var iStr = parts[styleItalicIndex].Trim();
-                            isItalic = iStr == "-1" || iStr == "1";
-                        }
-
-                        var desc = new FontDescriptor(fontName, weight, isBoldReq, isItalic);
-                        styles[name] = desc;
-                        if (!usedChars.ContainsKey(desc))
-                        {
-                            usedChars[desc] = [];
-                        }
-                    }
-                }
-            }
-            else if (inEvents)
-            {
-                if (trimmedLine.StartsWith("Format:", StringComparison.OrdinalIgnoreCase))
-                {
-                    var formatStr = trimmedLine[7..].Trim();
-                    var columns = formatStr.Split(',').Select(s => s.Trim().ToLowerInvariant()).ToList();
-                    eventStyleIndex = columns.IndexOf("style");
-                    eventTextIndex = columns.IndexOf("text");
-                }
-                else if (trimmedLine.StartsWith("Dialogue:", StringComparison.OrdinalIgnoreCase))
-                {
-                    var dialogueStr = trimmedLine[9..].Trim();
-                    var parts = dialogueStr.Split(',', eventTextIndex + 1);
-
-                    if (eventStyleIndex >= 0 && eventStyleIndex < parts.Length &&
-                        eventTextIndex >= 0 && eventTextIndex < parts.Length)
-                    {
-                        var styleName = NormalizeStyleName(parts[eventStyleIndex].Trim());
-
-                        var text = parts[eventTextIndex];
-
-                        var currentFont = styles.TryGetValue(styleName, out var f) ? f : new FontDescriptor("Arial", null, false, false);
-                        var defaultFont = currentFont;
-
-                        if (!usedChars.ContainsKey(currentFont))
-                        {
-                            usedChars[currentFont] = [];
-                        }
-
-                        ParseTextLine(text, currentFont, defaultFont, styles, usedChars);
-                    }
-                }
-            }
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
-        var result = new Dictionary<FontDescriptor, HashSet<uint>>();
-        // codeql[cs/linq/missed-where] Justification: Traditional foreach avoids LINQ delegate allocation overhead in hot paths.
-        foreach (var kvp in usedChars)
-        {
-            if (kvp.Value.Count > 0)
-            {
-                result[kvp.Key] = kvp.Value;
-            }
-        }
-
-        return result;
+        var collector = new UsageCollector();
+        AssScriptReader.Read(text, ref collector, cancellationToken);
+        return collector.ToResult();
     }
 
-    private static void ParseTextLine(string text, FontDescriptor currentFont, FontDescriptor defaultFont, Dictionary<string, FontDescriptor> styles, Dictionary<FontDescriptor, HashSet<uint>> usedChars)
+    /// <summary>Collects characters per font request into bit sets, so a large script costs no allocation per character.</summary>
+    private struct UsageCollector : IAssScriptVisitor
     {
-        var inDrawingMode = false;
+        private readonly Dictionary<string, string> _families;
+        private readonly Dictionary<string, string>.AlternateLookup<ReadOnlySpan<char>> _familyLookup;
+        private readonly Dictionary<RequestKey, CharacterSet> _requests;
+        private CharacterSet? _current;
 
-        for (var i = 0; i < text.Length; i++)
+        public UsageCollector()
         {
-            var c = text[i];
-            if (c == '{')
+            // Family names are interned case-insensitively, as libass matches them, so each request has one spelling.
+            _families = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            _familyLookup = _families.GetAlternateLookup<ReadOnlySpan<char>>();
+            _requests = [];
+            _current = null;
+        }
+
+        public readonly bool CollectsCharacters => true;
+
+        public readonly bool ShouldReadEvent(ReadOnlySpan<char> line) => true;
+
+        public readonly void OnStyleFontName(int start, int length, int valueEnd)
+        {
+        }
+
+        public readonly void OnOverrideFontName(int start, int length)
+        {
+        }
+
+        public void OnFont(ReadOnlySpan<char> family, int weight, bool italic)
+        {
+            if (!_familyLookup.TryGetValue(family, out var name))
             {
-                var endTag = text.IndexOf('}', i);
-                if (endTag == -1)
-                {
-                    endTag = text.Length;
-                }
+                name = family.ToString();
+                _families[name] = name;
+            }
 
-                var tagContent = text.Substring(i + 1, endTag - i - 1);
+            var key = new RequestKey(name, weight, italic);
+            if (!_requests.TryGetValue(key, out _current))
+            {
+                _current = new CharacterSet(new FontDescriptor(name, weight, false, italic));
+                _requests[key] = _current;
+            }
+        }
 
-                ApplyOverrideTags(tagContent, ref currentFont, defaultFont, styles, ref inDrawingMode);
-                if (!usedChars.ContainsKey(currentFont))
-                {
-                    usedChars[currentFont] = [];
-                }
+        public readonly void OnCharacter(uint codepoint) => _current!.Add(codepoint);
 
-                i = endTag;
+        public readonly Dictionary<FontDescriptor, HashSet<uint>> ToResult()
+        {
+            var result = new Dictionary<FontDescriptor, HashSet<uint>>(_requests.Count);
+            foreach (var set in _requests.Values)
+            {
+                result[set.Descriptor] = set.ToHashSet();
+            }
+
+            return result;
+        }
+    }
+
+    /// <summary>Identifies a request by its interned family, so lookups compare the family by reference.</summary>
+    private readonly struct RequestKey(string family, int weight, bool italic) : IEquatable<RequestKey>
+    {
+        private readonly string _family = family;
+        private readonly int _weight = weight;
+        private readonly bool _italic = italic;
+
+        public bool Equals(RequestKey other)
+            => ReferenceEquals(_family, other._family) && _weight == other._weight && _italic == other._italic;
+
+        public override bool Equals(object? obj) => obj is RequestKey other && Equals(other);
+
+        public override int GetHashCode() => HashCode.Combine(RuntimeHelpers.GetHashCode(_family), _weight, _italic);
+    }
+
+    /// <summary>The characters looked up in one font: a bit per BMP character, and a set for the rest.</summary>
+    private sealed class CharacterSet(FontDescriptor descriptor)
+    {
+        private readonly ulong[] _basic = new ulong[1024];
+        private HashSet<uint>? _supplementary;
+
+        public FontDescriptor Descriptor { get; } = descriptor;
+
+        public void Add(uint codepoint)
+        {
+            if (codepoint < 0x10000)
+            {
+                _basic[codepoint >> 6] |= 1UL << (int)(codepoint & 63);
             }
             else
             {
-                if (inDrawingMode)
-                {
-                    continue;
-                }
-
-                if (char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
-                {
-                    var codepoint = (uint)char.ConvertToUtf32(c, text[i + 1]);
-                    usedChars[currentFont].Add(codepoint);
-                    i++;
-                }
-                else
-                {
-                    if (c == '\\' && i + 1 < text.Length)
-                    {
-                        var next = text[i + 1];
-                        if (next == 'N' || next == 'n' || next == 'h')
-                        {
-                            i++;
-                            continue;
-                        }
-                    }
-
-                    usedChars[currentFont].Add(c);
-                }
+                (_supplementary ??= []).Add(codepoint);
             }
         }
-    }
 
-    private static void ApplyOverrideTags(
-        string content,
-        ref FontDescriptor currentFont,
-        FontDescriptor defaultFont,
-        Dictionary<string, FontDescriptor> styles,
-        ref bool inDrawingMode)
-    {
-        var position = 0;
-        while (position < content.Length)
+        public HashSet<uint> ToHashSet()
         {
-            var slash = content.IndexOf('\\', position);
-            if (slash < 0)
+            var count = _supplementary?.Count ?? 0;
+            foreach (var word in _basic)
             {
-                break;
+                count += BitOperations.PopCount(word);
             }
 
-            var start = slash + 1;
-            var nameEnd = start;
-            // Font and reset names are free-form strings, including letters and parentheses.
-            if (content.AsSpan(start).StartsWith("fn", StringComparison.OrdinalIgnoreCase))
+            var result = new HashSet<uint>(count);
+            for (var index = 0; index < _basic.Length; index++)
             {
-                nameEnd += 2;
-            }
-            else if (start < content.Length && (content[start] == 'r' || content[start] == 'R'))
-            {
-                nameEnd++;
-            }
-            else
-            {
-                while (nameEnd < content.Length && char.IsLetter(content[nameEnd]))
+                var word = _basic[index];
+                while (word != 0)
                 {
-                    nameEnd++;
+                    result.Add((uint)((index << 6) + BitOperations.TrailingZeroCount(word)));
+                    word &= word - 1;
                 }
             }
 
-            var name = content[start..nameEnd].ToLowerInvariant();
-            var end = nameEnd;
-            var depth = 0;
-            var stringArgument = name is "fn" or "r";
-            while (end < content.Length)
+            if (_supplementary is not null)
             {
-                var c = content[end];
-                if (c == '\\' && (stringArgument || depth == 0))
-                {
-                    break;
-                }
-
-                if (!stringArgument)
-                {
-                    if (c == '(')
-                    {
-                        depth++;
-                    }
-                    else if (c == ')' && depth > 0)
-                    {
-                        depth--;
-                    }
-                }
-
-                end++;
+                result.UnionWith(_supplementary);
             }
 
-            // Parenthesized tags (notably nested transforms) are consumed as a unit.
-            // Their children must not leak into the static font/drawing state.
-            var value = content[nameEnd..end].Trim();
-            position = end;
-            switch (name)
-            {
-                case "fn":
-                    if (value.StartsWith('@'))
-                    {
-                        value = value[1..];
-                    }
-
-                    currentFont = currentFont with { FontName = value.Length == 0 ? defaultFont.FontName : value };
-                    break;
-                case "b":
-                    if (int.TryParse(value, out var weight))
-                    {
-                        currentFont = currentFont with
-                        {
-                            IsBoldRequest = weight == 1,
-                            RequestedWeight = weight is 0 or 1 ? null : weight
-                        };
-                    }
-
-                    break;
-                case "i":
-                    if (value is "0" or "1")
-                    {
-                        currentFont = currentFont with { IsItalic = value == "1" };
-                    }
-
-                    break;
-                case "r":
-                    currentFont = styles.TryGetValue(NormalizeStyleName(value), out var resetFont) ? resetFont : defaultFont;
-                    inDrawingMode = false;
-                    break;
-                case "p":
-                    if (int.TryParse(value, out var drawingScale))
-                    {
-                        inDrawingMode = drawingScale > 0;
-                    }
-
-                    break;
-            }
+            return result;
         }
-    }
-
-    private static string NormalizeStyleName(string styleName)
-    {
-        if (string.IsNullOrEmpty(styleName))
-        {
-            return styleName;
-        }
-
-        if (styleName.StartsWith('*') || styleName.StartsWith('@'))
-        {
-            return styleName[1..];
-        }
-
-        return styleName;
     }
 }

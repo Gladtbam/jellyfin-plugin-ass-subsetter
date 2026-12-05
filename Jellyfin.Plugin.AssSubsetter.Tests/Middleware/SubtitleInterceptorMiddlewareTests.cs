@@ -9,6 +9,7 @@ using Jellyfin.Plugin.AssSubsetter.Models;
 using Jellyfin.Plugin.AssSubsetter.Services;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using Microsoft.AspNetCore.Http;
@@ -84,7 +85,7 @@ public sealed class SubtitleInterceptorMiddlewareTests : IDisposable
                 Id = "source",
                 MediaStreams = [new MediaStream { Type = MediaStreamType.Subtitle, Index = 0, IsExternal = true, Path = source }]
             });
-        _mockCacheService.Setup(s => s.GetOrGenerateSubtitleAsync(itemId, source, It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+        _mockCacheService.Setup(s => s.GetOrGenerateSubtitleAsync(itemId, source, It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SubtitleResult(string.Empty, "text/x-ssa", false));
         var (context, capture) = CreateFileResultContext();
         context.Request.Path = $"/Videos/{itemId:N}/source/Subtitles/0/Stream.ass";
@@ -92,6 +93,34 @@ public sealed class SubtitleInterceptorMiddlewareTests : IDisposable
         Assert.Equal(StatusCodes.Status503ServiceUnavailable, context.Response.StatusCode);
         Assert.False(_nextCalled);
         Assert.Null(capture.Result);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_ShouldRequestTheSupForTheVideosPixelShape()
+    {
+        var itemId = Guid.NewGuid();
+        var source = Path.Join(_tempDataPath, "anamorphic.ass");
+        await File.WriteAllTextAsync(source, "source", TestContext.Current.CancellationToken);
+        var video = new Video { Id = itemId, Width = 1440, Height = 1080 };
+        _mockLibraryManager.Setup(m => m.GetItemById<Video>(itemId, It.IsAny<Guid>())).Returns(video);
+        _mockMediaSourceManager.Setup(m => m.GetMediaSource(video, "source", null, false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MediaSourceInfo
+            {
+                Id = "source",
+                MediaStreams = [new MediaStream { Type = MediaStreamType.Subtitle, Index = 0, IsExternal = true, Path = source }]
+            });
+        _mockMediaSourceManager.Setup(m => m.GetMediaStreams(It.Is<MediaStreamQuery>(query => query.ItemId == itemId && query.Type == MediaStreamType.Video)))
+            .Returns([new MediaStream { Type = MediaStreamType.Video, Index = 0, Width = 1440, Height = 1080, AspectRatio = "16:9", IsAnamorphic = true }]);
+        _mockCacheService.Setup(s => s.GetOrGenerateSubtitleAsync(itemId, source, It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SubtitleResult(string.Empty, "text/x-ssa", false));
+        var (context, _) = CreateFileResultContext();
+        context.Request.Path = $"/Videos/{itemId:N}/source/Subtitles/0/Stream.ass";
+
+        await CreateMiddleware().InvokeAsync(context);
+
+        _mockCacheService.Verify(
+            s => s.GetOrGenerateSubtitleAsync(itemId, source, new VideoGeometry(1440, 1080, 4.0 / 3), It.IsAny<CancellationToken>()),
+            Times.Once);
     }
 
     [Theory]
@@ -126,7 +155,7 @@ public sealed class SubtitleInterceptorMiddlewareTests : IDisposable
                 ]
             });
         _mockCacheService
-            .Setup(s => s.GetOrGenerateSubtitleAsync(itemId, requestedPath, It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Setup(s => s.GetOrGenerateSubtitleAsync(itemId, requestedPath, It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SubtitleResult(cachedPath, "text/x-ssa", true));
 
         var (context, _) = CreateFileResultContext();
@@ -142,7 +171,7 @@ public sealed class SubtitleInterceptorMiddlewareTests : IDisposable
         Assert.False(_nextCalled);
         _mockLibraryManager.Verify(m => m.GetItemById<Video>(itemId, Guid.Empty), Times.Once);
         _mockCacheService.Verify(
-            s => s.GetOrGenerateSubtitleAsync(itemId, requestedPath, It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            s => s.GetOrGenerateSubtitleAsync(itemId, requestedPath, It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
             Times.Once);
     }
 
@@ -150,7 +179,9 @@ public sealed class SubtitleInterceptorMiddlewareTests : IDisposable
     public async Task InvokeAsync_ShouldCallNext_WhenRequestedStreamIsNotUsable()
     {
         // Each kind of unusable stream is covered by SubtitleStreamResolverTests; here an external SRT stands for all of them.
-        var middleware = CreateMiddleware();
+        // Embedded tracks take this path on every request, so it must not warn.
+        var logger = new RecordingLogger<SubtitleInterceptorMiddleware>();
+        var middleware = CreateMiddleware(logger);
         var itemId = Guid.NewGuid();
         const string MediaSourceId = "source";
         var subtitlePath = Path.Join(_tempDataPath, "subtitle.srt");
@@ -176,8 +207,157 @@ public sealed class SubtitleInterceptorMiddlewareTests : IDisposable
 
         Assert.True(_nextCalled);
         _mockCacheService.Verify(
-            s => s.GetOrGenerateSubtitleAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            s => s.GetOrGenerateSubtitleAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
             Times.Never);
+        Assert.DoesNotContain(logger.Entries, entry => entry.Level >= LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_LetsJellyfinServeTheOriginal_WhenTheCacheFallsBack()
+    {
+        // A SUP not converted yet, a failed generation and a missing generator all answer with the original.
+        // Jellyfin detects its character set and converts it to UTF-8; served raw, GBK or Big5 bytes reach the client.
+        var itemId = Guid.NewGuid();
+        var source = SetupExternalAss(itemId, "fallback.ass");
+        _mockCacheService.Setup(s => s.GetOrGenerateSubtitleAsync(itemId, source, It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SubtitleResult(source, "text/x-ssa", false));
+        var (context, capture) = CreateFileResultContext();
+        context.Request.Path = $"/Videos/{itemId:N}/source/Subtitles/0/Stream.ass";
+
+        await CreateMiddleware().InvokeAsync(context);
+
+        Assert.True(_nextCalled);
+        Assert.Null(capture.Result);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InvokeAsync_ReturnsQuietly_WhenTheClientAborts(bool cacheThrows)
+    {
+        var itemId = Guid.NewGuid();
+        var source = SetupExternalAss(itemId, "aborted.ass");
+        using var aborted = new CancellationTokenSource();
+        _mockCacheService.Setup(s => s.GetOrGenerateSubtitleAsync(itemId, source, It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                await aborted.CancelAsync();
+
+                // Waiting on the keyed lock throws; an MKS generation that was cancelled returns its fallback.
+                return cacheThrows ? throw new OperationCanceledException(aborted.Token) : new SubtitleResult(source, "text/x-ssa", false);
+            });
+        var logger = new RecordingLogger<SubtitleInterceptorMiddleware>();
+        var (context, capture) = CreateFileResultContext();
+        context.RequestAborted = aborted.Token;
+        context.Request.Path = $"/Videos/{itemId:N}/source/Subtitles/0/Stream.ass";
+
+        await CreateMiddleware(logger).InvokeAsync(context);
+
+        Assert.False(_nextCalled);
+        Assert.Null(capture.Result);
+        Assert.DoesNotContain(logger.Entries, entry => entry.Level >= LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_DoesNotFallBack_OnceTheResponseHasStarted()
+    {
+        var itemId = Guid.NewGuid();
+        var source = SetupExternalAss(itemId, "started.ass");
+        var cached = Path.Join(_tempDataPath, "started-cached.ass");
+        await File.WriteAllTextAsync(cached, "cached", TestContext.Current.CancellationToken);
+        _mockCacheService.Setup(s => s.GetOrGenerateSubtitleAsync(itemId, source, It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SubtitleResult(cached, "text/x-ssa", true));
+        var response = new StartableResponseFeature();
+        var (context, _) = CreateFileResultContext(onExecute: () =>
+        {
+            response.Started = true;
+            throw new IOException("Connection reset while sending the file.");
+        });
+        context.Features.Set<Microsoft.AspNetCore.Http.Features.IHttpResponseFeature>(response);
+        context.Request.Path = $"/Videos/{itemId:N}/source/Subtitles/0/Stream.ass";
+
+        await Assert.ThrowsAsync<IOException>(() => CreateMiddleware().InvokeAsync(context));
+
+        Assert.False(_nextCalled);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_AnswersRepeatLoadsWith304AndKeepsRangesConsistent()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var itemId = Guid.NewGuid();
+        var source = SetupExternalAss(itemId, "conditional.ass");
+        var cached = Path.Join(_tempDataPath, $"{itemId:N}_fingerprint.ass");
+        await File.WriteAllTextAsync(cached, "0123456789", token);
+        _mockCacheService.Setup(s => s.GetOrGenerateSubtitleAsync(itemId, source, It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SubtitleResult(cached, "text/x-ssa", true));
+        async Task<(int Status, string Body, IHeaderDictionary Headers)> SendAsync(params (string Name, string Value)[] headers)
+        {
+            var (context, _) = CreateFileResultContext(realExecutor: true);
+            context.Request.Path = $"/Videos/{itemId:N}/source/Subtitles/0/Stream.ass";
+            foreach (var (name, value) in headers)
+            {
+                context.Request.Headers[name] = value;
+            }
+
+            using var body = new MemoryStream();
+            context.Response.Body = body;
+            await CreateMiddleware().InvokeAsync(context);
+            return (context.Response.StatusCode, System.Text.Encoding.UTF8.GetString(body.ToArray()), context.Response.Headers);
+        }
+
+        var first = await SendAsync();
+        var etag = first.Headers.ETag.ToString();
+        var lastModified = first.Headers.LastModified.ToString();
+        Assert.Equal(200, first.Status);
+        Assert.Equal("0123456789", first.Body);
+        Assert.Equal($"W/\"{itemId:N}_fingerprint\"", etag);
+        Assert.NotEmpty(lastModified);
+
+        Assert.Equal(304, (await SendAsync(("If-None-Match", etag))).Status);
+        Assert.Equal(304, (await SendAsync(("If-Modified-Since", lastModified))).Status);
+        Assert.Equal(304, (await SendAsync(("If-None-Match", etag), ("Range", "bytes=2-4"))).Status);
+        var range = await SendAsync(("Range", "bytes=2-4"));
+        Assert.Equal(206, range.Status);
+        Assert.Equal("234", range.Body);
+
+        // A weak tag never validates a range: a regenerated file has the same tag but different bytes.
+        var weakRange = await SendAsync(("Range", "bytes=2-4"), ("If-Range", etag));
+        Assert.Equal(200, weakRange.Status);
+        Assert.Equal("0123456789", weakRange.Body);
+        var datedRange = await SendAsync(("Range", "bytes=2-4"), ("If-Range", lastModified));
+        Assert.Equal(206, datedRange.Status);
+        Assert.Equal("234", datedRange.Body);
+        Assert.False(_nextCalled);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_FallsBackWithACleanResponse_WhenTheCachedFileCannotBeOpened()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var itemId = Guid.NewGuid();
+        var source = SetupExternalAss(itemId, "evicted.ass");
+        var cached = Path.Join(_tempDataPath, $"{itemId:N}_fingerprint.ass");
+        await File.WriteAllTextAsync(cached, "0123456789", token);
+        _mockCacheService.Setup(s => s.GetOrGenerateSubtitleAsync(itemId, source, It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SubtitleResult(cached, "text/x-ssa", true));
+        var (context, _) = CreateFileResultContext(realExecutor: true);
+        context.Request.Path = $"/Videos/{itemId:N}/source/Subtitles/0/Stream.ass";
+        context.Request.Headers.Range = "bytes=2-4";
+
+        // An exclusive handle stands in for a file being evicted: it exists when checked, then cannot be opened, after
+        // the file result has already set its status and headers.
+        using (new FileStream(cached, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            await CreateMiddleware().InvokeAsync(context);
+        }
+
+        Assert.True(_nextCalled);
+        Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+        Assert.Equal(0, context.Response.Headers.ContentRange.Count);
+        Assert.Equal(0, context.Response.Headers.ETag.Count);
+        Assert.Equal(0, context.Response.Headers.LastModified.Count);
+        Assert.Null(context.Response.ContentLength);
     }
 
     [Theory]
@@ -223,7 +403,7 @@ public sealed class SubtitleInterceptorMiddlewareTests : IDisposable
             });
 
         _mockCacheService
-            .Setup(s => s.GetOrGenerateSubtitleAsync(itemId, It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Setup(s => s.GetOrGenerateSubtitleAsync(itemId, It.IsAny<string>(), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SubtitleResult(cachedAssPath, contentType, true));
 
         await middleware.InvokeAsync(context);
@@ -245,7 +425,23 @@ public sealed class SubtitleInterceptorMiddlewareTests : IDisposable
             logger ?? new NullLogger<SubtitleInterceptorMiddleware>());
     }
 
-    private (DefaultHttpContext Context, FileResultCapture Capture) CreateFileResultContext()
+    // Records an existing external ASS as stream 0 of media source "source" of a new video.
+    private string SetupExternalAss(Guid itemId, string fileName)
+    {
+        var source = Path.Join(_tempDataPath, fileName);
+        File.WriteAllText(source, "source");
+        var video = new Video { Id = itemId };
+        _mockLibraryManager.Setup(m => m.GetItemById<Video>(itemId, It.IsAny<Guid>())).Returns(video);
+        _mockMediaSourceManager.Setup(m => m.GetMediaSource(video, "source", null, false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new MediaSourceInfo
+            {
+                Id = "source",
+                MediaStreams = [new MediaStream { Type = MediaStreamType.Subtitle, Index = 0, IsExternal = true, Path = source }]
+            });
+        return source;
+    }
+
+    private (DefaultHttpContext Context, FileResultCapture Capture) CreateFileResultContext(bool realExecutor = false, Action? onExecute = null)
     {
         var context = new DefaultHttpContext();
         context.Request.Method = HttpMethods.Get;
@@ -284,16 +480,25 @@ public sealed class SubtitleInterceptorMiddlewareTests : IDisposable
             .Callback<HttpContext, string, AuthenticationProperties>((request, _, _) => request.Response.StatusCode = 403)
             .Returns(Task.CompletedTask);
         services.AddSingleton(authentication.Object);
-        var mockExecutor = new Mock<IActionResultExecutor<PhysicalFileResult>>();
-        mockExecutor
-            .Setup(x => x.ExecuteAsync(It.IsAny<ActionContext>(), It.IsAny<PhysicalFileResult>()))
-            .Callback<ActionContext, PhysicalFileResult>((_, result) =>
-            {
-                capture.Result = result;
-                context.Response.ContentType = result.ContentType;
-            })
-            .Returns(Task.CompletedTask);
-        services.AddSingleton(mockExecutor.Object);
+        if (realExecutor)
+        {
+            services.AddSingleton<IActionResultExecutor<PhysicalFileResult>, PhysicalFileResultExecutor>();
+        }
+        else
+        {
+            var mockExecutor = new Mock<IActionResultExecutor<PhysicalFileResult>>();
+            mockExecutor
+                .Setup(x => x.ExecuteAsync(It.IsAny<ActionContext>(), It.IsAny<PhysicalFileResult>()))
+                .Callback<ActionContext, PhysicalFileResult>((_, result) =>
+                {
+                    capture.Result = result;
+                    context.Response.ContentType = result.ContentType;
+                    onExecute?.Invoke();
+                })
+                .Returns(Task.CompletedTask);
+            services.AddSingleton(mockExecutor.Object);
+        }
+
         context.RequestServices = services.BuildServiceProvider();
         return (context, capture);
     }
@@ -413,6 +618,31 @@ public sealed class SubtitleInterceptorMiddlewareTests : IDisposable
     private sealed class FileResultCapture
     {
         public PhysicalFileResult? Result { get; set; }
+    }
+
+    private sealed class StartableResponseFeature : Microsoft.AspNetCore.Http.Features.HttpResponseFeature
+    {
+        public bool Started { get; set; }
+
+        public override bool HasStarted => Started;
+    }
+
+    internal sealed class RecordingLogger<T> : ILogger<T>
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            lock (Entries)
+            {
+                Entries.Add((logLevel, formatter(state, exception)));
+            }
+        }
     }
 
     public void Dispose()

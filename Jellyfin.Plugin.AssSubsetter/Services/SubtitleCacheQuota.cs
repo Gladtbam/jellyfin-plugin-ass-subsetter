@@ -26,11 +26,12 @@ internal sealed class SubtitleCacheQuota(string directory, ILogger logger, TimeP
         }
     }
 
-    internal void Publish(string temporaryPath, string outputPath, long limit, CancellationToken cancellationToken)
+    // Takes no cancellation token: by the time an output is published it is complete, and dropping it would only make
+    // the next request generate it again.
+    internal void Publish(string temporaryPath, string outputPath, long limit)
     {
         lock (_gate)
         {
-            cancellationToken.ThrowIfCancellationRequested();
             long sizeChange = 0;
             try
             {
@@ -42,7 +43,6 @@ internal sealed class SubtitleCacheQuota(string directory, ILogger logger, TimeP
                 logger.LogError(exception, "[AssSubsetter] Could not check the cache quota before publishing {Path}.", outputPath);
             }
 
-            cancellationToken.ThrowIfCancellationRequested();
             File.Move(temporaryPath, outputPath, overwrite: true);
             if (_lastScanTimestamp is not null)
             {
@@ -133,16 +133,77 @@ internal sealed class SubtitleCacheQuota(string directory, ILogger logger, TimeP
         }
     }
 
+    /// <summary>
+    ///     Deletes the temporary files and MKS workspaces a crash, or an FFmpeg that outlived its cancellation, left in the
+    ///     cache directory. The quota does not count them and nothing else removes them.
+    /// </summary>
+    /// <param name="directory">The subtitle cache directory.</param>
+    /// <param name="olderThanUtc">
+    ///     Only entries last written before this are removed. A generation keeps writing its temporary files, so an entry
+    ///     an in-flight generation owns is always newer.
+    /// </param>
+    /// <param name="logger">The cache diagnostics logger.</param>
+    /// <returns>The number of entries removed.</returns>
+    internal static int RemoveStaleTemporaryFiles(string directory, DateTime olderThanUtc, ILogger logger)
+    {
+        FileSystemInfo[] entries;
+        try
+        {
+            entries = [.. new DirectoryInfo(directory).EnumerateFileSystemInfos().Where(entry => IsTemporary(entry) && entry.LastWriteTimeUtc < olderThanUtc)];
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(exception, "[AssSubsetter] Could not look for abandoned temporary files in {Directory}.", directory);
+            return 0;
+        }
+
+        var removed = 0;
+        foreach (var entry in entries)
+        {
+            try
+            {
+                if (entry is DirectoryInfo workspace)
+                {
+                    workspace.Delete(recursive: true);
+                }
+                else
+                {
+                    entry.Delete();
+                }
+
+                removed++;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                logger.LogWarning(exception, "[AssSubsetter] Could not remove abandoned temporary cache entry {Name}.", entry.Name);
+            }
+        }
+
+        if (removed > 0 && logger.IsEnabled(LogLevel.Information))
+        {
+            logger.LogInformation("[AssSubsetter] Removed {Count} abandoned temporary cache entries.", removed);
+        }
+
+        return removed;
+    }
+
     private static long GetReplacedBytes(FileInfo[]? files, string? outputPath)
         => outputPath is null ? 0 : files?.FirstOrDefault(file => string.Equals(outputPath, file.FullName, _pathComparison))?.Length ?? 0;
 
-    private static bool IsManagedCacheFile(FileInfo file)
+    private static bool IsManagedCacheFile(FileInfo file) => HasCacheExtension(file.Name) && !IsPartialFile(file.Name);
+
+    // MksMuxer stages its inputs in ".mks-*" directories; every cache writer names its temporary output "*.partial.<ext>".
+    private static bool IsTemporary(FileSystemInfo entry) => entry is DirectoryInfo
+        ? entry.Name.StartsWith(".mks-", StringComparison.Ordinal)
+        : HasCacheExtension(entry.Name) && IsPartialFile(entry.Name);
+
+    private static bool HasCacheExtension(ReadOnlySpan<char> name)
     {
-        var name = file.Name.AsSpan();
         var extension = Path.GetExtension(name);
-        return (extension.Equals(".ass", StringComparison.OrdinalIgnoreCase)
-                || extension.Equals(".sup", StringComparison.OrdinalIgnoreCase)
-                || extension.Equals(".mks", StringComparison.OrdinalIgnoreCase))
-            && !Path.GetFileNameWithoutExtension(name).EndsWith(".partial", StringComparison.OrdinalIgnoreCase);
+        return extension.Equals(".ass", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".sup", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".mks", StringComparison.OrdinalIgnoreCase);
     }
+
+    private static bool IsPartialFile(ReadOnlySpan<char> name) => Path.GetFileNameWithoutExtension(name).EndsWith(".partial", StringComparison.OrdinalIgnoreCase);
 }

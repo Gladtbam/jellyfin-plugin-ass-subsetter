@@ -21,6 +21,8 @@ internal sealed class SqliteInventoryWriter : IAsyncDisposable
     private SqliteCommand? _insertName;
     private SqliteCommand? _insertCoverage;
     private SqliteCommand? _insertNameEvidence;
+    private SqliteCommand? _insertAxis;
+    private SqliteCommand? _insertInstance;
 
     internal SqliteInventoryWriter(SqliteConnection connection, SqliteTransaction transaction)
     {
@@ -117,6 +119,42 @@ internal sealed class SqliteInventoryWriter : IAsyncDisposable
                     ("$faceId", faceId),
                     ("$json", JsonSerializer.Serialize(face.NameRecords)))
                     .ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+                // Axes are inserted in fvar order, which their identifiers keep for the readers.
+                foreach (var axis in face.VariationAxes)
+                {
+                    await Bind(
+                        ref _insertAxis,
+                        "INSERT INTO font_axis(face_id, tag, minimum_value, default_value, maximum_value, flags, name_id) VALUES ($faceId, $tag, $minimum, $default, $maximum, $flags, $nameId);",
+                        ("$faceId", faceId),
+                        ("$tag", (long)axis.Tag),
+                        ("$minimum", (double)axis.MinimumValue),
+                        ("$default", (double)axis.DefaultValue),
+                        ("$maximum", (double)axis.MaximumValue),
+                        ("$flags", (int)axis.Flags),
+                        ("$nameId", (int)axis.NameId))
+                        .ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                foreach (var instance in face.NamedInstances)
+                {
+                    await Bind(
+                        ref _insertInstance,
+                        """
+                        INSERT INTO font_named_instance(face_id, instance_index, subfamily_name, full_name, post_script_name, weight, width, is_italic, coordinates_json)
+                        VALUES ($faceId, $index, $subfamily, $fullName, $postScriptName, $weight, $width, $italic, $coordinates);
+                        """,
+                        ("$faceId", faceId),
+                        ("$index", instance.Index),
+                        ("$subfamily", instance.SubfamilyName),
+                        ("$fullName", instance.FullName),
+                        ("$postScriptName", instance.PostScriptName),
+                        ("$weight", instance.Weight),
+                        ("$width", instance.Width),
+                        ("$italic", instance.IsItalic),
+                        ("$coordinates", FontVariationCodec.EncodeCoordinates(instance.Coordinates)))
+                        .ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
             }
         }
     }

@@ -150,6 +150,24 @@ public sealed class MksMuxerTests : IDisposable
         AssertNoTemporaryFiles();
     }
 
+    [Fact]
+    public async Task TerminateAsync_ReturnsOnlyOnceTheProcessHasExited()
+    {
+        // Kill only requests termination; on Windows the process holds its files until it has exited, so cleanup must wait.
+        var startInfo = OperatingSystem.IsWindows()
+            ? new ProcessStartInfo("ping.exe", "-n 60 127.0.0.1")
+            : new ProcessStartInfo("/bin/sleep", "60");
+        startInfo.UseShellExecute = false;
+        startInfo.CreateNoWindow = true;
+        startInfo.RedirectStandardOutput = true;
+        using var process = Process.Start(startInfo)!;
+
+        var exited = await MksMuxer.TerminateAsync(process, TimeSpan.FromSeconds(10));
+
+        Assert.True(exited);
+        Assert.True(process.HasExited);
+    }
+
     private static SubsetArtifact CreateArtifact()
     {
         return new SubsetArtifact(

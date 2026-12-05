@@ -18,7 +18,8 @@ public sealed class UnifiedSupFontTests
         try
         {
             await File.WriteAllTextAsync(output, "existing", TestContext.Current.CancellationToken);
-            var artifact = missing ? new SubsetArtifact(Ass, []) { HasMissingFonts = true } : null;
+            // A missing font no longer stops a SUP, which draws it with a fallback; a font whose bytes are lost still does.
+            var artifact = missing ? new SubsetArtifact(Ass, [new SubsetFontAttachment("empty.ttf", "font/ttf", [])]) { HasMissingFonts = true } : null;
             using var converter = new AssToSupConverter(() => new PluginConfiguration(), NullLogger<AssToSupConverter>.Instance, new PreparedProcessor(artifact));
             Assert.False(await converter.ConvertAsync("not-read.ass", output, 640, 360, TestContext.Current.CancellationToken));
             Assert.Equal("existing", await File.ReadAllTextAsync(output, TestContext.Current.CancellationToken));
@@ -38,23 +39,20 @@ public sealed class UnifiedSupFontTests
             await File.WriteAllBytesAsync(font, bytes, TestContext.Current.CancellationToken);
             foreach (var missing in new[] { true, false })
             {
-                var observed = false;
                 var released = false;
                 await using var lease = missing ? null : new Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.FontFileLease(font, 0, () => { released = true; return ValueTask.CompletedTask; });
+                var observer = new RecordingFontDependencyObserver((request, selection) =>
+                {
+                    Assert.Equal("DejaVu Sans", request.Descriptor.FontName);
+                    Assert.Contains((uint)'H', request.Characters);
+                    Assert.Equal(missing, selection is null);
+                    throw new IOException("Dependency mismatch");
+                });
                 var processor = new AssProcessor(() => new PluginConfiguration(), (_, _, _) => Task.FromResult(lease),
-                    () => "test", new AssDocumentParser(), NullLogger<AssProcessor>.Instance,
-                    (descriptor, characters, actualLease, actualBytes) =>
-                    {
-                        observed = true;
-                        Assert.Equal("DejaVu Sans", descriptor.FontName);
-                        Assert.Contains((uint)'H', characters);
-                        Assert.Same(lease, actualLease);
-                        Assert.False(released);
-                        Assert.Equal(missing ? null : bytes, actualBytes);
-                        throw new IOException("Dependency mismatch");
-                    });
+                    () => "test", new AssDocumentParser(), NullLogger<AssProcessor>.Instance, observer);
                 Assert.Null(await processor.GenerateSubsetArtifactAsync(input, TestContext.Current.CancellationToken));
-                Assert.True(observed);
+                Assert.Single(observer.Requests);
+                Assert.Equal(missing ? [] : [bytes], observer.Files.Select(file => file.Bytes));
                 Assert.Equal(!missing, released);
             }
         }
@@ -131,22 +129,16 @@ public sealed class UnifiedSupFontTests
             try
             {
                 await File.WriteAllTextAsync(input, Ass, TestContext.Current.CancellationToken);
-                var validated = false;
                 var released = false;
+                var observer = new RecordingFontDependencyObserver((_, selection) => Assert.NotNull(selection));
                 var processor = new AssProcessor(() => new PluginConfiguration(),
                     (_, _, _) => Task.FromResult<Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.FontFileLease?>(
                         new(Environment.GetEnvironmentVariable("ASS_SUBSETTER_TEST_FONT")!, 0, () => { released = true; return ValueTask.CompletedTask; })),
-                    () => "SUPINTEGRATION", new AssDocumentParser(), NullLogger<AssProcessor>.Instance,
-                    (_, _, lease, bytes) =>
-                    {
-                        Assert.NotNull(lease);
-                        Assert.False(released);
-                        Assert.Equal(data, bytes);
-                        validated = true;
-                    });
+                    () => "SUPINTEGRATION", new AssDocumentParser(), NullLogger<AssProcessor>.Instance, observer);
                 using var shared = new AssToSupConverter(() => new PluginConfiguration(), NullLogger<AssToSupConverter>.Instance, processor);
                 Assert.True(await shared.ConvertAsync(input, output, 640, 360, TestContext.Current.CancellationToken));
-                Assert.True(validated);
+                Assert.Equal(data, Assert.Single(observer.Files).Bytes);
+                Assert.Single(observer.Requests);
                 Assert.True(released);
                 Assert.True(new FileInfo(output).Length > 0);
             }
@@ -162,7 +154,7 @@ public sealed class UnifiedSupFontTests
         () => new PluginConfiguration(), (_, _, _) => Task.FromResult<Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.FontFileLease?>(null),
         () => "test", new AssDocumentParser(), NullLogger<AssProcessor>.Instance)
     {
-        public override Task<SubsetArtifact?> GenerateSubsetArtifactAsync(string inputAssPath, CancellationToken cancellationToken = default)
+        public override Task<SubsetArtifact?> GenerateSupArtifactAsync(string inputAssPath, CancellationToken cancellationToken = default)
             => Task.FromResult(artifact);
     }
 }

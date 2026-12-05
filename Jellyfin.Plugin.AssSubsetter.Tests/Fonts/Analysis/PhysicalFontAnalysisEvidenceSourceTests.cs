@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Security.Cryptography;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
@@ -24,6 +25,13 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
 
         Assert.DoesNotContain(System.Runtime.InteropServices.RuntimeInformation.OSDescription, PhysicalFontAnalysisEvidenceSource.DeepEvidenceKey, StringComparison.Ordinal);
         Assert.DoesNotContain(Environment.Version.ToString(), parts);
+    }
+
+    [Fact]
+    public void DeepEvidenceKey_ShouldChangeWithTheInspectionVersion()
+    {
+        // Cached evidence keeps the names the inspector decoded; a rebind refreshes only the family name sets.
+        Assert.Contains("inspection-" + FontFaceInspector.InspectionVersion.ToString(CultureInfo.InvariantCulture), PhysicalFontAnalysisEvidenceSource.DeepEvidenceKey.Split('|'));
     }
 
     [Fact]

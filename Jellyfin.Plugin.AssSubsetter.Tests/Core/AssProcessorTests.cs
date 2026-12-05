@@ -168,58 +168,90 @@ public sealed class AssProcessorTests : IDisposable
         Assert.Empty(result.Fonts);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task GenerateSubsetArtifactAsync_ShouldReadAFileOnceForVariantsThatShareIt(bool changeBetweenVariants)
+    [Fact]
+    public async Task GenerateSubsetArtifactAsync_ShouldReadAFileOnceForAllRequestsThatShareIt()
     {
         var token = TestContext.Current.CancellationToken;
         var inputAss = Path.Join(_tempDataPath, "variants.ass");
-        // The bold request is parsed after another family, so it is not next to its regular variant in parse order.
-        const string Content = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,SharedFont,20\nStyle: Sign,OtherFont,20\n"
+        // The bold request is parsed after another family, and a third family lives in the same file.
+        const string Content = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,SharedFont,20\nStyle: Sign,OtherFont,20\nStyle: Note,AliasFont,20\n"
             + "[Events]\nFormat: Layer, Start, End, Style, Text\n"
             + "Dialogue: 0,0:00:00.00,0:00:01.00,Default,A\n"
             + "Dialogue: 0,0:00:00.00,0:00:01.00,Sign,B\n"
+            + "Dialogue: 0,0:00:00.00,0:00:01.00,Note,D\n"
             + "Dialogue: 0,0:00:00.00,0:00:01.00,Default,{\\b1}C";
         await File.WriteAllTextAsync(inputAss, Content, token);
         var shared = Path.Join(_tempDataPath, "shared.ttf");
         var other = Path.Join(_tempDataPath, "other.ttf");
         await File.WriteAllBytesAsync(shared, [1, 2, 3], token);
         await File.WriteAllBytesAsync(other, [4, 5, 6], token);
-        var sharedReads = new List<(FontDescriptor Descriptor, byte[] Bytes)>();
+        var observer = new RecordingFontDependencyObserver();
         var processor = new AssProcessor(
             () => _config,
-            async (descriptor, _, cancellationToken) =>
-            {
-                if (changeBetweenVariants && descriptor.IsBoldRequest)
-                {
-                    await File.WriteAllBytesAsync(shared, [7, 8, 9, 10], cancellationToken);
-                }
-
-                return new FontFileLease(descriptor.FontName == "SharedFont" ? shared : other, 0, () => ValueTask.CompletedTask);
-            },
+            (descriptor, _, _) => Task.FromResult<FontFileLease?>(new FontFileLease(descriptor.FontName == "OtherFont" ? other : shared, 0, () => ValueTask.CompletedTask)),
             () => "PREFIX",
             new AssDocumentParser(),
             NullLogger<AssProcessor>.Instance,
-            (descriptor, _, _, bytes) =>
-            {
-                if (descriptor.FontName == "SharedFont")
-                {
-                    sharedReads.Add((descriptor, bytes!));
-                }
-            });
+            observer);
 
         await processor.GenerateSubsetArtifactAsync(inputAss, token);
 
-        Assert.Equal([false, true], sharedReads.Select(read => read.Descriptor.IsBoldRequest));
-        if (changeBetweenVariants)
+        Assert.Equal([other, shared], observer.Files.Select(file => file.Path).Order(StringComparer.Ordinal));
+        Assert.Equal(4, observer.Requests.Count);
+    }
+
+    [Fact]
+    public async Task GenerateSubsetArtifactAsync_ShouldDecodeLegacyCharsetsAsJellyfinDoes()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var inputAss = Path.Join(_tempDataPath, "gbk.ass");
+        const string Content = "[V4+ Styles]\r\nFormat: Name, Fontname, Fontsize\r\nStyle: Default,方正准圆_GBK,20\r\n"
+            + "[Events]\r\nFormat: Layer, Start, End, Style, Text\r\n"
+            + "Dialogue: 0,0:00:00.00,0:00:01.00,Default,我们今天去公园散步，天气非常好。\r\n"
+            + "Dialogue: 0,0:00:01.00,0:00:02.00,Default,你好世界，这是一个测试字幕。\r\n";
+        await File.WriteAllBytesAsync(inputAss, CodePagesEncodingProvider.Instance.GetEncoding("gb18030")!.GetBytes(Content), token);
+        var requests = new List<(string Name, uint[] Characters)>();
+        var processor = CreateProcessor((descriptor, characters, _) =>
         {
-            Assert.Equal([7, 8, 9, 10], sharedReads[1].Bytes);
-        }
-        else
+            requests.Add((descriptor.FontName, [.. characters.Order()]));
+            return Task.FromResult<FontFileLease?>(null);
+        });
+
+        var result = await processor.GenerateSubsetArtifactAsync(inputAss, token);
+
+        // The artifact is served as UTF-8, so it must carry the text the GBK bytes meant, not replacement characters.
+        Assert.NotNull(result);
+        Assert.Equal(Content, result.AssContent);
+        var request = Assert.Single(requests);
+        Assert.Equal("方正准圆_GBK", request.Name);
+        Assert.Equal<uint>([.. "我们今天去公园散步，天气非常好。你好世界，这是一个测试字幕。".Distinct().Select(character => (uint)character).Order()], request.Characters);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GenerateSubsetArtifactAsync_ShouldReuseTheParseOfTheSameFileVersion(bool sameVersion)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var inputAss = Path.Join(_tempDataPath, "parsed-once.ass");
+        await File.WriteAllTextAsync(inputAss, OneFontDocument, token);
+        var modified = File.GetLastWriteTimeUtc(inputAss);
+        // Computing the subtitle's cache identity parses it first; that parse is the one the artifact must match.
+        Assert.Single(new Jellyfin.Plugin.AssSubsetter.Services.SubtitleFontRequestCache().Get(inputAss));
+
+        // Same length, different characters: only a fresh parse can see the change.
+        await File.WriteAllTextAsync(inputAss, OneFontDocument.Replace("Hello", "World", StringComparison.Ordinal), token);
+        File.SetLastWriteTimeUtc(inputAss, sameVersion ? modified : modified.AddMinutes(1));
+        uint[]? requested = null;
+        var processor = CreateProcessor((_, characters, _) =>
         {
-            Assert.Same(sharedReads[0].Bytes, sharedReads[1].Bytes);
-        }
+            requested = [.. characters.Order()];
+            return Task.FromResult<FontFileLease?>(null);
+        });
+
+        await processor.GenerateSubsetArtifactAsync(inputAss, token);
+
+        Assert.Equal<uint>([.. (sameVersion ? "Hello" : "World").Distinct().Select(character => (uint)character).Order()], requested!);
     }
 
     private const string OneFontDocument = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,ExampleFont,20\n"

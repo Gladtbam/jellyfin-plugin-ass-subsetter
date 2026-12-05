@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
+using Jellyfin.Plugin.AssSubsetter.Models;
 using Jellyfin.Plugin.AssSubsetter.Services;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
@@ -157,6 +158,7 @@ public class LibraryScanTracker : IHostedService, IDisposable
             try
             {
                 // Jellyfin records external subtitles when it probes a new item, and the update it then raises queues the item again.
+                VideoGeometry? geometry = null;
                 foreach (var originalAssPath in _subtitleStreamResolver.GetExternalAssPaths(video))
                 {
                     if (_logger.IsEnabled(LogLevel.Debug))
@@ -166,7 +168,7 @@ public class LibraryScanTracker : IHostedService, IDisposable
 
                     try
                     {
-                        await _cacheService.PrepareSubtitleAsync(video.Id, originalAssPath, video.Width, video.Height, cancellationToken).ConfigureAwait(false);
+                        await _cacheService.PrepareSubtitleAsync(video.Id, originalAssPath, geometry ??= _subtitleStreamResolver.GetVideoGeometry(video), cancellationToken).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {

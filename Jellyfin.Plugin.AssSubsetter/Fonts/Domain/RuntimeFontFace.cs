@@ -44,4 +44,16 @@ public sealed record RuntimeFontFace(
 
     /// <summary>Gets ordinary Unicode scalar coverage; empty means coverage was unavailable or no scalar mappings were recorded.</summary>
     public IReadOnlyList<UnicodeRange> UnicodeCoverage { get; init; } = [];
+
+    /// <summary>Gets the variation axes in fvar order; empty for a static Face or one inspected before axes were recorded.</summary>
+    public IReadOnlyList<FontVariationAxis> VariationAxes { get; init; } = [];
+
+    /// <summary>Gets the named instances of the physical Face in fvar order.</summary>
+    public IReadOnlyList<FontNamedInstance> NamedInstances { get; init; } = [];
+
+    /// <summary>
+    /// Gets the instance this Face stands for when lookup chose one instance of a variable Face, whose coordinates the
+    /// subset is pinned to; <see langword="null"/> for a static Face or a published Face as loaded.
+    /// </summary>
+    public FontNamedInstance? Instance { get; init; }
 }

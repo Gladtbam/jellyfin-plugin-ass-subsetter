@@ -30,6 +30,10 @@
     <PackageReference Include="SkiaSharp">
       <ExcludeAssets>runtime; native</ExcludeAssets>
     </PackageReference>
+    <!-- Loaded from the server, which detects subtitle charsets with it; the plugin must not bundle its own copy. -->
+    <PackageReference Include="UTF.Unknown">
+      <ExcludeAssets>runtime; native</ExcludeAssets>
+    </PackageReference>
   </ItemGroup>
 
   <ItemGroup>

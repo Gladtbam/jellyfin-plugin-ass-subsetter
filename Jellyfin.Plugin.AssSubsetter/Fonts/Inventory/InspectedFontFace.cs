@@ -79,6 +79,9 @@ public sealed record InspectedFontFace
     /// <summary>Gets the variable-font axes in source order.</summary>
     public IReadOnlyList<FontVariationAxis> VariationAxes { get; init; } = [];
 
+    /// <summary>Gets the named instances fontconfig would list beside the default instance, in fvar order.</summary>
+    public IReadOnlyList<FontNamedInstance> NamedInstances { get; init; } = [];
+
     /// <summary>Gets a value indicating whether both vertical header and metrics tables are present.</summary>
     public bool HasVerticalMetrics { get; init; }
 

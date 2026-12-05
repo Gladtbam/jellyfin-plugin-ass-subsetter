@@ -46,6 +46,32 @@ public sealed class BoundedBackgroundSchedulerTests
     }
 
     [Fact]
+    public async Task TryEnqueue_RefusesABackgroundJobThatCannotMoveAhead()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var scheduler = new BoundedBackgroundScheduler(NullLogger.Instance, concurrency: 1, pendingCapacity: 1);
+        var running = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.True(scheduler.TryEnqueue("running", async jobToken =>
+        {
+            running.TrySetResult();
+            await release.Task.WaitAsync(jobToken);
+        }));
+        await running.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        Assert.True(scheduler.TryEnqueue("playback", jobToken => release.Task.WaitAsync(jobToken)));
+        Assert.True(await scheduler.EnqueueAsync("background", _ => Task.CompletedTask, token));
+
+        // Background jobs run only once the playback queue is empty, so a request waiting for this one would wait
+        // behind it: it is refused, like a new job, and stays queued in the background.
+        Assert.False(scheduler.TryEnqueue("background", _ => Task.CompletedTask, out var completion));
+        Assert.Null(completion);
+        Assert.Equal(3, scheduler.Count);
+
+        release.TrySetResult();
+        await scheduler.StopAsync();
+    }
+
+    [Fact]
     public async Task Shutdown_CancelsAndWaitsForWorkerCleanup()
     {
         await using var scheduler = new BoundedBackgroundScheduler(NullLogger.Instance);
@@ -223,6 +249,45 @@ public sealed class BoundedBackgroundSchedulerTests
             return Task.CompletedTask;
         }, token));
         await ran.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+    }
+
+    [Fact]
+    public async Task Completion_IsSharedByDuplicatesAndSignalsOnlyAfterTheKeyIsFree()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var scheduler = new BoundedBackgroundScheduler(NullLogger.Instance, concurrency: 1);
+        var (blocker, started, release) = Blocker();
+
+        Assert.True(scheduler.TryEnqueue("job", blocker, out var first));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        Assert.True(scheduler.TryEnqueue("job", _ => throw new InvalidOperationException("duplicate executed"), out var second));
+
+        Assert.Same(first, second);
+        Assert.False(first.IsCompleted);
+        release.TrySetResult();
+        await first.WaitAsync(TimeSpan.FromSeconds(5), token);
+        Assert.Equal(0, scheduler.Count);
+    }
+
+    [Fact]
+    public async Task Completion_IsSignalledForFailedJobsAndForQueuedJobsDroppedByStop()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var scheduler = new BoundedBackgroundScheduler(NullLogger.Instance, concurrency: 1);
+        Assert.True(scheduler.TryEnqueue("failing", _ => throw new InvalidOperationException("expected"), out var failed));
+        await failed.WaitAsync(TimeSpan.FromSeconds(5), token);
+        Assert.True(failed.IsCompletedSuccessfully);
+
+        var (blocker, started, _) = Blocker();
+        Assert.True(scheduler.TryEnqueue("blocker", blocker, out var running));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        Assert.True(scheduler.TryEnqueue("queued", _ => throw new InvalidOperationException("queued job executed"), out var queued));
+
+        await scheduler.StopAsync();
+
+        // A waiter must not hang on a job that will never run.
+        Assert.True(queued.IsCompletedSuccessfully);
+        Assert.True(running.IsCompletedSuccessfully);
     }
 
     // A job that holds its worker until released or the scheduler stops.

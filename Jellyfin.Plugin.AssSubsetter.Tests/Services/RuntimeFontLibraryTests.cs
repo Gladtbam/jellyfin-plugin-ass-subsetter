@@ -502,6 +502,81 @@ public sealed class RuntimeFontLibraryTests
     }
 
     [Fact]
+    public async Task AcquireFontsAsync_ShouldLeaseASharedFileOnceAndDescribeSupplementsInTheCacheIdentity()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var repository = new InMemoryFontRepository();
+        var file = RuntimeFile("Example", "/fonts/family.ttc");
+        var regular = file.Faces[0] with { UnicodeCoverage = [new UnicodeRange('A', 'A')] };
+        await PublishAsync(repository, file with
+        {
+            Faces = [regular, regular with { FaceIndex = 1, StyleName = "Bold", Weight = 700, UnicodeCoverage = [new UnicodeRange('A', 'B')] }]
+        });
+        var coordinator = new FontMaintenanceCoordinator();
+        using var libraryFixture = new RuntimeFontLibraryFixture(repository, coordinator);
+        var library = libraryFixture.Library;
+        await library.LoadPublishedSnapshotAsync(restoreFencesAsync: null, token);
+        FontRequest[] requests = [new(new FontDescriptor("Example", 400, false, false), ['A', 'B']), new(new FontDescriptor("Example", 700, true, false), ['B'])];
+
+        await using (var acquisition = await library.AcquireFontsAsync(requests, token))
+        {
+            Assert.Equal([(0, "A"), (1, "B")], acquisition.Selections[0]!.Parts.Select(part => (part.Face.FaceIndex, string.Concat(part.Characters.Select(character => (char)character)))));
+            Assert.Equal(1, Assert.Single(acquisition.Selections[1]!.Parts).Face.FaceIndex);
+            Assert.True(coordinator.IsInUse("/fonts/family.ttc"));
+            await acquisition.ReleaseAsync("/fonts/family.ttc");
+            Assert.False(coordinator.IsInUse("/fonts/family.ttc"));
+        }
+
+        var source = Path.Join(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".ass");
+        await File.WriteAllTextAsync(source, "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, Bold, Italic\nStyle: Default,Example,20,0,0\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Default,AB", token);
+        try
+        {
+            // The in-memory catalog projects no content hash; SQLite snapshots put the file's SHA-256 here.
+            Assert.Equal("UNPUBLISHED:0+UNPUBLISHED:1[66]", Assert.Single(library.GetSubtitleDependencies(source).Selections).Value);
+        }
+        finally
+        {
+            File.Delete(source);
+        }
+    }
+
+    [Fact]
+    public async Task AcquireFontsAsync_ShouldLeaseTheFallbackFaceOnlyForOutputThatDrawsWithIt()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var repository = new InMemoryFontRepository();
+        var example = RuntimeFile("Example", "/fonts/example.ttf");
+        var fallback = RuntimeFile("Fallback", "/fonts/fallback.ttf");
+        await PublishAsync(
+            repository,
+            example with { Faces = [example.Faces[0] with { UnicodeCoverage = [new UnicodeRange('A', 'A')] }] },
+            fallback with { Faces = [fallback.Faces[0] with { UnicodeCoverage = [new UnicodeRange('A', 'Z')] }] });
+        var coordinator = new FontMaintenanceCoordinator();
+        using var libraryFixture = new RuntimeFontLibraryFixture(repository, coordinator);
+        var library = libraryFixture.Library;
+        await library.LoadPublishedSnapshotAsync(restoreFencesAsync: null, token);
+        FontRequest[] requests = [new(new FontDescriptor("Example", 400, false, false), ['A', 'B']), new(new FontDescriptor("Missing", 400, false, false), ['C'])];
+
+        await using (var subset = await library.AcquireFontsAsync(requests, token))
+        {
+            Assert.True(subset.Fallback.IsEmpty);
+            Assert.False(coordinator.IsInUse("/fonts/fallback.ttf"));
+        }
+
+        // The character Example lacks and the missing font's character both come from the one fallback Face, which
+        // is leased with the selections so it cannot be replaced before it is read.
+        await using (var sup = await library.AcquireFontsAsync(requests, includeFallback: true, token))
+        {
+            var part = Assert.Single(sup.Fallback.Parts);
+            Assert.Equal("/fonts/fallback.ttf", part.Face.Path);
+            Assert.Equal<uint>(['B', 'C'], part.Characters);
+            Assert.True(coordinator.IsInUse("/fonts/fallback.ttf"));
+        }
+
+        Assert.False(coordinator.IsInUse("/fonts/fallback.ttf"));
+    }
+
+    [Fact]
     public async Task AcquireFontAsync_ShouldUseBoundedLooseAliasMatch()
     {
         var repository = new InMemoryFontRepository();

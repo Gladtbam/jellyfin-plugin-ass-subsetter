@@ -1,12 +1,15 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 using Jellyfin.Plugin.AssSubsetter.Helpers;
 using Jellyfin.Plugin.AssSubsetter.Models;
@@ -19,14 +22,14 @@ namespace Jellyfin.Plugin.AssSubsetter.Core;
 /// <summary>
 ///     Processor for handling ASS subtitle subsetting via local HarfBuzzSharp.
 /// </summary>
-public partial class AssProcessor
+public class AssProcessor
 {
     private readonly AssDocumentParser _assParser;
     private readonly Func<PluginConfiguration> _configFactory;
-    private readonly Func<FontDescriptor, IReadOnlyCollection<uint>, CancellationToken, Task<FontFileLease?>> _acquireFont;
+    private readonly Func<IReadOnlyList<FontRequest>, bool, CancellationToken, Task<FontAcquisition>> _acquireFonts;
     private readonly Func<string> _generateFontPrefix;
     private readonly ILogger<AssProcessor> _logger;
-    private readonly Action<FontDescriptor, IReadOnlyCollection<uint>, FontFileLease?, byte[]?>? _validateFontDependency;
+    private readonly IFontDependencyObserver? _dependencyObserver;
 
     /// <summary>
     ///     Initializes a new instance of the <see cref="AssProcessor" /> class.
@@ -38,11 +41,11 @@ public partial class AssProcessor
     public AssProcessor(Func<PluginConfiguration> configFactory, RuntimeFontLibrary fontLibrary, AssDocumentParser assParser, ILogger<AssProcessor> logger)
         : this(
             configFactory,
-            (fontLibrary ?? throw new ArgumentNullException(nameof(fontLibrary))).AcquireFontAsync,
+            (Func<IReadOnlyList<FontRequest>, bool, CancellationToken, Task<FontAcquisition>>)(fontLibrary ?? throw new ArgumentNullException(nameof(fontLibrary))).AcquireFontsAsync,
             FontNameRewriter.GenerateRandomPrefix,
             assParser,
             logger,
-            fontLibrary.ValidateFontDependency)
+            fontLibrary)
     {
     }
 
@@ -52,14 +55,36 @@ public partial class AssProcessor
         Func<string> generateFontPrefix,
         AssDocumentParser assParser,
         ILogger<AssProcessor> logger,
-        Action<FontDescriptor, IReadOnlyCollection<uint>, FontFileLease?, byte[]?>? validateFontDependency = null)
+        IFontDependencyObserver? dependencyObserver = null)
+        : this(configFactory, FontAcquisition.FromSingleLeases(acquireFont), generateFontPrefix, assParser, logger, dependencyObserver)
+    {
+    }
+
+    internal AssProcessor(
+        Func<PluginConfiguration> configFactory,
+        Func<IReadOnlyList<FontRequest>, CancellationToken, Task<FontAcquisition>> acquireFonts,
+        Func<string> generateFontPrefix,
+        AssDocumentParser assParser,
+        ILogger<AssProcessor> logger,
+        IFontDependencyObserver? dependencyObserver = null)
+        : this(configFactory, (requests, _, cancellationToken) => acquireFonts(requests, cancellationToken), generateFontPrefix, assParser, logger, dependencyObserver)
+    {
+    }
+
+    internal AssProcessor(
+        Func<PluginConfiguration> configFactory,
+        Func<IReadOnlyList<FontRequest>, bool, CancellationToken, Task<FontAcquisition>> acquireFonts,
+        Func<string> generateFontPrefix,
+        AssDocumentParser assParser,
+        ILogger<AssProcessor> logger,
+        IFontDependencyObserver? dependencyObserver = null)
     {
         _logger = logger;
         _configFactory = configFactory;
-        _acquireFont = acquireFont;
+        _acquireFonts = acquireFonts;
         _generateFontPrefix = generateFontPrefix;
         _assParser = assParser;
-        _validateFontDependency = validateFontDependency;
+        _dependencyObserver = dependencyObserver;
     }
 
     private PluginConfiguration Config => _configFactory();
@@ -85,8 +110,20 @@ public partial class AssProcessor
                 outputCachePath,
                 async (partialPath, token) =>
                 {
-                    await File.WriteAllTextAsync(partialPath, artifact.AssContent, new UTF8Encoding(false), token).ConfigureAwait(false);
-                    await AppendEncodedFontsAsync(partialPath, artifact.Fonts, token).ConfigureAwait(false);
+                    // One writer for the document and its fonts; the bytes match writing the text and then appending the fonts.
+                    var writer = new StreamWriter(partialPath, new UTF8Encoding(false), new FileStreamOptions
+                    {
+                        Mode = FileMode.Create,
+                        Access = FileAccess.Write,
+                        Options = FileOptions.Asynchronous,
+                        BufferSize = 64 * 1024
+                    });
+                    await using (writer.ConfigureAwait(false))
+                    {
+                        await writer.WriteAsync(artifact.AssContent.AsMemory(), token).ConfigureAwait(false);
+                        await AppendEncodedFontsAsync(writer, artifact.Fonts, token).ConfigureAwait(false);
+                    }
+
                     return true;
                 },
                 _logger,
@@ -128,7 +165,24 @@ public partial class AssProcessor
     /// <param name="inputAssPath">The physical path of the original ASS file.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The generated artifact, or <see langword="null" /> on failure.</returns>
-    public virtual async Task<SubsetArtifact?> GenerateSubsetArtifactAsync(string inputAssPath, CancellationToken cancellationToken = default)
+    public virtual Task<SubsetArtifact?> GenerateSubsetArtifactAsync(string inputAssPath, CancellationToken cancellationToken = default)
+        => GenerateArtifactAsync(inputAssPath, withFallback: false, cancellationToken);
+
+    /// <summary>
+    ///     Generates the artifact a SUP is rendered from: the subset attachments plus fallback attachments, under
+    ///     <see cref="SubsetArtifact.FallbackFamily" />, for the characters no requested font covers.
+    /// </summary>
+    /// <remarks>
+    ///     A client rendering the ASS itself draws those characters with its own fonts. A SUP is rendered here, where
+    ///     only embedded fonts exist, so the library supplies them instead. ASS and MKS outputs keep the client's choice.
+    /// </remarks>
+    /// <param name="inputAssPath">The physical path of the original ASS file.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The generated artifact, or <see langword="null" /> on failure.</returns>
+    public virtual Task<SubsetArtifact?> GenerateSupArtifactAsync(string inputAssPath, CancellationToken cancellationToken = default)
+        => GenerateArtifactAsync(inputAssPath, withFallback: true, cancellationToken);
+
+    private async Task<SubsetArtifact?> GenerateArtifactAsync(string inputAssPath, bool withFallback, CancellationToken cancellationToken)
     {
         try
         {
@@ -138,9 +192,13 @@ public partial class AssProcessor
                 _logger.LogInformation("[AssSubsetter] Starting font subsetting for {File}...", inputAssPath);
             }
 
-            var originalContent = await File.ReadAllTextAsync(inputAssPath, cancellationToken).ConfigureAwait(false);
-            using var reader = new StringReader(originalContent);
-            var usedChars = _assParser.ExtractUsedCharacters(reader, cancellationToken);
+            // Decoded as Jellyfin decodes it, so the result is served as UTF-8 with the characters the file meant.
+            var source = await SubtitleTextDecoder.ReadAllTextAsync(inputAssPath, cancellationToken).ConfigureAwait(false);
+            var originalContent = source.Text;
+
+            // Computing the cache identity parsed this version of the file already; reuse that parse when it is retained.
+            var usedChars = SubtitleFontRequestCache.TryGetParsed(inputAssPath, source.Length, source.LastWriteTicks)
+                ?? _assParser.ExtractUsedCharacters(originalContent, cancellationToken);
             if (usedChars.Count == 0)
             {
                 if (_logger.IsEnabled(LogLevel.Information))
@@ -153,61 +211,182 @@ public partial class AssProcessor
 
             var fontNameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var fontPrefixMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var attachments = new List<SubsetFontAttachment>();
             var hasMissingFonts = false;
-            LoadedFontFile? loaded = null;
 
-            // Variants of one family usually resolve to the same file, so taking them together lets one read serve them all.
-            foreach (var kvp in usedChars.GroupBy(pair => pair.Key.FontName, StringComparer.OrdinalIgnoreCase).SelectMany(group => group))
+            // Variants of one family are taken together, so prefixes and attachments follow the family order.
+            FontRequest[] requests = [.. usedChars.GroupBy(pair => pair.Key.FontName, StringComparer.OrdinalIgnoreCase).SelectMany(group => group).Select(pair => new FontRequest(pair.Key, pair.Value))];
+            var acquisition = await _acquireFonts(requests, withFallback, cancellationToken).ConfigureAwait(false);
+            await using var acquisitionScope = acquisition.ConfigureAwait(false);
+            // FreeType runs the hinting programs of the "tricky" fonts, which assemble their glyphs, even when libass
+            // asks for no hinting, and it knows most of them by a name in their family name. The new family name keeps
+            // that name after the random prefix, so the subset is still recognised.
+            var trickNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            for (var index = 0; index < requests.Length; index++)
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                foreach (var part in acquisition.Selections[index]?.Parts ?? [])
+                {
+                    if (FreeTypeTrickyFonts.Match(part.Face) is { } trick && FreeTypeTrickyFonts.CanFollowFamilyName(trick))
+                    {
+                        trickNames.TryAdd(requests[index].Descriptor.FontName, trick);
+                    }
+                }
+            }
 
-                var desc = kvp.Key;
-                var fontName = desc.FontName;
+            var units = new List<SubsetUnit>();
+            for (var index = 0; index < requests.Length; index++)
+            {
+                var descriptor = requests[index].Descriptor;
+                var fontName = descriptor.FontName;
                 if (!fontPrefixMap.TryGetValue(fontName, out var newPrefix))
                 {
-                    newPrefix = _generateFontPrefix();
+                    newPrefix = trickNames.TryGetValue(fontName, out var trickName) ? _generateFontPrefix() + "-" + trickName : _generateFontPrefix();
                     fontPrefixMap[fontName] = newPrefix;
                 }
 
-                var lease = await _acquireFont(desc, kvp.Value, cancellationToken).ConfigureAwait(false);
-                if (lease is null)
+                if (acquisition.Selections[index] is not { } selection)
                 {
-                    _validateFontDependency?.Invoke(desc, kvp.Value, null, null);
                     hasMissingFonts = true;
-                    _logger.LogWarning("[AssSubsetter] Could not find physical font file for '{FontName}' (Variant requested: {Desc}). Skipping.", fontName, desc);
+                    _logger.LogWarning("[AssSubsetter] Could not find physical font file for '{FontName}' (Variant requested: {Desc}). Skipping.", fontName, descriptor);
                     continue;
                 }
 
-                await using var leaseScope = lease.ConfigureAwait(false);
-                var physicalPath = lease.Path;
-                var faceIndex = lease.FaceIndex;
-                if (_logger.IsEnabled(LogLevel.Debug))
+                // Supplementary Faces join the primary under its new family name, where libass looks for the glyphs the
+                // primary lacks.
+                var weight = descriptor.Weight;
+                foreach (var part in selection.Parts)
                 {
-                    _logger.LogDebug("[AssSubsetter] Subsetting font '{FontName}' from {Path} (Face {FaceIndex}) ({Count} characters)...", fontName, physicalPath, faceIndex, kvp.Value.Count);
+                    units.Add(new SubsetUnit(units.Count, fontName, newPrefix, FontAcquisition.PathKey(part.Face.Path), part.Face.FaceIndex, weight, part.Face.Instance, part.Characters, FreeTypeTrickyFonts.Match(part.Face) is not null));
                 }
-
-                loaded = await LoadFontFileAsync(physicalPath, loaded, cancellationToken).ConfigureAwait(false);
-                var fontData = loaded.Data;
-                _validateFontDependency?.Invoke(desc, kvp.Value, lease, fontData);
-                var subsetData = HarfBuzzSubsetNative.SubsetFont(fontData, (uint)faceIndex, kvp.Value, _logger);
-                if (subsetData == null || subsetData.Length == 0)
-                {
-                    hasMissingFonts = true;
-                    continue;
-                }
-
-                var rewrittenData = FontNameRewriter.RenameFontFamily(subsetData, newPrefix);
-                hasMissingFonts |= rewrittenData is null;
-                var renamedData = rewrittenData ?? subsetData;
-                var extension = Path.GetExtension(physicalPath).Equals(".otf", StringComparison.OrdinalIgnoreCase) ? ".otf" : ".ttf";
-                var mimeType = extension == ".otf" ? "font/otf" : "font/ttf";
-                attachments.Add(new SubsetFontAttachment($"{newPrefix}_{attachments.Count}{extension}", mimeType, renamedData));
-                fontNameMap[fontName] = newPrefix;
             }
 
+            // A request is checked against the cache identity as soon as every file it uses has been read, before
+            // the work of subsetting them.
+            var pendingChecks = Enumerable.Range(0, requests.Length).ToList();
+            var readPaths = new HashSet<string>(FontPathComparison.Comparer);
+            void CheckReadRequests()
+            {
+                if (_dependencyObserver is null)
+                {
+                    return;
+                }
+
+                foreach (var index in pendingChecks.ToArray())
+                {
+                    var selection = acquisition.Selections[index];
+                    if (selection is null || selection.Parts.All(part => readPaths.Contains(FontAcquisition.PathKey(part.Face.Path))))
+                    {
+                        _dependencyObserver.ObserveRequest(requests[index], selection);
+                        pendingChecks.Remove(index);
+                    }
+                }
+            }
+
+            CheckReadRequests();
+
+            // Fallback files are read first and kept: their subsets wait for the characters a failed subset leaves
+            // undrawn. A file that a request uses as well is not read again below, because its lease is gone.
+            var fallbackFiles = await ReadFallbackFilesAsync(acquisition, readPaths, cancellationToken).ConfigureAwait(false);
+            CheckReadRequests();
+            if (withFallback)
+            {
+                _dependencyObserver?.ObserveFallback(acquisition.Fallback);
+            }
+
+            var unembedded = new SortedSet<uint>();
+
+            // Each file is read once, however many requests and Faces use it, and released as soon as it is read.
+            var keepKerning = AssScriptReader.ReadKerning(originalContent);
+            var subsets = new List<(int Order, string FontName, string Prefix, byte[] Data)>();
+            foreach (var file in units.GroupBy(unit => unit.Path, FontPathComparison.Comparer).OrderBy(file => file.Key, FontPathComparison.Comparer))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var fontData = fallbackFiles.TryGetValue(file.Key, out var fallbackData) ? fallbackData : await LoadFontFileAsync(file.Key, cancellationToken).ConfigureAwait(false);
+                await acquisition.ReleaseAsync(file.Key).ConfigureAwait(false);
+                _dependencyObserver?.ObserveFile(file.Key, fontData);
+                readPaths.Add(file.Key);
+                CheckReadRequests();
+
+                // Every request of a static Face, and the requests that pin a variable Face to the same instance, share
+                // one subset of the union of their characters.
+                var instances = new Dictionary<(int FaceIndex, int Weight), IReadOnlyList<KeyValuePair<uint, float>>>();
+                IReadOnlyList<KeyValuePair<uint, float>> InstanceOf(SubsetUnit unit)
+                {
+                    // Lookup chose this instance by name or style, so every axis goes where the instance puts it.
+                    if (unit.Instance is { } instance)
+                    {
+                        return [.. instance.Coordinates.Select(location => new KeyValuePair<uint, float>(location.Tag, location.Value))];
+                    }
+
+                    // A Face published before its instances were recorded is pinned by the requested weight alone.
+                    if (!instances.TryGetValue((unit.FaceIndex, unit.Weight), out var locations))
+                    {
+                        locations = HarfBuzzSubsetNative.ResolveAxisLocations(fontData, (uint)unit.FaceIndex, unit.Weight);
+                        instances.Add((unit.FaceIndex, unit.Weight), locations);
+                    }
+
+                    return locations;
+                }
+
+                // Instances that share coordinates draw the same outlines but can still declare different styles.
+                static string StyleOf(SubsetUnit unit)
+                    => unit.Instance is { } instance ? string.Create(CultureInfo.InvariantCulture, $"{instance.Weight}/{instance.Width}/{instance.IsItalic}") : string.Empty;
+
+                foreach (var group in file.GroupBy(unit => (unit.Prefix, unit.FaceIndex, Instance: string.Join(',', InstanceOf(unit).Select(location => string.Create(CultureInfo.InvariantCulture, $"{location.Key}={location.Value}"))), Style: StyleOf(unit))))
+                {
+                    var first = group.First();
+                    uint[] characters = [.. group.SelectMany(unit => unit.Characters).Distinct().Order()];
+                    if (_logger.IsEnabled(LogLevel.Debug))
+                    {
+                        _logger.LogDebug("[AssSubsetter] Subsetting font '{FontName}' from {Path} (Face {FaceIndex}) ({Count} characters)...", first.FontName, file.Key, first.FaceIndex, characters.Length);
+                    }
+
+                    var options = new HarfBuzzSubsetOptions(InstanceOf(first), keepKerning)
+                    {
+                        InstanceStyle = first.Instance is { } instance ? new HarfBuzzInstanceStyle(instance.Weight, instance.Width, instance.IsItalic) : null,
+
+                        // Where FreeType is installed it also knows the tricky fonts by their hinting tables' checksums.
+                        KeepHinting = group.Any(unit => unit.Tricky) || FreeTypeFontVerifier.IsTricky(fontData, first.FaceIndex)
+                    };
+                    var subsetData = HarfBuzzSubsetNative.SubsetFont(fontData, (uint)first.FaceIndex, characters, options, _logger);
+                    if (subsetData == null || subsetData.Length == 0)
+                    {
+                        hasMissingFonts = true;
+                        unembedded.UnionWith(characters);
+                        continue;
+                    }
+
+                    var rewrittenData = FontNameRewriter.RenameFontFamily(subsetData, first.Prefix);
+                    if (rewrittenData is null)
+                    {
+                        hasMissingFonts = true;
+                        unembedded.UnionWith(characters);
+                    }
+
+                    subsets.Add((group.Min(unit => unit.Order), first.FontName, first.Prefix, rewrittenData ?? subsetData));
+                }
+            }
+
+            var attachments = new List<SubsetFontAttachment>(subsets.Count);
+            foreach (var subset in subsets.OrderBy(subset => subset.Order))
+            {
+                // The outline format, not the source file's extension, decides the type: a .ttc holds CFF Faces too.
+                (var extension, var mimeType) = FontNameRewriter.GetFileType(subset.Data);
+                attachments.Add(new SubsetFontAttachment($"{subset.Prefix}_{attachments.Count}{extension}", mimeType, subset.Data));
+                fontNameMap[subset.FontName] = subset.Prefix;
+            }
+
+            // Fallback attachments come last and stay out of the name map: the script never names them, libass reaches
+            // them as its default family.
+            var (fallbackFamily, uncovered) = withFallback
+                ? AddFallbackFonts(acquisition.Fallback, fallbackFiles, unembedded, keepKerning, attachments)
+                : (null, 0);
             var rewrittenContent = RewriteAssFontNames(originalContent, fontNameMap);
-            return new SubsetArtifact(rewrittenContent, attachments) { HasMissingFonts = hasMissingFonts };
+            return new SubsetArtifact(rewrittenContent, attachments)
+            {
+                HasMissingFonts = hasMissingFonts,
+                FallbackFamily = fallbackFamily,
+                UncoveredCharacterCount = uncovered
+            };
         }
         catch (OperationCanceledException)
         {
@@ -230,14 +409,13 @@ public partial class AssProcessor
         }
     }
 
-    private static async Task AppendEncodedFontsAsync(string outputCachePath, IReadOnlyList<SubsetFontAttachment> fonts, CancellationToken cancellationToken)
+    private static async Task AppendEncodedFontsAsync(TextWriter writer, IReadOnlyList<SubsetFontAttachment> fonts, CancellationToken cancellationToken)
     {
         if (fonts.Count == 0)
         {
             return;
         }
 
-        using var writer = new StreamWriter(outputCachePath, true, new UTF8Encoding(false));
         await writer.WriteLineAsync().ConfigureAwait(false);
         await writer.WriteLineAsync("[Fonts]").ConfigureAwait(false);
 
@@ -245,11 +423,7 @@ public partial class AssProcessor
         {
             cancellationToken.ThrowIfCancellationRequested();
             await writer.WriteLineAsync($"fontname: {font.FileName}").ConfigureAwait(false);
-            foreach (var line in EncodeFontToAssLines(font.Data))
-            {
-                await writer.WriteLineAsync(line).ConfigureAwait(false);
-            }
-
+            await WriteEncodedFontAsync(writer, font.Data, cancellationToken).ConfigureAwait(false);
             await writer.WriteLineAsync().ConfigureAwait(false);
         }
     }
@@ -260,222 +434,171 @@ public partial class AssProcessor
     /// </summary>
     /// <param name="content">The original ASS file content.</param>
     /// <param name="fontNameMap">Mapping from original font names to new prefix names (case-insensitive keys).</param>
-    /// <returns>The rewritten ASS content with updated font name references.</returns>
+    /// <returns>The rewritten ASS content with updated font name references and the original line endings.</returns>
     internal static string RewriteAssFontNames(string content, Dictionary<string, string> fontNameMap)
+        => AssFontReferenceRewriter.Rewrite(content, fontNameMap);
+
+    /// <summary>
+    ///     Writes font binary data in the ASS [Fonts] encoding: every 3 bytes become 4 characters of 6 bits plus 33, a
+    ///     final 1 or 2 bytes become 2 or 3 characters, and each line holds 80 characters, the encoding of 60 bytes.
+    /// </summary>
+    /// <remarks>
+    ///     Encodes straight into a reused buffer of whole lines instead of building a string per line, so a multi-megabyte
+    ///     font costs a few writes and no per-line allocations.
+    /// </remarks>
+    /// <param name="writer">Receives the encoded lines, each ended with its <see cref="TextWriter.NewLine" />.</param>
+    /// <param name="fileData">The font file.</param>
+    /// <param name="cancellationToken">Cancels the writes.</param>
+    /// <returns>A task that completes when every line is written.</returns>
+    internal static async Task WriteEncodedFontAsync(TextWriter writer, ReadOnlyMemory<byte> fileData, CancellationToken cancellationToken)
     {
-        if (fontNameMap.Count == 0)
+        // A line holds 80 characters, the encoding of 60 bytes, as Aegisub writes them.
+        const int EncodedFontLineBytes = 60;
+
+        // Each write covers whole lines, so EncodeFontLines never has to continue a line across writes.
+        const int LinesPerWrite = 512;
+        const int BytesPerWrite = LinesPerWrite * EncodedFontLineBytes;
+        const int LineChars = EncodedFontLineBytes / 3 * 4;
+        var newLine = writer.NewLine;
+        var buffer = System.Buffers.ArrayPool<char>.Shared.Rent(LinesPerWrite * (LineChars + newLine.Length));
+        try
         {
-            return content;
+            for (var offset = 0; offset < fileData.Length; offset += BytesPerWrite)
+            {
+                var block = fileData.Slice(offset, Math.Min(BytesPerWrite, fileData.Length - offset));
+                var length = EncodeFontLines(block.Span, buffer, newLine);
+                await writer.WriteAsync(buffer.AsMemory(0, length), cancellationToken).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<char>.Shared.Return(buffer);
+        }
+    }
+
+    // Only the font's last line can end with a short group, because every other line is a whole number of groups.
+    private static int EncodeFontLines(ReadOnlySpan<byte> source, Span<char> destination, string newLine)
+    {
+        const int EncodedFontLineBytes = 60;
+        var written = 0;
+        while (!source.IsEmpty)
+        {
+            var line = source[..Math.Min(EncodedFontLineBytes, source.Length)];
+            source = source[line.Length..];
+            for (var index = 0; index < line.Length; index += 3)
+            {
+                var remaining = line.Length - index;
+                var value = (line[index] << 16) | (remaining > 1 ? line[index + 1] << 8 : 0) | (remaining > 2 ? line[index + 2] : 0);
+                destination[written++] = (char)(((value >> 18) & 0x3F) + 33);
+                destination[written++] = (char)(((value >> 12) & 0x3F) + 33);
+                if (remaining > 1)
+                {
+                    destination[written++] = (char)(((value >> 6) & 0x3F) + 33);
+                }
+
+                if (remaining > 2)
+                {
+                    destination[written++] = (char)((value & 0x3F) + 33);
+                }
+            }
+
+            newLine.CopyTo(destination[written..]);
+            written += newLine.Length;
         }
 
-        var lines = content.Split('\n');
-        var result = new StringBuilder(content.Length);
+        return written;
+    }
 
-        var inStyles = false;
-        var inEvents = false;
-
-        var styleFontIndex = -1;
-
-        for (var li = 0; li < lines.Length; li++)
+    private async Task<Dictionary<string, byte[]>> ReadFallbackFilesAsync(FontAcquisition acquisition, HashSet<string> readPaths, CancellationToken cancellationToken)
+    {
+        var files = new Dictionary<string, byte[]>(FontPathComparison.Comparer);
+        foreach (var path in acquisition.Fallback.Parts
+                     .Select(part => FontAcquisition.PathKey(part.Face.Path))
+                     .Distinct(FontPathComparison.Comparer)
+                     .Order(FontPathComparison.Comparer))
         {
-            // Preserve original line endings
-            var line = lines[li].TrimEnd('\r');
+            cancellationToken.ThrowIfCancellationRequested();
+            var data = await LoadFontFileAsync(path, cancellationToken).ConfigureAwait(false);
+            await acquisition.ReleaseAsync(path).ConfigureAwait(false);
+            _dependencyObserver?.ObserveFile(path, data);
+            readPaths.Add(path);
+            files.Add(path, data);
+        }
 
-            var trimmed = line.Trim();
+        return files;
+    }
 
-            if (trimmed.StartsWith('['))
+    /// <summary>
+    ///     Subsets the planned fallback Faces under one new family name and appends them to the attachments.
+    /// </summary>
+    /// <returns>The family name, or <see langword="null" /> when nothing was embedded, and how many characters stay blank.</returns>
+    private (string? Family, int Uncovered) AddFallbackFonts(
+        FontFallbackPlan plan,
+        Dictionary<string, byte[]> files,
+        SortedSet<uint> unembedded,
+        bool keepKerning,
+        List<SubsetFontAttachment> attachments)
+    {
+        // A failed subset's characters go to the planned Faces that have them. Choosing other Faces here would make
+        // the output depend on more of the library than its cache identity describes.
+        SortedSet<uint>[] assigned = [.. plan.Parts.Select(part => new SortedSet<uint>(part.Characters))];
+        var uncovered = new HashSet<uint>(plan.Uncovered);
+        foreach (var character in unembedded.Where(character => !assigned.Any(characters => characters.Contains(character))))
+        {
+            var index = Array.FindIndex([.. plan.Parts], part => FontFallbackIndex.Covers(part.Face.UnicodeCoverage, character));
+            if (index < 0)
             {
-                inStyles = trimmed.Equals("[V4+ Styles]", StringComparison.OrdinalIgnoreCase) ||
-                           trimmed.Equals("[V4 Styles]", StringComparison.OrdinalIgnoreCase);
-                inEvents = trimmed.Equals("[Events]", StringComparison.OrdinalIgnoreCase);
-
-                result.Append(line);
-                if (li < lines.Length - 1)
-                {
-                    result.Append("\r\n");
-                }
-
-                continue;
-            }
-
-            string outputLine;
-
-            if (inStyles)
-            {
-                if (trimmed.StartsWith("Format:", StringComparison.OrdinalIgnoreCase))
-                {
-                    var formatStr = trimmed[7..].Trim();
-                    var columns = formatStr.Split(',').Select(s => s.Trim().ToLowerInvariant()).ToList();
-                    styleFontIndex = columns.IndexOf("fontname");
-                    outputLine = line;
-                }
-                else if (trimmed.StartsWith("Style:", StringComparison.OrdinalIgnoreCase) && styleFontIndex >= 0)
-                {
-                    outputLine = RewriteStyleLine(line, styleFontIndex, fontNameMap);
-                }
-                else
-                {
-                    outputLine = line;
-                }
-            }
-            else if (inEvents)
-            {
-                outputLine = trimmed.StartsWith("Dialogue:", StringComparison.OrdinalIgnoreCase) ||
-                    trimmed.StartsWith("Comment:", StringComparison.OrdinalIgnoreCase)
-                        ? RewriteFnTags(line, fontNameMap)
-                        : line;
+                uncovered.Add(character);
             }
             else
             {
-                outputLine = line;
-            }
-
-            result.Append(outputLine);
-            if (li < lines.Length - 1)
-            {
-                result.Append("\r\n");
+                assigned[index].Add(character);
             }
         }
 
-        return result.ToString();
+        if (plan.IsEmpty)
+        {
+            return (null, uncovered.Count);
+        }
+
+        var family = _generateFontPrefix();
+        var embedded = 0;
+        for (var index = 0; index < plan.Parts.Count; index++)
+        {
+            var part = plan.Parts[index];
+            var fontData = files[FontAcquisition.PathKey(part.Face.Path)];
+            var faceIndex = (uint)part.Face.FaceIndex;
+
+            // A variable fallback Face is drawn at its regular instance, the weight libass asks for by default.
+            var options = new HarfBuzzSubsetOptions(HarfBuzzSubsetNative.ResolveAxisLocations(fontData, faceIndex, FontDescriptor.RegularWeight), keepKerning);
+            var subsetData = HarfBuzzSubsetNative.SubsetFont(fontData, faceIndex, assigned[index], options, _logger);
+            var rewrittenData = subsetData is { Length: > 0 } ? FontNameRewriter.RenameFontFamily(subsetData, family) : null;
+            if (rewrittenData is null)
+            {
+                uncovered.UnionWith(assigned[index]);
+                continue;
+            }
+
+            if (_logger.IsEnabled(LogLevel.Debug))
+            {
+                _logger.LogDebug("[AssSubsetter] Drawing {Count} characters no requested font covers with fallback '{Family}' from {Path} (Face {FaceIndex}).", assigned[index].Count, part.Face.FamilyName, part.Face.Path, faceIndex);
+            }
+
+            (var extension, var mimeType) = FontNameRewriter.GetFileType(rewrittenData);
+            attachments.Add(new SubsetFontAttachment($"{family}_{attachments.Count}{extension}", mimeType, rewrittenData));
+            embedded++;
+        }
+
+        return (embedded == 0 ? null : family, uncovered.Count);
     }
 
-    /// <summary>
-    ///     Rewrites the Fontname field in a Style: line, replacing the font name with its mapped prefix.
-    ///     Preserves the @ vertical font prefix if present.
-    /// </summary>
-    private static string RewriteStyleLine(string line, int fontIndex, Dictionary<string, string> fontNameMap)
-    {
-        // Style: name,fontname,size,...
-        var colonPos = line.IndexOf(':', StringComparison.Ordinal);
-        if (colonPos < 0)
-        {
-            return line;
-        }
-
-        var prefix = line[..(colonPos + 1)];
-        var rest = line[(colonPos + 1)..];
-
-        // Split carefully — Style fields are comma-separated
-        var parts = rest.Split(',');
-        if (fontIndex >= parts.Length)
-        {
-            return line;
-        }
-
-        var originalFontField = parts[fontIndex];
-        var trimmedFont = originalFontField.Trim();
-
-        var hasVerticalPrefix = trimmedFont.StartsWith('@');
-        var lookupName = hasVerticalPrefix ? trimmedFont[1..] : trimmedFont;
-
-        if (fontNameMap.TryGetValue(lookupName, out var newName))
-        {
-            // Preserve leading whitespace from original field
-            var firstNonSpace = 0;
-            while (firstNonSpace < originalFontField.Length && originalFontField[firstNonSpace] == ' ')
-            {
-                firstNonSpace++;
-            }
-
-            var leadingSpace = firstNonSpace > 0
-                ? originalFontField[..firstNonSpace]
-                : string.Empty;
-
-            parts[fontIndex] = hasVerticalPrefix
-                ? $"{leadingSpace}@{newName}"
-                : $"{leadingSpace}{newName}";
-        }
-
-        return prefix + string.Join(",", parts);
-    }
-
-    /// <summary>
-    ///     Rewrites \fn override tags in a Dialogue/Comment line, replacing font names with mapped prefix names.
-    /// </summary>
-    private static string RewriteFnTags(string line, Dictionary<string, string> fontNameMap)
-    {
-        return FontNameOverrideRegex().Replace(line, match =>
-        {
-            var verticalPrefix = match.Groups[1].Value;
-            var fontName = match.Groups[2].Value.Trim();
-
-            if (fontNameMap.TryGetValue(fontName, out var newName))
-            {
-                return $"\\fn{verticalPrefix}{newName}";
-            }
-
-            return match.Value;
-        });
-    }
-
-    // Capture the optional @ prefix and the font name up to the next override tag or closing brace.
-    [GeneratedRegex(@"\\fn(@?)([^\\}]+)")]
-    private static partial Regex FontNameOverrideRegex();
-
-    /// <summary>
-    ///     Encodes font binary data into ASS UUEncode format lines (3 bytes to 4 characters with a +33 offset).
-    /// </summary>
-    /// <param name="fileData">The binary data of the font file.</param>
-    /// <returns>A list of encoded strings representing the font data.</returns>
-    private static List<string> EncodeFontToAssLines(byte[] fileData)
-    {
-        var lines = new List<string>();
-        var sb = new StringBuilder(80);
-
-        for (var i = 0; i < fileData.Length; i += 3)
-        {
-            int b1 = fileData[i];
-            var b2 = i + 1 < fileData.Length ? fileData[i + 1] : 0;
-            var b3 = i + 2 < fileData.Length ? fileData[i + 2] : 0;
-
-            var val = (b1 << 16) | (b2 << 8) | b3;
-
-            sb.Append((char)(((val >> 18) & 0x3F) + 33));
-            sb.Append((char)(((val >> 12) & 0x3F) + 33));
-
-            if (i + 1 < fileData.Length)
-            {
-                sb.Append((char)(((val >> 6) & 0x3F) + 33));
-            }
-
-            if (i + 2 < fileData.Length)
-            {
-                sb.Append((char)((val & 0x3F) + 33));
-            }
-
-            if (sb.Length >= 80)
-            {
-                lines.Add(sb.ToString());
-                sb.Clear();
-            }
-        }
-
-        if (sb.Length > 0)
-        {
-            lines.Add(sb.ToString());
-        }
-
-        return lines;
-    }
-
-    /// <summary>Reads a leased font file, reusing the previous variant's bytes when it resolved to the same unchanged file.</summary>
+    /// <summary>Reads a leased font file once for every request and Face of the subtitle that uses it.</summary>
     /// <param name="path">The leased font path.</param>
-    /// <param name="previous">The file the previous variant read, if any.</param>
     /// <param name="cancellationToken">Cancels the read.</param>
-    /// <returns>The file's bytes with the size and modification time seen before reading them.</returns>
-    private static async Task<LoadedFontFile> LoadFontFileAsync(string path, LoadedFontFile? previous, CancellationToken cancellationToken)
-    {
-        var info = new FileInfo(path);
-        var size = info.Length;
-        var modifiedUtc = info.LastWriteTimeUtc;
-        if (previous is not null && string.Equals(previous.Path, path, StringComparison.Ordinal) && previous.Size == size && previous.ModifiedUtc == modifiedUtc)
-        {
-            return previous;
-        }
+    /// <returns>The file's bytes.</returns>
+    private static Task<byte[]> LoadFontFileAsync(string path, CancellationToken cancellationToken)
+        => File.ReadAllBytesAsync(path, cancellationToken);
 
-        return new LoadedFontFile(path, size, modifiedUtc, await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false));
-    }
-
-    private sealed record LoadedFontFile(string Path, long Size, DateTime ModifiedUtc, byte[] Data);
+    /// <summary>One Face a request draws characters from, under the new family name of the request's font.</summary>
+    private sealed record SubsetUnit(int Order, string FontName, string Prefix, string Path, int FaceIndex, int Weight, FontNamedInstance? Instance, IReadOnlyList<uint> Characters, bool Tricky);
 }

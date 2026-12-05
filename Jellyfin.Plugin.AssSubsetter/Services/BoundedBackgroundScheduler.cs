@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
@@ -53,11 +54,31 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
     /// </summary>
     /// <param name="key">Identity deduplicated across queued and running jobs.</param>
     /// <param name="execute">Work receiving the scheduler shutdown token.</param>
-    /// <returns>True if accepted or already tracked; false if the playback queue is full or the scheduler is stopping.</returns>
-    internal bool TryEnqueue(string key, Func<CancellationToken, Task> execute)
+    /// <returns>
+    ///     True if accepted, or already running or queued for playback; false if the playback queue is full or the
+    ///     scheduler is stopping. A background job for the key that cannot move ahead stays queued in the background.
+    /// </returns>
+    internal bool TryEnqueue(string key, Func<CancellationToken, Task> execute) => TryEnqueue(key, execute, out _);
+
+    /// <summary>
+    ///     Queues a playback job ahead of background jobs, like <see cref="TryEnqueue(string, Func{CancellationToken, Task})" />,
+    ///     and returns a task that completes when the job for <paramref name="key" /> has ended.
+    /// </summary>
+    /// <param name="key">Identity deduplicated across queued and running jobs.</param>
+    /// <param name="execute">Work receiving the scheduler shutdown token.</param>
+    /// <param name="completion">
+    ///     Completes, never faulted or cancelled, once the tracked job has run, failed, or been dropped by shutdown, and is
+    ///     no longer tracked. A caller that stops waiting for it leaves the job running.
+    /// </param>
+    /// <returns>
+    ///     True if accepted, or already running or queued for playback; false if the playback queue is full or the
+    ///     scheduler is stopping. A background job for the key that cannot move ahead stays queued in the background.
+    /// </returns>
+    internal bool TryEnqueue(string key, Func<CancellationToken, Task> execute, [NotNullWhen(true)] out Task? completion)
     {
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(execute);
+        completion = null;
         lock (_gate)
         {
             if (_stopTask is not null)
@@ -67,12 +88,20 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
 
             if (_jobs.TryGetValue(key, out var tracked))
             {
-                if (!tracked.InPlaybackQueue && !tracked.Started && _playback.Writer.TryWrite(tracked))
+                if (!tracked.InPlaybackQueue && !tracked.Started)
                 {
+                    // A background job runs only once the playback queue is empty, so one that cannot move ahead is
+                    // refused like a new job would be: a caller waiting for it would wait behind every playback job.
+                    if (!_playback.Writer.TryWrite(tracked))
+                    {
+                        return false;
+                    }
+
                     tracked.InPlaybackQueue = true;
                     _queued.Release();
                 }
 
+                completion = tracked.Completion;
                 return true;
             }
 
@@ -84,6 +113,7 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
 
             _jobs.Add(key, job);
             _queued.Release();
+            completion = job.Completion;
             return true;
         }
     }
@@ -126,6 +156,7 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
                 if (!job.InPlaybackQueue && _jobs.TryGetValue(key, out var tracked) && ReferenceEquals(tracked, job))
                 {
                     _jobs.Remove(key);
+                    job.Complete();
                 }
             }
 
@@ -188,6 +219,12 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
 
             lock (_gate)
             {
+                // Jobs still queued never run; release anyone waiting for them.
+                foreach (var job in _jobs.Values)
+                {
+                    job.Complete();
+                }
+
                 _jobs.Clear();
             }
 
@@ -251,20 +288,32 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
                 {
                     _jobs.Remove(job.Key);
                 }
+
+                // Completed only once the key is free, so a waiter that resumes can schedule the key again at once.
+                job.Complete();
             }
         }
     }
 
     private sealed class Job(string key, Func<CancellationToken, Task> execute)
     {
+        // Continuations run asynchronously because the job completes under the scheduler gate.
+        private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         public string Key { get; } = key;
 
         public Func<CancellationToken, Task> Execute { get; } = execute;
+
+        /// <summary>Gets a task that completes once the job has ended or been dropped.</summary>
+        public Task Completion => _completion.Task;
 
         /// <summary>Gets or sets a value indicating whether the job has an entry in the playback queue. Guarded by the scheduler gate.</summary>
         public bool InPlaybackQueue { get; set; }
 
         /// <summary>Gets or sets a value indicating whether a worker has taken the job. Guarded by the scheduler gate.</summary>
         public bool Started { get; set; }
+
+        /// <summary>Signals that the job has ended. Later calls have no effect.</summary>
+        public void Complete() => _completion.TrySetResult();
     }
 }

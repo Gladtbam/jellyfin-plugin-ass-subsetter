@@ -123,7 +123,7 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
 
         // Assert
         _mockCacheService.Verify(
-            s => s.PrepareSubtitleAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            s => s.PrepareSubtitleAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -146,7 +146,7 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
         // Assert
         _mockLibraryManager.Verify(m => m.GetItemList(It.IsAny<InternalItemsQuery>()), Times.Never);
         _mockCacheService.Verify(
-            s => s.PrepareSubtitleAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            s => s.PrepareSubtitleAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -169,7 +169,7 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
 
         // Assert
         _mockCacheService.Verify(
-            s => s.PrepareSubtitleAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            s => s.PrepareSubtitleAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -190,7 +190,7 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
 
         // Assert
         _mockCacheService.Verify(
-            s => s.PrepareSubtitleAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            s => s.PrepareSubtitleAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -211,8 +211,29 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
 
         // Assert
         _mockCacheService.Verify(
-            s => s.PrepareSubtitleAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            s => s.PrepareSubtitleAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
             Times.Never);
+    }
+
+    [Fact]
+    public async Task OnPlaybackProgress_ShouldPrefetchForTheNextEpisodesPixelShape()
+    {
+        _config.PrefetchTriggerPercent = 90;
+        await _service.StartAsync(TestContext.Current.CancellationToken);
+        var currentEpisode = CreateEpisode(indexNumber: 1, runtimeTicks: 1000);
+        var nextEpisode = CreateEpisodeWithSubtitle(indexNumber: 2);
+        nextEpisode.Width = 1440;
+        nextEpisode.Height = 1080;
+        _subtitles.RecordAnamorphicVideo(nextEpisode.Id);
+        SetupNextEpisodeQuery(currentEpisode, nextEpisode);
+
+        RaisePlaybackProgressSynchronously(CreateProgressEventArgs(currentEpisode, playbackPositionTicks: 950));
+        await WaitForPrefetchesAsync();
+
+        // The same geometry playback asks for, so the prefetch prepares the entry playback will hit.
+        _mockCacheService.Verify(
+            s => s.PrepareSubtitleAsync(nextEpisode.Id, It.IsAny<string>(), new VideoGeometry(1440, 1080, 4.0 / 3), It.IsAny<CancellationToken>()),
+            Times.Once());
     }
 
     [Fact]
@@ -236,7 +257,7 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
 
         // Assert
         _mockCacheService.Verify(
-            s => s.PrepareSubtitleAsync(nextEpisode.Id, It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            s => s.PrepareSubtitleAsync(nextEpisode.Id, It.IsAny<string>(), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
             Times.Once());
     }
 
@@ -260,7 +281,7 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
 
         // Assert: should be called 3 times (once for each ASS subtitle)
         _mockCacheService.Verify(
-            s => s.PrepareSubtitleAsync(nextEpisode.Id, It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            s => s.PrepareSubtitleAsync(nextEpisode.Id, It.IsAny<string>(), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
             Times.Exactly(3));
     }
 
@@ -289,7 +310,7 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
 
         // Assert: should only be called once despite two progress events
         _mockCacheService.Verify(
-            s => s.PrepareSubtitleAsync(nextEpisode.Id, It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            s => s.PrepareSubtitleAsync(nextEpisode.Id, It.IsAny<string>(), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
             Times.Once());
     }
 
@@ -323,7 +344,7 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
 
         // Assert: should be called twice total
         _mockCacheService.Verify(
-            s => s.PrepareSubtitleAsync(nextEpisode.Id, It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            s => s.PrepareSubtitleAsync(nextEpisode.Id, It.IsAny<string>(), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
             Times.Exactly(2));
     }
 
@@ -348,7 +369,7 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
 
         // Assert
         _mockCacheService.Verify(
-            s => s.PrepareSubtitleAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            s => s.PrepareSubtitleAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -392,7 +413,7 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
 
         // Assert: should only be called once (normal sub only, not subsetted)
         _mockCacheService.Verify(
-            s => s.PrepareSubtitleAsync(nextEpisode.Id, It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            s => s.PrepareSubtitleAsync(nextEpisode.Id, It.IsAny<string>(), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
             Times.Once());
     }
 
@@ -408,10 +429,9 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
             .Setup(service => service.PrepareSubtitleAsync(
                 It.IsAny<Guid>(),
                 It.IsAny<string>(),
-                It.IsAny<int>(),
-                It.IsAny<int>(),
+                It.IsAny<VideoGeometry>(),
                 It.IsAny<CancellationToken>()))
-            .Returns(async (Guid id, string path, int width, int height, CancellationToken cancellationToken) =>
+            .Returns(async (Guid id, string path, VideoGeometry video, CancellationToken cancellationToken) =>
             {
                 observedToken = cancellationToken;
                 started.TrySetResult();
@@ -458,7 +478,7 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
             .Returns([premiere, finale]);
         var prefetched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _mockCacheService
-            .Setup(service => service.PrepareSubtitleAsync(premiere.Id, subtitlePath, It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Setup(service => service.PrepareSubtitleAsync(premiere.Id, subtitlePath, It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()))
             .Callback(() => prefetched.TrySetResult())
             .ReturnsAsync(new SubtitleResult(subtitlePath, "text/x-ssa", true));
 
@@ -467,7 +487,7 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
         await prefetched.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
 
         _mockCacheService.Verify(
-            service => service.PrepareSubtitleAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            service => service.PrepareSubtitleAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
             Times.Once);
     }
 
@@ -559,7 +579,7 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
 
     private void VerifyPrefetches(Episode nextEpisode, Times times)
         => _mockCacheService.Verify(
-            s => s.PrepareSubtitleAsync(nextEpisode.Id, It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            s => s.PrepareSubtitleAsync(nextEpisode.Id, It.IsAny<string>(), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
             times);
 
     private Delegate[] EventHandlers(MethodInfo accessor)

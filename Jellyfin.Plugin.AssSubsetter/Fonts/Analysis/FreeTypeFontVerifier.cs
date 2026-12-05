@@ -9,6 +9,10 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 /// <summary>Opens the exact font Face and checks one Unicode mapping through FreeType when it is installed.</summary>
 internal static class FreeTypeFontVerifier
 {
+    // FT_FACE_FLAG_TRICKY, in face_flags: the third FT_Long of FT_FaceRec.
+    private const int TrickyFaceFlag = 1 << 13;
+    private const int FaceFlagsField = 2;
+
     private static readonly Lazy<Bindings?> _native = new(LoadBindings);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -89,12 +93,53 @@ internal static class FreeTypeFontVerifier
         }
     }
 
+    /// <summary>
+    ///     Whether FreeType treats a Face as tricky: it then runs the Face's hinting programs even when libass asks for
+    ///     no hinting, because they assemble the glyphs.
+    /// </summary>
+    /// <param name="data">The font file.</param>
+    /// <param name="faceIndex">The Face index.</param>
+    /// <returns>Whether the Face is tricky; false when FreeType is unavailable or cannot open it.</returns>
+    internal static unsafe bool IsTricky(byte[] data, int faceIndex)
+    {
+        var native = _native.Value;
+        if (native is null || data.Length == 0 || native.Init(out var library) != 0 || library == nint.Zero)
+        {
+            return false;
+        }
+
+        try
+        {
+            fixed (byte* pointer = data)
+            {
+                if (native.NewMemoryFace(library, pointer, data.LongLength, faceIndex, out var face) != 0 || face == nint.Zero)
+                {
+                    return false;
+                }
+
+                try
+                {
+                    // FT_Long is a C long: 32 bits on Windows, 64 elsewhere.
+                    return (((CLong*)face)[FaceFlagsField].Value & TrickyFaceFlag) != 0;
+                }
+                finally
+                {
+                    native.DoneFace(face);
+                }
+            }
+        }
+        finally
+        {
+            native.DoneLibrary(library);
+        }
+    }
+
     private static Bindings? LoadBindings()
     {
         string[] candidates = OperatingSystem.IsWindows()
             ? ["freetype.dll", "freetype6.dll", "libfreetype-6.dll"]
             : OperatingSystem.IsMacOS()
-                ? ["libfreetype.dylib"]
+                ? ["libfreetype.dylib", "/opt/homebrew/lib/libfreetype.dylib", "/usr/local/lib/libfreetype.dylib"]
                 : ["/usr/lib/jellyfin-ffmpeg/lib/libfreetype.so.6", "libfreetype.so.6", "libfreetype.so"];
         foreach (var candidate in candidates)
         {

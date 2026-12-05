@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.AssSubsetter.Models;
 using Jellyfin.Plugin.AssSubsetter.Services;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
@@ -17,6 +18,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Net.Http.Headers;
 
 namespace Jellyfin.Plugin.AssSubsetter.Middleware;
 
@@ -63,6 +65,13 @@ public class SubtitleInterceptorMiddleware
     }
 
     /// <summary>
+    ///     Determines whether a request is one this middleware intercepts, without resolving any service.
+    /// </summary>
+    /// <param name="context">The HTTP context.</param>
+    /// <returns><see langword="true" /> for a GET or HEAD of an ASS subtitle stream.</returns>
+    internal static bool IsSubtitleStreamRequest(HttpContext context) => TryMatchRoute(context, out _, out _, out _);
+
+    /// <summary>
     ///     Invokes the middleware to process requests.
     /// </summary>
     /// <param name="context">The HTTP context.</param>
@@ -71,8 +80,105 @@ public class SubtitleInterceptorMiddleware
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        var path = context.Request.Path.Value ?? string.Empty;
-        var match = _subtitleRouteRegex.Match(path);
+        if (TryMatchRoute(context, out var itemIdString, out var mediaSourceId, out var subtitleIndexString))
+        {
+            if (!Guid.TryParse(itemIdString, out var itemId) || !int.TryParse(subtitleIndexString, NumberStyles.Integer, CultureInfo.InvariantCulture, out var subtitleIndex))
+            {
+                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
+
+            if (_logger.IsEnabled(LogLevel.Debug))
+            {
+                _logger.LogDebug("[AssSubsetter] Intercepted ASS subtitle request for item: {ItemId}", itemId);
+            }
+
+            // Keep security checks outside the conversion fallback: a denied request
+            // must never reach the native subtitle action (which permits anonymous streams).
+            var policyProvider = context.RequestServices.GetRequiredService<IAuthorizationPolicyProvider>();
+            var evaluator = context.RequestServices.GetRequiredService<IPolicyEvaluator>();
+            var policy = await policyProvider.GetDefaultPolicyAsync().ConfigureAwait(false);
+            var authentication = await evaluator.AuthenticateAsync(policy, context).ConfigureAwait(false);
+            var authorization = await evaluator.AuthorizeAsync(policy, authentication, context, context).ConfigureAwait(false);
+            if (!authentication.Succeeded || !authorization.Succeeded)
+            {
+                var handler = context.RequestServices.GetRequiredService<IAuthorizationMiddlewareResultHandler>();
+                await handler.HandleAsync(
+                    _ => Task.CompletedTask,
+                    context,
+                    policy,
+                    authentication.Succeeded ? authorization : PolicyAuthorizationResult.Challenge()).ConfigureAwait(false);
+                return;
+            }
+
+            // These claim names match the Jellyfin 12.x authentication contract.
+            // API keys have no user and are unrestricted by Jellyfin's default policy.
+            var principal = authentication.Principal!;
+            var isApiKey = bool.TryParse(principal.Claims.FirstOrDefault(c => string.Equals(c.Type, "Jellyfin-IsApiKey", StringComparison.OrdinalIgnoreCase))?.Value, out var apiKey) && apiKey;
+            var userId = Guid.Empty;
+            if (!isApiKey && (!Guid.TryParse(principal.Claims.FirstOrDefault(c => string.Equals(c.Type, "Jellyfin-UserId", StringComparison.OrdinalIgnoreCase))?.Value, out userId) || userId == Guid.Empty))
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return;
+            }
+
+            var video = _libraryManager.GetItemById<Video>(itemId, userId);
+            if (video is null)
+            {
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
+            // Jellyfin's legacy query parameter overrides the route item inside its
+            // action. Never fall back to a different, unchecked item.
+            if (context.Request.Query.TryGetValue("itemId", out var queryItemId)
+                && (!Guid.TryParse(queryItemId.ToString(), out var requestedItemId) || requestedItemId != itemId))
+            {
+                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
+
+            try
+            {
+                if (await TryServeProcessedSubtitleAsync(context, video, itemId, mediaSourceId, subtitleIndex).ConfigureAwait(false))
+                {
+                    return;
+                }
+            }
+            catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+            {
+                // The client is gone: there is nobody to answer or fall back for, and nothing went wrong.
+                return;
+            }
+
+            // codeql[cs/catch-of-all-exceptions] Justification: Middleware must not crash the request pipeline; fallback to native processing is required on any failure.
+            catch (Exception ex) when (!context.Response.HasStarted)
+            {
+                // A file result sets its status, range and validator headers before it opens the file, so a cache file
+                // evicted in between leaves them behind; Jellyfin must answer from a clean response, or the client gets
+                // the original under the cached file's Content-Range and ETag.
+                context.Response.Clear();
+                _logger.LogError(ex, "[AssSubsetter] Error occurred while intercepting subtitle stream. Falling back to native pipeline.");
+            }
+
+            // An exception after the response started is not caught: the native action cannot write over a partial
+            // response, and the host aborting the connection keeps the client from taking a truncated file as complete.
+        }
+
+        await _next(context).ConfigureAwait(false);
+    }
+
+    // Matches the subtitle routes on the selected MVC route values or, without them, on the path.
+    private static bool TryMatchRoute(HttpContext context, out string? itemId, out string mediaSourceId, out string? subtitleIndex)
+    {
+        itemId = null;
+        mediaSourceId = string.Empty;
+        subtitleIndex = null;
+        if (!HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method))
+        {
+            return false;
+        }
+
         var route = context.Request.RouteValues;
         var action = Convert.ToString(route["action"], CultureInfo.InvariantCulture);
         var selectedSubtitleAction = string.Equals(Convert.ToString(route["controller"], CultureInfo.InvariantCulture), "Subtitle", StringComparison.OrdinalIgnoreCase)
@@ -82,140 +188,109 @@ public class SubtitleInterceptorMiddleware
 
         // MVC's selected route is authoritative: do not independently reject path forms
         // accepted by host routing, such as trailing slashes or alternate Guid formats.
-        if ((selectedSubtitleAction || match.Success) && (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method)))
+        if (selectedSubtitleAction)
         {
-            var itemIdString = selectedSubtitleAction ? Convert.ToString(route["routeItemId"], CultureInfo.InvariantCulture) : match.Groups["ItemId"].Value;
-            var mediaSourceId = (selectedSubtitleAction ? Convert.ToString(route["routeMediaSourceId"], CultureInfo.InvariantCulture) : match.Groups["MediaSourceId"].Value) ?? string.Empty;
-            var subtitleIndexString = selectedSubtitleAction ? Convert.ToString(route["routeIndex"], CultureInfo.InvariantCulture) : match.Groups["SubtitleIndex"].Value;
+            itemId = Convert.ToString(route["routeItemId"], CultureInfo.InvariantCulture);
+            mediaSourceId = Convert.ToString(route["routeMediaSourceId"], CultureInfo.InvariantCulture) ?? string.Empty;
+            subtitleIndex = Convert.ToString(route["routeIndex"], CultureInfo.InvariantCulture);
+            return true;
+        }
 
-            if (!Guid.TryParse(itemIdString, out _) || !int.TryParse(subtitleIndexString, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+        var match = _subtitleRouteRegex.Match(context.Request.Path.Value ?? string.Empty);
+        if (!match.Success)
+        {
+            return false;
+        }
+
+        itemId = match.Groups["ItemId"].Value;
+        mediaSourceId = match.Groups["MediaSourceId"].Value;
+        subtitleIndex = match.Groups["SubtitleIndex"].Value;
+        return true;
+    }
+
+    // Returns false when Jellyfin should serve the request itself.
+    private async Task<bool> TryServeProcessedSubtitleAsync(HttpContext context, Video video, Guid itemId, string mediaSourceId, int subtitleIndex)
+    {
+        var originalAssPath = await _subtitleStreamResolver.ResolveExternalAssPathAsync(
+            video,
+            mediaSourceId,
+            subtitleIndex,
+            context.RequestAborted).ConfigureAwait(false);
+        if (originalAssPath is null)
+        {
+            // Embedded and non-ASS tracks are Jellyfin's to serve; that is routine, not a problem.
+            if (_logger.IsEnabled(LogLevel.Debug))
             {
-                context.Response.StatusCode = StatusCodes.Status400BadRequest;
-                return;
+                _logger.LogDebug("[AssSubsetter] Subtitle {Index} of item {ItemId} is not an external ASS file; Jellyfin serves it.", subtitleIndex, itemId);
             }
 
-            if (Guid.TryParse(itemIdString, out var itemId)
-                && int.TryParse(subtitleIndexString, NumberStyles.Integer, CultureInfo.InvariantCulture, out var subtitleIndex))
+            return false;
+        }
+
+        var result = await _cacheService.GetOrGenerateSubtitleAsync(
+            itemId,
+            originalAssPath,
+            _subtitleStreamResolver.GetVideoGeometry(video),
+            context.RequestAborted).ConfigureAwait(false);
+        if (context.RequestAborted.IsCancellationRequested)
+        {
+            // Generation may end with a fallback when its request was cancelled; there is nobody left to send it to.
+            return true;
+        }
+
+        if (!result.IsReady)
+        {
+            if (string.IsNullOrEmpty(result.Path))
             {
-                if (_logger.IsEnabled(LogLevel.Debug))
-                {
-                    _logger.LogDebug("[AssSubsetter] Intercepted ASS subtitle request for item: {ItemId}", itemId);
-                }
+                // An empty result explicitly disables fallback on conversion failure.
+                context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                return true;
+            }
 
-                // Keep security checks outside the conversion fallback: a denied request
-                // must never reach the native subtitle action (which permits anonymous streams).
-                var policyProvider = context.RequestServices.GetRequiredService<IAuthorizationPolicyProvider>();
-                var evaluator = context.RequestServices.GetRequiredService<IPolicyEvaluator>();
-                var policy = await policyProvider.GetDefaultPolicyAsync().ConfigureAwait(false);
-                var authentication = await evaluator.AuthenticateAsync(policy, context).ConfigureAwait(false);
-                var authorization = await evaluator.AuthorizeAsync(policy, authentication, context, context).ConfigureAwait(false);
-                if (!authentication.Succeeded || !authorization.Succeeded)
-                {
-                    var handler = context.RequestServices.GetRequiredService<IAuthorizationMiddlewareResultHandler>();
-                    await handler.HandleAsync(
-                        _ => Task.CompletedTask,
-                        context,
-                        policy,
-                        authentication.Succeeded ? authorization : PolicyAuthorizationResult.Challenge()).ConfigureAwait(false);
-                    return;
-                }
+            // The original goes through Jellyfin's own pipeline, which detects its character set and converts it to
+            // UTF-8; served raw, a GBK, Big5 or Shift-JIS file reaches the client as bytes it cannot decode.
+            return false;
+        }
 
-                // These claim names match the Jellyfin 12.x authentication contract.
-                // API keys have no user and are unrestricted by Jellyfin's default policy.
-                var principal = authentication.Principal!;
-                var isApiKey = bool.TryParse(principal.Claims.FirstOrDefault(c => string.Equals(c.Type, "Jellyfin-IsApiKey", StringComparison.OrdinalIgnoreCase))?.Value, out var apiKey) && apiKey;
-                var userId = Guid.Empty;
-                if (!isApiKey && (!Guid.TryParse(principal.Claims.FirstOrDefault(c => string.Equals(c.Type, "Jellyfin-UserId", StringComparison.OrdinalIgnoreCase))?.Value, out userId) || userId == Guid.Empty))
-                {
-                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                    return;
-                }
+        var file = new FileInfo(result.Path);
+        if (!file.Exists)
+        {
+            return false;
+        }
 
-                var video = _libraryManager.GetItemById<Video>(itemId, userId);
-                if (video is null)
-                {
-                    context.Response.StatusCode = StatusCodes.Status404NotFound;
-                    return;
-                }
+        await ServeCachedFileAsync(context, file, result).ConfigureAwait(false);
+        return true;
+    }
 
-                // Jellyfin's legacy query parameter overrides the route item inside its
-                // action. Never fall back to a different, unchecked item.
-                if (context.Request.Query.TryGetValue("itemId", out var queryItemId)
-                    && (!Guid.TryParse(queryItemId.ToString(), out var requestedItemId) || requestedItemId != itemId))
-                {
-                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
-                    return;
-                }
-
-                try
-                {
-                    {
-                        var originalAssPath = await _subtitleStreamResolver.ResolveExternalAssPathAsync(
-                            video,
-                            mediaSourceId,
-                            subtitleIndex,
-                            context.RequestAborted).ConfigureAwait(false);
-
-                        if (originalAssPath is not null)
-                        {
-                            var result = await _cacheService.GetOrGenerateSubtitleAsync(
-                                itemId,
-                                originalAssPath,
-                                video.Width,
-                                video.Height,
-                                context.RequestAborted).ConfigureAwait(false);
-
-                            var finalPath = result.Path;
-                            var contentType = result.ContentType;
-
-                            if (string.IsNullOrEmpty(finalPath))
-                            {
-                                // An empty result explicitly disables fallback on conversion failure.
-                                context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
-                                return;
-                            }
-
-                            if (!string.IsNullOrEmpty(finalPath) && File.Exists(finalPath))
-                            {
-                                var corsService = context.RequestServices.GetService(typeof(ICorsService)) as ICorsService;
-                                var corsPolicyProvider = context.RequestServices.GetService(typeof(ICorsPolicyProvider)) as ICorsPolicyProvider;
-
-                                if (corsService != null && corsPolicyProvider != null)
-                                {
-                                    var corsPolicy = await corsPolicyProvider.GetPolicyAsync(context, null).ConfigureAwait(false);
-                                    if (corsPolicy != null)
-                                    {
-                                        var corsResult = corsService.EvaluatePolicy(context, corsPolicy);
-                                        corsService.ApplyResult(corsResult, context.Response);
-                                    }
-                                }
-
-                                var fileResult = new PhysicalFileResult(finalPath, contentType) { EnableRangeProcessing = true };
-
-                                var actionContext = new ActionContext(
-                                    context,
-                                    new RouteData(),
-                                    new ActionDescriptor());
-
-                                await fileResult.ExecuteResultAsync(actionContext).ConfigureAwait(false);
-                                return;
-                            }
-                        }
-                        else
-                        {
-                            _logger.LogWarning("[AssSubsetter] Original ASS path not found or missing for item: {ItemId}", itemId);
-                        }
-                    }
-                }
-
-                // codeql[cs/catch-of-all-exceptions] Justification: Middleware must not crash the request pipeline; fallback to native processing is required on any failure.
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "[AssSubsetter] Error occurred while intercepting subtitle stream. Falling back to native pipeline.");
-                }
+    private static async Task ServeCachedFileAsync(HttpContext context, FileInfo file, SubtitleResult result)
+    {
+        var corsService = context.RequestServices.GetService(typeof(ICorsService)) as ICorsService;
+        var corsPolicyProvider = context.RequestServices.GetService(typeof(ICorsPolicyProvider)) as ICorsPolicyProvider;
+        if (corsService != null && corsPolicyProvider != null)
+        {
+            var corsPolicy = await corsPolicyProvider.GetPolicyAsync(context, null).ConfigureAwait(false);
+            if (corsPolicy != null)
+            {
+                var corsResult = corsService.EvaluatePolicy(context, corsPolicy);
+                corsService.ApplyResult(corsResult, context.Response);
             }
         }
 
-        await _next(context).ConfigureAwait(false);
+        // The cache file name is the cache identity, so a repeat load of a multi-megabyte subtitle can be answered with
+        // 304. The tag is weak because regenerating the same identity picks new random font names: the content is
+        // equivalent but not byte-identical, so an If-Range must not splice two generations and gets the whole file.
+        var fileResult = new PhysicalFileResult(file.FullName, result.ContentType)
+        {
+            EnableRangeProcessing = true,
+            EntityTag = new EntityTagHeaderValue($"\"{Path.GetFileNameWithoutExtension(file.Name)}\"", isWeak: true),
+            LastModified = file.LastWriteTimeUtc
+        };
+
+        var actionContext = new ActionContext(
+            context,
+            new RouteData(),
+            new ActionDescriptor());
+
+        await fileResult.ExecuteResultAsync(actionContext).ConfigureAwait(false);
     }
 }

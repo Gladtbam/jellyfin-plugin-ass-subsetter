@@ -16,7 +16,7 @@ function Fail([string]$Message) {
 
 function Test-ForbiddenName([string]$Name) {
     $leaf = [System.IO.Path]::GetFileName($Name)
-    return $leaf -match '^(Microsoft\.EntityFrameworkCore.*|Microsoft\.Data\.Sqlite.*|SQLitePCLRaw.*|e_sqlite3\.dll|libe_sqlite3\.so|libe_sqlite3\.dylib)$'
+    return $leaf -match '^(Microsoft\.EntityFrameworkCore.*|Microsoft\.Data\.Sqlite.*|SQLitePCLRaw.*|e_sqlite3\.dll|libe_sqlite3\.so|libe_sqlite3\.dylib|UtfUnknown\.dll)$'
 }
 
 function Test-PluginName([string]$Name) {
@@ -66,7 +66,9 @@ function Test-JellyfinDependencies([string]$Path) {
         'SQLitePCLRaw.bundle_e_sqlite3/2.1.12',
         'SQLitePCLRaw.core/2.1.12',
         'SQLitePCLRaw.lib.e_sqlite3/2.1.12',
-        'SQLitePCLRaw.provider.e_sqlite3/2.1.12'
+        'SQLitePCLRaw.provider.e_sqlite3/2.1.12',
+        # Subtitle charset detection uses the copy Jellyfin's media encoding ships.
+        'UTF.Unknown/2.7.0'
     )
     foreach ($key in $required) {
         if ($libraries.PSObject.Properties.Name -notcontains $key) { Fail "Jellyfin release-12.z dependency baseline is missing or mismatched: $key" }
@@ -77,7 +79,7 @@ $entries = @(Get-PackageEntryNames $PackagePath)
 if (-not ($entries | Where-Object { Test-PluginName $_ })) { Fail 'Package does not contain Jellyfin.Plugin.AssSubsetter.dll.' }
 
 $forbidden = @($entries | Where-Object { Test-ForbiddenName $_ })
-if ($forbidden.Count -gt 0) { Fail "Package bundles forbidden host database runtime artifacts: $($forbidden -join ', ')" }
+if ($forbidden.Count -gt 0) { Fail "Package bundles forbidden host-provided runtime artifacts: $($forbidden -join ', ')" }
 
 if ($PSBoundParameters.ContainsKey('JellyfinDepsPath')) { Test-JellyfinDependencies $JellyfinDepsPath }
 Write-Host "Artifact verification passed: $PackagePath"

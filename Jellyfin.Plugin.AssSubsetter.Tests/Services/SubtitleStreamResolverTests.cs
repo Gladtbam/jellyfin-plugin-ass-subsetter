@@ -4,9 +4,11 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Plugin.AssSubsetter.Models;
 using Jellyfin.Plugin.AssSubsetter.Services;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using Moq;
@@ -46,6 +48,108 @@ public sealed class SubtitleStreamResolverTests : IDisposable
         mediaSourceManager.Verify(
             manager => manager.GetMediaSource(video, MediaSourceId, null, false, TestContext.Current.CancellationToken),
             Times.Once);
+    }
+
+    [Theory]
+    [InlineData("N")]
+    [InlineData("D")]
+    public async Task ResolveExternalAssPathAsync_ShouldReadOnlyTheRequestedStream_ForTheVideosOwnSource(string format)
+    {
+        var mediaSourceManager = new Mock<IMediaSourceManager>(MockBehavior.Strict);
+        var resolver = new SubtitleStreamResolver(mediaSourceManager.Object);
+        var video = new Video { Id = Guid.NewGuid() };
+        var requestedPath = await CreateFileAsync("requested.ass");
+        MediaStreamQuery? query = null;
+        mediaSourceManager
+            .Setup(manager => manager.GetMediaStreams(It.IsAny<MediaStreamQuery>()))
+            .Callback((MediaStreamQuery value) => query = value)
+            .Returns([new MediaStream { Type = MediaStreamType.Subtitle, Index = 3, IsExternal = true, Path = requestedPath }]);
+        mediaSourceManager
+            .Setup(manager => manager.GetMediaSource(video, It.IsAny<string>(), null, false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(CreateMediaSource(new MediaStream { Type = MediaStreamType.Subtitle, Index = 3, IsExternal = true, Path = requestedPath }));
+
+        // Jellyfin names a local video's own media source by the item id in "N" form; any other spelling is not
+        // that id as Jellyfin compares it, so it takes the full lookup.
+        var result = await resolver.ResolveExternalAssPathAsync(
+            video, video.Id.ToString(format), 3, TestContext.Current.CancellationToken);
+
+        Assert.Equal(requestedPath, result);
+        if (format == "N")
+        {
+            Assert.NotNull(query);
+            Assert.Equal((video.Id, MediaStreamType.Subtitle, 3), (query.ItemId, query.Type, query.Index));
+            mediaSourceManager.Verify(manager => manager.GetMediaSource(It.IsAny<BaseItem>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+        }
+        else
+        {
+            Assert.Null(query);
+        }
+    }
+
+    [Fact]
+    public async Task ResolveExternalAssPathAsync_ShouldLookUpAnotherVersionThroughTheVideosSources()
+    {
+        var mediaSourceManager = new Mock<IMediaSourceManager>(MockBehavior.Strict);
+        var resolver = new SubtitleStreamResolver(mediaSourceManager.Object);
+        var video = new Video { Id = Guid.NewGuid() };
+        var otherVersion = Guid.NewGuid().ToString("N");
+        var requestedPath = await CreateFileAsync("version.ass");
+        mediaSourceManager
+            .Setup(manager => manager.GetMediaSource(video, otherVersion, null, false, TestContext.Current.CancellationToken))
+            .ReturnsAsync(CreateMediaSource(new MediaStream { Type = MediaStreamType.Subtitle, Index = 3, IsExternal = true, Path = requestedPath }));
+
+        // Another item's id is answered only by the full lookup, which finds only sources that belong to the video;
+        // reading that item's streams directly would serve a subtitle of an unrelated item.
+        var result = await resolver.ResolveExternalAssPathAsync(video, otherVersion, 3, TestContext.Current.CancellationToken);
+
+        Assert.Equal(requestedPath, result);
+    }
+
+    [Fact]
+    public async Task ResolveExternalAssPathAsync_ShouldReturnNull_WhenTheSourceIsNotTheVideos()
+    {
+        var mediaSourceManager = new Mock<IMediaSourceManager>();
+        var resolver = new SubtitleStreamResolver(mediaSourceManager.Object);
+        var video = new Video { Id = Guid.NewGuid() };
+        mediaSourceManager
+            .Setup(manager => manager.GetMediaSource(video, "foreign", null, false, TestContext.Current.CancellationToken))
+            .ReturnsAsync((MediaSourceInfo)null!);
+
+        var result = await resolver.ResolveExternalAssPathAsync(video, "foreign", 3, TestContext.Current.CancellationToken);
+
+        Assert.Null(result);
+    }
+
+    [Theory]
+    [InlineData("16:9", true, 1440, 1080, 1.3333)]
+    [InlineData("16:9", false, 1440, 1080, 1)]
+    [InlineData("16:9", true, 1920, 1080, 1)]
+    [InlineData(null, true, 1440, 1080, 1)]
+    public void GetVideoGeometry_ShouldTakeThePixelShapeOfTheDefaultVideoStream(string? aspectRatio, bool isAnamorphic, int width, int height, double expected)
+    {
+        var mediaSourceManager = new Mock<IMediaSourceManager>();
+        var resolver = new SubtitleStreamResolver(mediaSourceManager.Object);
+        var video = new Video { Id = Guid.NewGuid(), Width = width, Height = height, DefaultVideoStreamIndex = 1 };
+        mediaSourceManager
+            .Setup(manager => manager.GetMediaStreams(It.Is<MediaStreamQuery>(query => query.ItemId == video.Id && query.Type == MediaStreamType.Video)))
+            .Returns(
+            [
+                new MediaStream { Type = MediaStreamType.Video, Index = 0, Width = 640, Height = 480, AspectRatio = "4:3", IsAnamorphic = false },
+                new MediaStream { Type = MediaStreamType.Video, Index = 1, Width = width, Height = height, AspectRatio = aspectRatio, IsAnamorphic = isAnamorphic }
+            ]);
+
+        var geometry = resolver.GetVideoGeometry(video);
+
+        Assert.Equal(new VideoGeometry(width, height, expected), geometry);
+    }
+
+    [Fact]
+    public void GetVideoGeometry_ShouldKeepTheItemsSizeAndSquarePixels_WithoutAVideoStream()
+    {
+        var resolver = new SubtitleStreamResolver(new Mock<IMediaSourceManager>().Object);
+        var video = new Video { Id = Guid.NewGuid(), Width = 1280, Height = 720 };
+
+        Assert.Equal(new VideoGeometry(1280, 720), resolver.GetVideoGeometry(video));
     }
 
     [Theory]

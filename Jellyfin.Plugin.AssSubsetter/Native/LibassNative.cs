@@ -89,6 +89,16 @@ internal static partial class LibassNative
     internal static partial void AssSetStorageSize(nint renderer, int w, int h);
 
     /// <summary>
+    ///     Sets the pixel aspect ratio correction: how much wider than square the video's pixels are, which libass
+    ///     applies to glyphs and drawings unless the script sets LayoutResX/LayoutResY.
+    /// </summary>
+    /// <param name="renderer">ASS_Renderer handle.</param>
+    /// <param name="par">Pixel aspect ratio, or 0 to derive it from the frame and storage sizes.</param>
+    [LibraryImport(LibassLibrary, EntryPoint = "ass_set_pixel_aspect")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void AssSetPixelAspect(nint renderer, double par);
+
+    /// <summary>
     ///     Sets font settings for the renderer.
     /// </summary>
     /// <param name="renderer">ASS_Renderer handle.</param>
@@ -238,7 +248,11 @@ internal static partial class LibassNative
                         "/usr/lib/x86_64-linux-gnu/libass.so",
                         "/usr/lib/x86_64-linux-gnu/libass.so.9",
                         "/usr/lib/libass.so",
-                        "/usr/lib/libass.so.9"
+                        "/usr/lib/libass.so.9",
+
+                        // Homebrew prefixes, which the macOS loader does not search by default.
+                        "/opt/homebrew/lib/libass.dylib",
+                        "/usr/local/lib/libass.dylib"
                     ];
 
                     foreach (var path in wellKnownPaths)
@@ -282,6 +296,79 @@ internal static partial class LibassNative
         }
 
         return "libass.so";
+    }
+
+    /// <summary>
+    ///     The leading fields of the public ASS_Track structure from ass_types.h, up to the event array.
+    ///     libass allocates the track and may append fields in ABI-compatible releases, so only read it through a
+    ///     pointer the library returned, never allocate or copy it by value.
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct AssTrack
+    {
+        /// <summary>Number of styles in use.</summary>
+        public int _nStyles;
+
+        /// <summary>Number of styles allocated.</summary>
+        public int _maxStyles;
+
+        /// <summary>Number of events in use.</summary>
+        public int _nEvents;
+
+        /// <summary>Number of events allocated.</summary>
+        public int _maxEvents;
+
+        /// <summary>Pointer to the ASS_Style array.</summary>
+        public nint _styles;
+
+        /// <summary>Pointer to the ASS_Event array, <see cref="_nEvents"/> of them in use.</summary>
+        public nint _events;
+    }
+
+    /// <summary>
+    ///     The public ASS_Event structure from ass_types.h, one per Dialogue line, with times already parsed by libass.
+    ///     Unlike ASS_Track it has no room for new fields: callers index the event array by its size, so the layout is
+    ///     part of the ABI. Every field is declared, and the pointer-sized fields give the C padding on 32-bit and
+    ///     64-bit targets alike (80 bytes with Effect at 56 and Text at 64 on 64-bit).
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct AssEvent
+    {
+        /// <summary>Start time in milliseconds.</summary>
+        public long _start;
+
+        /// <summary>Duration in milliseconds.</summary>
+        public long _duration;
+
+        /// <summary>Order the line was read in.</summary>
+        public int _readOrder;
+
+        /// <summary>Layer number.</summary>
+        public int _layer;
+
+        /// <summary>Index into the track's style array.</summary>
+        public int _style;
+
+        /// <summary>UTF-8 Name column.</summary>
+        public nint _name;
+
+        /// <summary>Left margin override.</summary>
+        public int _marginL;
+
+        /// <summary>Right margin override.</summary>
+        public int _marginR;
+
+        /// <summary>Vertical margin override.</summary>
+        public int _marginV;
+
+        /// <summary>UTF-8 Effect column, such as <c>Banner;10</c>.</summary>
+        public nint _effect;
+
+        /// <summary>UTF-8 Text column with its override tags.</summary>
+        public nint _text;
+
+        /// <summary>libass-private render state.</summary>
+        public nint _renderPriv;
     }
 
     /// <summary>

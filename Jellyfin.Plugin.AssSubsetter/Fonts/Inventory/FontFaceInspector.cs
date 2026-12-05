@@ -21,6 +21,20 @@ public static class FontFaceInspector
     private static readonly uint _postTag = OpenTypeTag.FromString("post");
     private static readonly uint _fvarTag = OpenTypeTag.FromString("fvar");
 
+    /// <summary>
+    /// Gets the version of the evidence this inspector extracts. Inventory records written by an earlier version are
+    /// inspected again on the next scan instead of being reused.
+    /// </summary>
+    /// <remarks>
+    /// Version 1 decoded legacy CJK and Macintosh name encodings as UTF-16 or Latin-1, and refused fonts that map
+    /// characters only through a Windows symbol cmap. Version 2 recorded neither the variation axes nor the named
+    /// instances that lookup now resolves instance names and weights to.
+    /// </remarks>
+    public const int InspectionVersion = 3;
+
+    /// <summary>The technology of a Face whose outlines are CFF2, which HarfBuzz 8.3 cannot pin to an instance.</summary>
+    public const string Cff2Technology = "OpenType CFF2";
+
     /// <summary>Extracts deterministic evidence from a validated Face without opening the source file again.</summary>
     /// <param name="face">The bounds-checked Face table directory.</param>
     /// <returns>A classifiable result, or a refusal result with the failed proof.</returns>
@@ -46,6 +60,9 @@ public static class FontFaceInspector
             (var weight, var width, var italic) = ReadStyle(face);
             var unitsPerEm = ReadUnitsPerEm(face);
             var axes = ReadVariationAxes(face);
+            var instances = axes.Count == 0
+                ? []
+                : FontNamedInstanceReader.Read(face.Tables[_fvarTag].Data.Span, axes, nameRecords, weight, width, italic);
             var headRevision = ReadHeadVersion(face);
             var version = SelectName(nameRecords, 5) ?? headRevision;
             string[] aliases =
@@ -82,6 +99,7 @@ public static class FontFaceInspector
                 VariationSelectors = selectors,
                 VariationMappings = mappings,
                 VariationAxes = axes,
+                NamedInstances = instances,
                 HasVerticalMetrics = HasTables(face, "vhea", "vmtx"),
                 HasLayoutTables = HasAnyTable(face, "GDEF", "GPOS", "GSUB", "BASE", "JSTF", "MATH", "kern", "kerx", "morx"),
                 HasColorOrBitmapGlyphs = HasAnyTable(face, "COLR", "CPAL", "CBDT", "CBLC", "sbix", "SVG ", "EBDT", "EBLC")
@@ -151,7 +169,7 @@ public static class FontFaceInspector
             var relativeOffset = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(offset + 10, 2));
             var valueOffset = checked(stringOffset + relativeOffset);
             EnsureRange(data.Length, valueOffset, length, "name value");
-            var value = DecodeName(platformId, data.Slice(valueOffset, length));
+            var value = FontNameDecoder.Decode(platformId, encodingId, languageId, data.Slice(valueOffset, length));
             if (!string.IsNullOrWhiteSpace(value) && value.All(character => !char.IsControl(character)))
             {
                 records.Add(new OpenTypeNameRecord(platformId, encodingId, languageId, nameId, value.Trim()));
@@ -159,16 +177,6 @@ public static class FontFaceInspector
         }
 
         return records;
-    }
-
-    private static string? DecodeName(ushort platformId, ReadOnlySpan<byte> data)
-    {
-        if (platformId is 0 or 3)
-        {
-            return data.Length % 2 == 0 ? Encoding.BigEndianUnicode.GetString(data) : null;
-        }
-
-        return platformId == 1 ? Encoding.Latin1.GetString(data) : null;
     }
 
     private static string? SelectName(IReadOnlyList<OpenTypeNameRecord> records, ushort nameId)
@@ -189,6 +197,7 @@ public static class FontFaceInspector
         var complete = true;
         var validCount = 0;
         var sawUnicodeRecord = false;
+        int? symbolOffset = null;
         string? failure = null;
         for (var index = 0; index < count; index++)
         {
@@ -216,7 +225,13 @@ public static class FontFaceInspector
 
             if (!unicodeRecord)
             {
-                // A valid legacy mapping is separate from the Unicode evidence.
+                // A valid legacy mapping is separate from the Unicode evidence, except a symbol cmap, which libass
+                // addresses by Unicode when the font has nothing else.
+                if (platform == 3 && encoding == 0)
+                {
+                    symbolOffset ??= (int)rawOffset;
+                }
+
                 continue;
             }
 
@@ -266,6 +281,11 @@ public static class FontFaceInspector
             }
         }
 
+        if (!sawUnicodeRecord && symbolOffset is { } symbolSubtable && ReadSymbolCoverage(data[symbolSubtable..], ranges, ordinary))
+        {
+            validCount++;
+        }
+
         var coverage = MergeRanges(ranges);
         if (coverage.Count == 0)
         {
@@ -276,6 +296,115 @@ public static class FontFaceInspector
 
         return (coverage, [.. selectors], mappings, ordinary, complete, validCount, failure);
     }
+
+    /// <summary>
+    /// Reads a Windows symbol (3,0) subtable as the characters libass can draw from it. FreeType selects that cmap when
+    /// it is the only one, and libass then looks a character up at the cmap's first-character page plus its low byte,
+    /// as GDI does: a font mapping U+F020-F0FF draws 0x20-0xFF and U+F020-F0FF alike.
+    /// </summary>
+    /// <returns>Whether the subtable was valid.</returns>
+    private static bool ReadSymbolCoverage(ReadOnlySpan<byte> data, List<UnicodeRange> ranges, Dictionary<uint, ushort> ordinary)
+    {
+        var raw = new Dictionary<uint, ushort>();
+        try
+        {
+            if (data.Length < 2 || BinaryPrimitives.ReadUInt16BigEndian(data[..2]) != 4)
+            {
+                return false;
+            }
+
+            ReadFormat4(data, [], raw);
+        }
+        catch (InvalidDataException)
+        {
+            return false;
+        }
+
+        if (raw.Count == 0)
+        {
+            return false;
+        }
+
+        var offset = LibassSymbolOffset(raw.Keys.Min());
+        var mappings = new SortedDictionary<uint, ushort>();
+        foreach (var (code, glyph) in raw)
+        {
+            // Characters past the low byte are looked up unchanged.
+            mappings.TryAdd(code, glyph);
+            if (code >= offset + 0x20 && code - offset <= 0xFF)
+            {
+                mappings.TryAdd(code - offset, glyph);
+                mappings.TryAdd(0xF000 | (code - offset), glyph);
+            }
+        }
+
+        foreach (var (code, glyph) in mappings)
+        {
+            if (code is < 0xd800 or > 0xdfff)
+            {
+                ordinary.TryAdd(code, glyph);
+                ranges.Add(new UnicodeRange(code, code));
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    ///     Reads the offset libass adds to a character's low byte to look it up in a font whose only cmap is a Windows
+    ///     symbol (3,0) subtable.
+    /// </summary>
+    /// <param name="cmap">The cmap table.</param>
+    /// <returns>The offset, or <see langword="null"/> when there is no readable format 4 symbol subtable.</returns>
+    internal static uint? ReadSymbolOffset(ReadOnlySpan<byte> cmap)
+    {
+        if (cmap.Length < 4)
+        {
+            return null;
+        }
+
+        var count = BinaryPrimitives.ReadUInt16BigEndian(cmap.Slice(2, 2));
+        for (var index = 0; index < count && 4 + ((index + 1) * 8) <= cmap.Length; index++)
+        {
+            var record = cmap.Slice(4 + (index * 8), 8);
+            if (BinaryPrimitives.ReadUInt16BigEndian(record) != 3 || BinaryPrimitives.ReadUInt16BigEndian(record[2..]) != 0)
+            {
+                continue;
+            }
+
+            var subtableOffset = BinaryPrimitives.ReadUInt32BigEndian(record[4..]);
+            if (subtableOffset > (uint)cmap.Length - 2 || BinaryPrimitives.ReadUInt16BigEndian(cmap[(int)subtableOffset..]) != 4)
+            {
+                return null;
+            }
+
+            var mappings = new Dictionary<uint, ushort>();
+            try
+            {
+                ReadFormat4(cmap[(int)subtableOffset..], [], mappings);
+            }
+            catch (InvalidDataException)
+            {
+                return null;
+            }
+
+            return mappings.Count == 0 ? null : LibassSymbolOffset(mappings.Keys.Min());
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    ///     The offset libass adds to a character's low byte in a symbol font, as GDI does: from the page of the cmap's
+    ///     first character, so a font mapping U+F020 onwards is addressed from U+F000, and one starting elsewhere from
+    ///     its first character less 0x20.
+    /// </summary>
+    private static uint LibassSymbolOffset(uint firstCharacter) => (firstCharacter & 0xFF00) switch
+    {
+        0xF000 => 0xF000U,
+        0x0000 or 0xE000 => 0U,
+        _ => firstCharacter - 0x20
+    };
 
     private static void ReadFormat12(ReadOnlySpan<byte> data, List<UnicodeRange> ranges, Dictionary<uint, ushort> mappings)
     {
@@ -602,7 +731,7 @@ public static class FontFaceInspector
     {
         if (HasAnyTable(face, "CFF2"))
         {
-            return "OpenType CFF2";
+            return Cff2Technology;
         }
 
         if (HasAnyTable(face, "CFF "))

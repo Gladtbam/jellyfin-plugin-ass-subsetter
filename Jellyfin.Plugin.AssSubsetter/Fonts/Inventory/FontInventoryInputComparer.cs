@@ -29,7 +29,7 @@ public static class FontInventoryInputComparer
             Faces = [.. file.Faces.OrderBy(face => face.FaceIndex).Select(face => face with { Id = 0, RetentionScore = 0, IsRuntimePreferred = false })]
         });
         (var policyFingerprint, var evidenceFingerprint) = CaptureSettings(policy, evidenceKey);
-        return new(Hash(JsonSerializer.Serialize(stable)), policyFingerprint, evidenceFingerprint);
+        return new(Hash(JsonSerializer.Serialize(stable)), policyFingerprint, evidenceFingerprint) { InspectionVersion = FontFaceInspector.InspectionVersion };
     }
 
     /// <summary>Explains the changed inputs.</summary>
@@ -59,6 +59,13 @@ public static class FontInventoryInputComparer
         if (previous.EvidenceFingerprint != current.EvidenceFingerprint)
         {
             reasons.Add("evidence-version-changed");
+        }
+
+        // Re-inspected records can match the old ones exactly; the generation must still be rewritten to record the
+        // new version, or every scan would inspect the whole library again.
+        if (previous.InspectionVersion != current.InspectionVersion)
+        {
+            reasons.Add("inspection-version-changed");
         }
 
         return reasons;

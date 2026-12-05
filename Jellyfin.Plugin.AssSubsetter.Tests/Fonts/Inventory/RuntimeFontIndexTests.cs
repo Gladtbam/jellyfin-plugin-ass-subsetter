@@ -141,7 +141,7 @@ public sealed class RuntimeFontIndexTests
     }
 
     [Fact]
-    public void Find_ShouldPreferFaceCoveringAllRequiredSubtitleCharacters()
+    public void Find_ShouldPreferTheSameStyleFaceCoveringAllRequiredSubtitleCharacters()
     {
         var partial = Face(1, retention: 90) with { UnicodeCoverage = [new UnicodeRange('A', 'A')] };
         var complete = Face(2, retention: 10) with { UnicodeCoverage = [new UnicodeRange('A', 'B')] };
@@ -162,6 +162,49 @@ public sealed class RuntimeFontIndexTests
         var result = index.Find(new FontDescriptor("Example", 400, false, false), requiredCharacters: ['A', 'B']);
 
         Assert.Equal(1, result?.FaceId);
+    }
+
+    [Fact]
+    public void Resolve_ShouldChooseStyleBeforeCoverageAndSupplyMissingCharactersFromTheFamily()
+    {
+        var regular = Face(1) with { UnicodeCoverage = [new UnicodeRange('A', 'A')] };
+        var bold = Face(2, weight: 700) with { StyleName = "Bold", UnicodeCoverage = [new UnicodeRange('A', 'C')] };
+        var black = Face(3, weight: 900) with { StyleName = "Black", UnicodeCoverage = [new UnicodeRange('A', 'D')] };
+        var index = new RuntimeFontIndex([black, bold, regular]);
+
+        var selection = index.Resolve(new FontDescriptor("Example", 400, false, false), requiredCharacters: ['D', 'B', 'A', 'C', 'E']);
+
+        // E is covered by nobody and stays with the primary; B and C go to the next-best style, D to the one after.
+        Assert.NotNull(selection);
+        Assert.Equal(
+            [(1L, "A,E"), (2L, "B,C"), (3L, "D")],
+            selection.Parts.Select(part => (part.Face.FaceId, string.Join(',', part.Characters.Select(character => (char)character)))));
+        Assert.Same(regular, index.Find(new FontDescriptor("Example", 400, false, false), requiredCharacters: ['A', 'B']));
+    }
+
+    [Fact]
+    public void Resolve_ShouldNotSupplementLooseMatchesFromOtherFamilies()
+    {
+        var target = Face(1, name: "Example Sans") with { UnicodeCoverage = [new UnicodeRange('A', 'A')] };
+        var other = Face(2, name: "Example Sans Display", weight: 700) with { UnicodeCoverage = [new UnicodeRange('A', 'B')] };
+        var index = new RuntimeFontIndex([target, other]);
+
+        var selection = index.Resolve(new FontDescriptor("Sans", 400, false, false), requiredCharacters: ['A', 'B']);
+
+        Assert.Same(target, Assert.Single(selection!.Parts).Face);
+    }
+
+    [Fact]
+    public void Find_ShouldApplyTheMaintenancePredicateToRepeatedLooseLookups()
+    {
+        var first = Face(1, name: "Example Sans");
+        var second = Face(2, name: "Example Sans Display");
+        var index = new RuntimeFontIndex([first, second]);
+        var descriptor = new FontDescriptor("Sans", 400, false, false);
+
+        Assert.Same(first, index.Find(descriptor));
+        Assert.Same(second, index.Find(descriptor, face => face.FaceId != 1));
+        Assert.Null(index.Find(descriptor, _ => false));
     }
 
     private static RuntimeFontFace Face(

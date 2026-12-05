@@ -162,6 +162,45 @@ public sealed class FontFaceInspectorTests
     }
 
     [Fact]
+    public void Inspect_ShouldCoverASymbolCmapAtBothAddressesLibassLooksUp()
+    {
+        var font = TestFontBuilder.Sfnt().WithName("Symbol Example").WithCmapFormat4(0xF020, 0xF07E).Build();
+        var cmap = OpenTypeFontReader.Read(font).Faces[0].Tables[OpenTypeTag.FromString("cmap")];
+        BinaryPrimitives.WriteUInt16BigEndian(font.AsSpan(cmap.Offset + 4, 2), 3);
+        BinaryPrimitives.WriteUInt16BigEndian(font.AsSpan(cmap.Offset + 6, 2), 0); // Windows symbol.
+
+        var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(font).Faces[0]);
+
+        Assert.True(inspected.IsClassifiable, inspected.Error);
+        Assert.Equal([new UnicodeRange(0x20, 0x7E), new UnicodeRange(0xF020, 0xF07E)], inspected.UnicodeCoverage);
+        Assert.Equal(inspected.UnicodeMappings[0xF041], inspected.UnicodeMappings['A']);
+    }
+
+    [Fact]
+    public void Inspect_ShouldDecodeLegacyWindowsAndMacintoshNameEncodings()
+    {
+        // GBK "A宋体" stored as 16-bit units, as Windows PRC fonts store it, and Mac Roman "Café".
+        var font = TestFontBuilder.Sfnt()
+            .WithTable("name", NameTable((3, 3, 0x0804, 1, [0x00, 0x41, 0xCB, 0xCE, 0xCC, 0xE5]), (1, 0, 0, 4, [0x43, 0x61, 0x66, 0x8E])))
+            .WithCmapFormat4(0x20, 0x7e)
+            .Build();
+
+        var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(font).Faces[0]);
+
+        Assert.True(inspected.IsClassifiable, inspected.Error);
+        Assert.Equal("A宋体", inspected.FamilyName);
+        Assert.Contains("Café", inspected.Names);
+    }
+
+    [Fact]
+    public void Decode_ShouldRejectBytesInvalidForTheirEncoding()
+    {
+        Assert.Null(FontNameDecoder.Decode(3, 2, 0x0411, [0x00, 0x81, 0x00, 0x20])); // A lone ShiftJIS lead byte.
+        Assert.Null(FontNameDecoder.Decode(3, 1, 0x0409, [0x00]));
+        Assert.Equal("Ж", FontNameDecoder.Decode(1, 7, 0, [0x86]));
+    }
+
+    [Fact]
     public void Inspect_ShouldExposeMalformedUnicodeSubtableReason()
     {
         var font = TestFontBuilder.Sfnt().WithName("Malformed Example").WithCmapFormat4(0x20, 0x7e).Build();
@@ -190,5 +229,28 @@ public sealed class FontFaceInspectorTests
 
         Assert.False(inspected.IsClassifiable);
         Assert.Contains("cmap format 4", inspected.Error, StringComparison.Ordinal);
+    }
+
+    private static byte[] NameTable(params (ushort PlatformId, ushort EncodingId, ushort LanguageId, ushort NameId, byte[] Data)[] records)
+    {
+        var storage = 6 + (records.Length * 12);
+        var table = new byte[storage + records.Sum(record => record.Data.Length)];
+        BinaryPrimitives.WriteUInt16BigEndian(table.AsSpan(2, 2), (ushort)records.Length);
+        BinaryPrimitives.WriteUInt16BigEndian(table.AsSpan(4, 2), (ushort)storage);
+        var offset = 0;
+        for (var index = 0; index < records.Length; index++)
+        {
+            var record = table.AsSpan(6 + (index * 12), 12);
+            BinaryPrimitives.WriteUInt16BigEndian(record, records[index].PlatformId);
+            BinaryPrimitives.WriteUInt16BigEndian(record[2..], records[index].EncodingId);
+            BinaryPrimitives.WriteUInt16BigEndian(record[4..], records[index].LanguageId);
+            BinaryPrimitives.WriteUInt16BigEndian(record[6..], records[index].NameId);
+            BinaryPrimitives.WriteUInt16BigEndian(record[8..], (ushort)records[index].Data.Length);
+            BinaryPrimitives.WriteUInt16BigEndian(record[10..], (ushort)offset);
+            records[index].Data.CopyTo(table, storage + offset);
+            offset += records[index].Data.Length;
+        }
+
+        return table;
     }
 }

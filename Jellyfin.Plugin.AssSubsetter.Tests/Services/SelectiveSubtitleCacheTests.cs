@@ -67,7 +67,7 @@ public sealed class SelectiveSubtitleCacheTests
             {
                 await library.LoadPublishedSnapshotAsync(null, TestContext.Current.CancellationToken);
                 var fingerprint = Jellyfin.Plugin.AssSubsetter.Helpers.SubtitleCacheFingerprint.Create(source, mode,
-                    1920, 1080, Math.Clamp(config.AssToSupFrameRate, 10, 60), library.GetSubtitleDependencies(source).Fingerprint);
+                    1920, 1080, Math.Clamp(config.AssToSupFrameRate, 10, 60), library.GetSubtitleDependencies(source, mode == SubtitleProcessingMode.ConvertToSup).Fingerprint);
                 var extension = mode == SubtitleProcessingMode.Subsetting ? "ass" : mode == SubtitleProcessingMode.GenerateMks ? "mks" : "sup";
                 var path = Path.Combine(service.CacheFolderPath, $"{item:N}_{fingerprint}.{extension}");
                 await File.WriteAllTextAsync(path, "cached", TestContext.Current.CancellationToken);
@@ -86,7 +86,8 @@ public sealed class SelectiveSubtitleCacheTests
             await AssertHit(missing);
             var selected = new RuntimeFontFace(1, "old.ttf", 0, "Example", "Regular", ["Example"], 400, 5, 0, false, false, "TrueType", 0, true)
             { ContentHash = "ABCD", UnicodeCoverage = [new Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.UnicodeRange(65, 65)] };
-            var unrelated = selected with { FaceId = 2, FamilyName = "Unrelated", Names = ["Unrelated"], ContentHash = "FFFF" };
+            // It covers none of the text, so not even a SUP's fallback draws with it.
+            var unrelated = selected with { FaceId = 2, FamilyName = "Unrelated", Names = ["Unrelated"], ContentHash = "FFFF", UnicodeCoverage = [new Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.UnicodeRange(90, 90)] };
             faces = [unrelated];
             await library.LoadPublishedSnapshotAsync(null, TestContext.Current.CancellationToken);
             await AssertHit(missing);
@@ -101,6 +102,70 @@ public sealed class SelectiveSubtitleCacheTests
             var changed = await Seed();
             Assert.NotEqual(present, changed);
             await AssertHit(changed);
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public async Task SupEntriesFollowTheFallbackFaceThatDrawsWhatNoRequestedFontCovers()
+    {
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var source = Path.Combine(root, "source.ass");
+            await File.WriteAllTextAsync(source, "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, Bold, Italic\nStyle: Default,Example,20,0,0\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,A", TestContext.Current.CancellationToken);
+            IReadOnlyList<RuntimeFontFace> faces = [];
+            var repository = new Mock<IFontRepository>();
+            repository.Setup(r => r.LoadPublishedRuntimeFacesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => faces);
+            using var libraryFixture = new RuntimeFontLibraryFixture(repository.Object);
+            var library = libraryFixture.Library;
+            var config = new PluginConfiguration { SubtitleMode = SubtitleProcessingMode.ConvertToSup };
+            var processor = new AssProcessor(() => config, library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
+            using var service = new SubtitleCacheService(() => config, processor, null, null, Path.Combine(root, "cache"), NullLogger<SubtitleCacheService>.Instance, library);
+            var item = Guid.NewGuid();
+            string? subsetIdentity = null;
+            async Task<string> Publish(params RuntimeFontFace[] published)
+            {
+                faces = published;
+                await library.LoadPublishedSnapshotAsync(null, TestContext.Current.CancellationToken);
+
+                // ASS and MKS outputs are never drawn with a fallback, so their identity ignores it.
+                subsetIdentity ??= library.GetSubtitleDependencies(source).Fingerprint;
+                Assert.Equal(subsetIdentity, library.GetSubtitleDependencies(source).Fingerprint);
+                var fingerprint = Jellyfin.Plugin.AssSubsetter.Helpers.SubtitleCacheFingerprint.Create(source, SubtitleProcessingMode.ConvertToSup,
+                    1920, 1080, Math.Clamp(config.AssToSupFrameRate, 10, 60), library.GetSubtitleDependencies(source, includeFallback: true).Fingerprint);
+                return Path.Combine(service.CacheFolderPath, $"{item:N}_{fingerprint}.sup");
+            }
+
+            async Task<bool> Hits(string path)
+            {
+                await File.WriteAllTextAsync(path, "cached", TestContext.Current.CancellationToken);
+                var result = await service.GetOrGenerateSubtitleAsync(item, source, cancellationToken: TestContext.Current.CancellationToken);
+                return result.IsReady && result.Path == path;
+            }
+
+            var none = await Publish();
+            Assert.True(await Hits(none));
+            var fallback = new RuntimeFontFace(1, "fallback.ttf", 0, "Fallback", "Regular", ["Fallback"], 400, 5, 0, false, false, "TrueType", 0, false)
+            { ContentHash = "ABCD", UnicodeCoverage = [new Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.UnicodeRange(65, 65)] };
+            var unrelated = fallback with { FaceId = 2, Path = "unrelated.ttf", ContentHash = "FFFF", UnicodeCoverage = [new Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.UnicodeRange(90, 90)] };
+
+            // A Face of another family that covers the text is what the SUP now draws it with: a new entry.
+            var drawn = await Publish(fallback, unrelated);
+            Assert.NotEqual(none, drawn);
+            Assert.True(await Hits(drawn));
+
+            // Moving it or changing a Face that draws nothing keeps the entry; changing its bytes does not.
+            Assert.Equal(drawn, await Publish(fallback with { FaceId = 3, Path = "moved.ttf" }, unrelated with { ContentHash = "EEEE" }));
+            var changed = await Publish(fallback with { ContentHash = "1234" }, unrelated);
+            Assert.NotEqual(drawn, changed);
+
+            // So does a better fallback appearing, which takes over drawing the text.
+            Assert.NotEqual(drawn, await Publish(fallback, unrelated, fallback with { FaceId = 4, Path = "preferred.ttf", ContentHash = "5678", IsRuntimePreferred = true }));
         }
         finally
         {
@@ -136,11 +201,17 @@ public sealed class SelectiveSubtitleCacheTests
                 .Returns(async (string path, CancellationToken token) =>
                 {
                     generated++;
-                    foreach (var request in new AssDocumentParser().ExtractUsedCharacters(path))
+                    FontRequest[] requests = [.. new AssDocumentParser().ExtractUsedCharacters(path).Select(request => new FontRequest(request.Key, request.Value))];
+                    await using var acquisition = await library.AcquireFontsAsync(requests, token);
+                    IFontDependencyObserver observer = library;
+                    foreach (var fontPath in acquisition.Selections.SelectMany(selection => selection?.Parts ?? []).Select(part => part.Face.Path).Distinct())
                     {
-                        await using var lease = await library.AcquireFontAsync(request.Key, request.Value, token);
-                        var consumed = lease is null ? null : await File.ReadAllBytesAsync(lease.Path, token);
-                        library.ValidateFontDependency(request.Key, request.Value, lease, consumed);
+                        observer.ObserveFile(fontPath, await File.ReadAllBytesAsync(fontPath, token));
+                    }
+
+                    for (var index = 0; index < requests.Length; index++)
+                    {
+                        observer.ObserveRequest(requests[index], acquisition.Selections[index]);
                     }
 
                     return new Jellyfin.Plugin.AssSubsetter.Models.SubsetArtifact(Document, []);

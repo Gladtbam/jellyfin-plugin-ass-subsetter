@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
@@ -17,6 +18,10 @@ namespace Jellyfin.Plugin.AssSubsetter.Core;
 public class MksMuxer
 {
     private const int MaximumLoggedStderrLength = 8192;
+
+    // Killing FFmpeg only requests its termination. Until it has exited it still holds the workspace and the partial
+    // output open, and on Windows deleting them then fails, so cleanup waits this long for the exit.
+    private static readonly TimeSpan _exitAfterKillTimeout = TimeSpan.FromSeconds(10);
     private readonly Func<string?> _ffmpegPathFactory;
     private readonly ILogger<MksMuxer> _logger;
     private readonly Func<ProcessStartInfo, CancellationToken, Task<int>> _processRunner;
@@ -196,7 +201,9 @@ public class MksMuxer
     private async Task<int> RunProcessAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken)
     {
         using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start Jellyfin FFmpeg.");
-        var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
+        // The read ends when FFmpeg exits or is killed. Without a token of its own, a cancellation that arrives after a
+        // successful exit cannot turn the finished MKS into a failure.
+        var stderrTask = process.StandardError.ReadToEndAsync(CancellationToken.None);
 
         try
         {
@@ -204,9 +211,11 @@ public class MksMuxer
         }
         catch (OperationCanceledException)
         {
-            if (!process.HasExited)
+            if (!await TerminateAsync(process, _exitAfterKillTimeout).ConfigureAwait(false))
             {
-                process.Kill(true);
+                _logger.LogWarning(
+                    "[AssSubsetter] FFmpeg did not exit within {Timeout} after cancellation; its temporary MKS files are removed at the next server start.",
+                    _exitAfterKillTimeout);
             }
 
             throw;
@@ -222,6 +231,33 @@ public class MksMuxer
         return process.ExitCode;
     }
 
+    /// <summary>Kills a process tree and waits, up to <paramref name="timeout" />, until it has exited.</summary>
+    /// <param name="process">The process to stop.</param>
+    /// <param name="timeout">How long to wait for the exit.</param>
+    /// <returns><see langword="true" /> when the process has exited.</returns>
+    internal static async Task<bool> TerminateAsync(Process process, TimeSpan timeout)
+    {
+        try
+        {
+            process.Kill(entireProcessTree: true);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception)
+        {
+            // It exited on its own meanwhile, or cannot be killed; either way only waiting can tell.
+        }
+
+        using var wait = new CancellationTokenSource(timeout);
+        try
+        {
+            await process.WaitForExitAsync(wait.Token).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return process.HasExited;
+        }
+    }
+
     private void TryDeleteFile(string path)
     {
         try
@@ -233,10 +269,8 @@ public class MksMuxer
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            if (_logger.IsEnabled(LogLevel.Debug))
-            {
-                _logger.LogDebug(ex, "[AssSubsetter] Could not delete temporary MKS file {Path}.", path);
-            }
+            // The cache quota does not count it, so say so; the next server start removes it.
+            _logger.LogWarning(ex, "[AssSubsetter] Could not delete temporary MKS file {Path}.", path);
         }
     }
 
@@ -251,10 +285,7 @@ public class MksMuxer
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            if (_logger.IsEnabled(LogLevel.Debug))
-            {
-                _logger.LogDebug(ex, "[AssSubsetter] Could not delete temporary MKS workspace {Path}.", path);
-            }
+            _logger.LogWarning(ex, "[AssSubsetter] Could not delete temporary MKS workspace {Path}.", path);
         }
     }
 }

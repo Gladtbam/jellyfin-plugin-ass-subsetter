@@ -112,7 +112,8 @@ public sealed partial class SqliteFontRepositoryTests
             Assert.Equal(new UnicodeRange(0x20, 0x7e), Assert.Single(file.Faces[0].UnicodeCoverage));
             Assert.Single(file.Faces[0].Names);
         });
-        Assert.InRange(queries.Count, 1, 7);
+        // Variation axes and named instances add one query each, however many Faces there are.
+        Assert.InRange(queries.Count, 1, 9);
     }
 
     [Fact]
@@ -198,7 +199,8 @@ public sealed partial class SqliteFontRepositoryTests
             Assert.Empty(faces[(index * 2) + 1].UnicodeCoverage);
         }
 
-        Assert.InRange(queries.Count, 1, 3);
+        // Variation axes and named instances add one query each, however many Faces there are.
+        Assert.InRange(queries.Count, 1, 5);
     }
 
     [Theory]

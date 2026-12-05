@@ -381,7 +381,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
                         face.IsFixedPitch,
                         face.Technology,
                         face.RetentionScore,
-                        face.IsRuntimePreferred) { NameRecords = face.NameRecords, UnicodeCoverage = face.UnicodeCoverage }))
+                        face.IsRuntimePreferred) { NameRecords = face.NameRecords, UnicodeCoverage = face.UnicodeCoverage, VariationAxes = face.VariationAxes, NamedInstances = face.NamedInstances }))
             ];
             return RuntimeSnapshotReadDelay is { } delay
                 ? CompleteRuntimeSnapshotReadAsync(faces, delay, cancellationToken)

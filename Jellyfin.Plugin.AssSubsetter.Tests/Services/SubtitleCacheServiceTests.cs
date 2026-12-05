@@ -382,6 +382,133 @@ public sealed class SubtitleCacheServiceTests : IDisposable
         Assert.False(File.Exists(external));
     }
 
+    [Fact]
+    public async Task GetOrGenerateSubtitleAsync_ShouldRegenerateEmptyAss()
+    {
+        // A power loss after a rename that was not flushed can leave an empty file under the final name.
+        var token = TestContext.Current.CancellationToken;
+        const string Content = "Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,Plain Text";
+        var source = Path.Join(_tempDataPath, "empty-ass-source.ass");
+        await File.WriteAllTextAsync(source, Content, token);
+        var itemId = Guid.NewGuid();
+        var output = Path.Join(_customCachePath, $"{itemId:N}_{SubtitleCacheFingerprint.Create(source, SubtitleProcessingMode.Subsetting)}.ass");
+        await File.WriteAllBytesAsync(output, [], token);
+
+        var result = await _cacheService.GetOrGenerateSubtitleAsync(itemId, source, cancellationToken: token);
+
+        Assert.True(result.IsReady);
+        Assert.Equal(output, result.Path);
+        Assert.Equal(Content, await File.ReadAllTextAsync(output, token));
+    }
+
+    [Fact]
+    public async Task CacheHit_RenewsWriteTimeOnceAWeekSoJellyfinCacheCleanupKeepsEntriesInUse()
+    {
+        // Jellyfin's "Clean Cache Directory" task deletes files whose last write is more than 30 days old.
+        var token = TestContext.Current.CancellationToken;
+        var now = DateTime.UtcNow;
+        var monthOld = await AddCachedSubtitleAsync("month-old", now.AddDays(-29), token);
+        var dayOld = await AddCachedSubtitleAsync("day-old", now.AddDays(-1), token);
+
+        Assert.True((await _cacheService.GetOrGenerateSubtitleAsync(monthOld.ItemId, monthOld.Source, cancellationToken: token)).IsReady);
+        Assert.True((await _cacheService.GetOrGenerateSubtitleAsync(dayOld.ItemId, dayOld.Source, cancellationToken: token)).IsReady);
+
+        Assert.True(File.GetLastWriteTimeUtc(monthOld.CachePath) >= now.AddMinutes(-1));
+        // A recent write time is left alone, so Last-Modified, and with it a client's cached copy, stays valid.
+        Assert.Equal(now.AddDays(-1), File.GetLastWriteTimeUtc(dayOld.CachePath), TimeSpan.FromSeconds(2));
+        Assert.True(File.GetLastAccessTimeUtc(dayOld.CachePath) >= now.AddMinutes(-1));
+    }
+
+    [Fact]
+    public async Task StartAsync_RemovesOnlyAbandonedTemporaryFiles()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var abandoned = DateTime.UtcNow.AddHours(-2);
+        async Task<string> AddFileAsync(string name, DateTime? lastWrite)
+        {
+            var path = Path.Join(_customCachePath, name);
+            await File.WriteAllTextAsync(path, "data", token);
+            if (lastWrite is { } time)
+            {
+                File.SetLastWriteTimeUtc(path, time);
+            }
+
+            return path;
+        }
+
+        string AddWorkspace(string name, DateTime? lastWrite)
+        {
+            var path = Path.Join(_customCachePath, name);
+            Directory.CreateDirectory(path);
+            File.WriteAllText(Path.Join(path, "subtitle.ass"), "data");
+            if (lastWrite is { } time)
+            {
+                Directory.SetLastWriteTimeUtc(path, time);
+            }
+
+            return path;
+        }
+
+        var stalePartials = new[]
+        {
+            await AddFileAsync($"cache.{Guid.NewGuid():N}.partial.sup", abandoned),
+            await AddFileAsync($"cache.{Guid.NewGuid():N}.partial.{Guid.NewGuid():N}.partial.ASS", abandoned),
+            await AddFileAsync($"cache.mks.{Guid.NewGuid():N}.partial.mks", abandoned)
+        };
+        var staleWorkspace = AddWorkspace($".mks-{Guid.NewGuid():N}", abandoned);
+        var inFlightPartial = await AddFileAsync($"cache.{Guid.NewGuid():N}.partial.sup", null);
+        var inFlightWorkspace = AddWorkspace($".mks-{Guid.NewGuid():N}", null);
+        var entry = await AddFileAsync("entry.sup", abandoned);
+        var unrelated = await AddFileAsync("notes.partial.txt", abandoned);
+
+        await _cacheService.StartAsync(token);
+
+        Assert.All(stalePartials, path => Assert.False(File.Exists(path), path));
+        Assert.False(Directory.Exists(staleWorkspace));
+        Assert.True(File.Exists(inFlightPartial));
+        Assert.True(Directory.Exists(inFlightWorkspace));
+        Assert.True(File.Exists(entry));
+        Assert.True(File.Exists(unrelated));
+    }
+
+    [Fact]
+    public async Task GeneratedOutput_IsPublished_WhenTheClientGivesUpAfterGeneration()
+    {
+        var token = TestContext.Current.CancellationToken;
+        _config.SubtitleMode = SubtitleProcessingMode.GenerateMks;
+        var source = Path.Join(_tempDataPath, "abandoned-after-mux.ass");
+        await File.WriteAllTextAsync(source, "plain", token);
+        var itemId = Guid.NewGuid();
+        var output = Path.Join(_customCachePath, $"{itemId:N}_{SubtitleCacheFingerprint.Create(source, _config.SubtitleMode)}.mks");
+        using var client = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var muxer = new MksMuxer(NullLogger<MksMuxer>.Instance, () => "ffmpeg", async (startInfo, ct) =>
+        {
+            await File.WriteAllTextAsync(startInfo.ArgumentList[^1], "mks-data", ct);
+            await client.CancelAsync();
+            return 0;
+        });
+        using var service = new SubtitleCacheService(() => _config, _assProcessor, null, muxer, _customCachePath, NullLogger<SubtitleCacheService>.Instance);
+
+        var result = await service.GetOrGenerateSubtitleAsync(itemId, source, cancellationToken: client.Token);
+
+        Assert.True(result.IsReady);
+        Assert.Equal(output, result.Path);
+        Assert.Equal("mks-data", await File.ReadAllTextAsync(output, token));
+        Assert.Empty(Directory.GetFiles(_customCachePath, "*.partial.*"));
+    }
+
+    private async Task<(Guid ItemId, string Source, string CachePath)> AddCachedSubtitleAsync(string name, DateTime lastWriteUtc, CancellationToken cancellationToken)
+    {
+        var source = Path.Join(_tempDataPath, name + ".ass");
+        await File.WriteAllTextAsync(source, name, cancellationToken);
+        var itemId = Guid.NewGuid();
+        var cachePath = Path.Join(_customCachePath, $"{itemId:N}_{SubtitleCacheFingerprint.Create(source, SubtitleProcessingMode.Subsetting)}.ass");
+        await File.WriteAllTextAsync(cachePath, "cached " + name, cancellationToken);
+        File.SetLastWriteTimeUtc(cachePath, lastWriteUtc);
+        File.SetLastAccessTimeUtc(cachePath, lastWriteUtc);
+        return (itemId, source, cachePath);
+    }
+
     private sealed class QuotaTimeProvider : TimeProvider
     {
         internal long Timestamp { get; set; }

@@ -16,6 +16,14 @@ namespace Jellyfin.Plugin.AssSubsetter.Services;
 /// </summary>
 public class SubtitleCacheService : IHostedService, IDisposable
 {
+    // Jellyfin's "Clean Cache Directory" task deletes every file under its cache folder last written more than 30 days
+    // ago. A hit renews the write time once it is this old, so an entry still in use never reaches that age, while the
+    // Last-Modified header, and with it a client's cached copy, changes at most this often.
+    private static readonly TimeSpan _writeTimeRenewalAge = TimeSpan.FromDays(7);
+
+    // A generation writes its temporary files as it goes, and none runs this long, so older ones were abandoned.
+    private static readonly TimeSpan _abandonedTemporaryAge = TimeSpan.FromHours(1);
+
     private readonly RuntimeFontLibrary? _fontLibrary;
     private readonly Func<PluginConfiguration> _configFactory;
     private readonly SubtitleCacheFormat _subsetting;
@@ -93,11 +101,12 @@ public class SubtitleCacheService : IHostedService, IDisposable
     /// </summary>
     internal int ActiveBackgroundConversionCount => _scheduler.Count;
 
-    /// <summary>Completes startup of the cache service after its scheduler has been initialized.</summary>
+    /// <summary>Removes temporary files that an earlier run left in the cache directory.</summary>
     /// <param name="cancellationToken">The host startup token supplied by the hosted-service contract.</param>
     /// <returns>A completed startup task.</returns>
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        SubtitleCacheQuota.RemoveStaleTemporaryFiles(CacheFolderPath, DateTime.UtcNow - _abandonedTemporaryAge, _logger);
         return Task.CompletedTask;
     }
 
@@ -144,8 +153,19 @@ public class SubtitleCacheService : IHostedService, IDisposable
     /// <param name="videoHeight">The video frame height.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The result containing path and content type.</returns>
-    public virtual Task<SubtitleResult> GetOrGenerateSubtitleAsync(Guid itemId, string originalAssPath, int videoWidth = 0, int videoHeight = 0, CancellationToken cancellationToken = default)
-        => GetOrGenerateAsync(itemId, originalAssPath, videoWidth, videoHeight, forPlayback: true, cancellationToken);
+    public Task<SubtitleResult> GetOrGenerateSubtitleAsync(Guid itemId, string originalAssPath, int videoWidth = 0, int videoHeight = 0, CancellationToken cancellationToken = default)
+        => GetOrGenerateSubtitleAsync(itemId, originalAssPath, new VideoGeometry(videoWidth, videoHeight), cancellationToken);
+
+    /// <summary>
+    ///     Gets an existing subset subtitle file or generates one on-demand (JIT) for a playback request.
+    /// </summary>
+    /// <param name="itemId">The media item identifier.</param>
+    /// <param name="originalAssPath">The physical path of the original ASS file.</param>
+    /// <param name="video">The video's stored size and pixel shape, which a SUP is rendered for.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The result containing path and content type.</returns>
+    public virtual Task<SubtitleResult> GetOrGenerateSubtitleAsync(Guid itemId, string originalAssPath, VideoGeometry video, CancellationToken cancellationToken = default)
+        => GetOrGenerateAsync(itemId, originalAssPath, video, forPlayback: true, cancellationToken);
 
     /// <summary>
     ///     Prepares the subset subtitle ahead of playback, for automatic scanning and next-episode prefetch. A SUP conversion
@@ -157,14 +177,27 @@ public class SubtitleCacheService : IHostedService, IDisposable
     /// <param name="videoHeight">The video frame height.</param>
     /// <param name="cancellationToken">The cancellation token, which also ends a wait for queue space.</param>
     /// <returns>The result containing path and content type.</returns>
-    public virtual Task<SubtitleResult> PrepareSubtitleAsync(Guid itemId, string originalAssPath, int videoWidth = 0, int videoHeight = 0, CancellationToken cancellationToken = default)
-        => GetOrGenerateAsync(itemId, originalAssPath, videoWidth, videoHeight, forPlayback: false, cancellationToken);
+    public Task<SubtitleResult> PrepareSubtitleAsync(Guid itemId, string originalAssPath, int videoWidth = 0, int videoHeight = 0, CancellationToken cancellationToken = default)
+        => PrepareSubtitleAsync(itemId, originalAssPath, new VideoGeometry(videoWidth, videoHeight), cancellationToken);
 
-    private async Task<SubtitleResult> GetOrGenerateAsync(Guid itemId, string originalAssPath, int videoWidth, int videoHeight, bool forPlayback, CancellationToken cancellationToken)
+    /// <summary>
+    ///     Prepares the subset subtitle ahead of playback, for automatic scanning and next-episode prefetch. A SUP conversion
+    ///     queues behind those requested by playback and waits for queue space instead of being dropped.
+    /// </summary>
+    /// <param name="itemId">The media item identifier.</param>
+    /// <param name="originalAssPath">The physical path of the original ASS file.</param>
+    /// <param name="video">The video's stored size and pixel shape, which a SUP is rendered for.</param>
+    /// <param name="cancellationToken">The cancellation token, which also ends a wait for queue space.</param>
+    /// <returns>The result containing path and content type.</returns>
+    public virtual Task<SubtitleResult> PrepareSubtitleAsync(Guid itemId, string originalAssPath, VideoGeometry video, CancellationToken cancellationToken = default)
+        => GetOrGenerateAsync(itemId, originalAssPath, video, forPlayback: false, cancellationToken);
+
+    private async Task<SubtitleResult> GetOrGenerateAsync(Guid itemId, string originalAssPath, VideoGeometry video, bool forPlayback, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(video);
         try
         {
-            return await GetOrGenerateSubtitleCoreAsync(itemId, originalAssPath, videoWidth, videoHeight, forPlayback, cancellationToken).ConfigureAwait(false);
+            return await GetOrGenerateSubtitleCoreAsync(itemId, originalAssPath, video, forPlayback, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -173,7 +206,7 @@ public class SubtitleCacheService : IHostedService, IDisposable
         }
     }
 
-    private async Task<SubtitleResult> GetOrGenerateSubtitleCoreAsync(Guid itemId, string originalAssPath, int videoWidth, int videoHeight, bool forPlayback, CancellationToken cancellationToken)
+    private async Task<SubtitleResult> GetOrGenerateSubtitleCoreAsync(Guid itemId, string originalAssPath, VideoGeometry video, bool forPlayback, CancellationToken cancellationToken)
     {
         var format = Config.SubtitleMode switch
         {
@@ -181,35 +214,34 @@ public class SubtitleCacheService : IHostedService, IDisposable
             SubtitleProcessingMode.GenerateMks => _mks,
             _ => _subsetting
         };
-        var request = new CacheRequest(itemId, originalAssPath, format, videoWidth > 0 ? videoWidth : 1920, videoHeight > 0 ? videoHeight : 1080);
+        var request = new CacheRequest(
+            itemId,
+            originalAssPath,
+            format,
+            new VideoGeometry(video.Width > 0 ? video.Width : 1920, video.Height > 0 ? video.Height : 1080, video.PixelAspectRatio));
         var cachePath = CaptureCacheIdentity(request).Path;
         if (TryUseCachedFile(request, cachePath))
         {
             return new SubtitleResult(cachePath, format.ContentType, true);
         }
 
-        // Rendering SUP can take minutes, so playback waits for it only when configured to.
+        // Rendering SUP can take minutes, so it always runs on the bounded scheduler, and playback waits for it only when
+        // configured to.
         if (format == _sup)
         {
-            if (Config.WaitForSupConversion)
-            {
-                // Only a failed conversion falls back to the original, as configured.
-                var supPath = await GetOrGenerateSupAsync(itemId, originalAssPath, request.Width, request.Height, cancellationToken).ConfigureAwait(false);
-                return string.IsNullOrEmpty(supPath) ? CreateFallback(originalAssPath) : new SubtitleResult(supPath, format.ContentType, true);
-            }
-
-            Func<CancellationToken, Task> convert = async token => { await GetOrGenerateSupAsync(itemId, originalAssPath, request.Width, request.Height, token).ConfigureAwait(false); };
-            if (forPlayback)
-            {
-                if (!_scheduler.TryEnqueue(cachePath, convert))
-                {
-                    _logger.LogWarning("[AssSubsetter] SUP conversion queue is full or stopping; conversion for item {ItemId} was not scheduled.", itemId);
-                }
-            }
-            else
+            Func<CancellationToken, Task> convert = async token => { await GetOrGenerateSupAsync(itemId, originalAssPath, request.Video, token).ConfigureAwait(false); };
+            if (!forPlayback)
             {
                 // Background work waits for queue space; only stopping refuses it, which needs no warning.
                 await _scheduler.EnqueueAsync(cachePath, convert, cancellationToken).ConfigureAwait(false);
+            }
+            else if (Config.WaitForSupConversion)
+            {
+                return await WaitForSupConversionAsync(request, cachePath, convert, cancellationToken).ConfigureAwait(false);
+            }
+            else if (!_scheduler.TryEnqueue(cachePath, convert))
+            {
+                _logger.LogWarning("[AssSubsetter] SUP playback queue is full or stopping; conversion for item {ItemId} was not queued for playback.", itemId);
             }
 
             return new SubtitleResult(originalAssPath, "text/x-ssa", false);
@@ -219,16 +251,36 @@ public class SubtitleCacheService : IHostedService, IDisposable
         return generatedPath is null ? CreateFallback(originalAssPath) : new SubtitleResult(generatedPath, format.ContentType, true);
     }
 
+    private async Task<SubtitleResult> WaitForSupConversionAsync(CacheRequest request, string cachePath, Func<CancellationToken, Task> convert, CancellationToken cancellationToken)
+    {
+        // A full queue means minutes of conversions ahead of this one, longer than a client or proxy waits for a response
+        // (60 seconds for nginx and mpv), so the request gets the configured fallback now instead of waiting for space.
+        // With the fallback disabled that is a 503, which tells the client to retry.
+        if (!_scheduler.TryEnqueue(cachePath, convert, out var conversion))
+        {
+            _logger.LogWarning("[AssSubsetter] SUP conversion queue is full or stopping; item {ItemId} gets the configured fallback instead of waiting.", request.ItemId);
+            return CreateFallback(request.SourcePath);
+        }
+
+        // The conversion belongs to the scheduler and runs under its shutdown token. A client that gives up only stops
+        // waiting, so the finished SUP is still cached for its retry, and concurrent requests share one conversion.
+        await conversion.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        // Only a failed conversion falls back to the original, as configured.
+        return TryUseCachedFile(request, cachePath)
+            ? new SubtitleResult(cachePath, request.Format.ContentType, true)
+            : CreateFallback(request.SourcePath);
+    }
+
     /// <summary>Gets a cached SUP file or generates it from the source subtitle.</summary>
     /// <param name="itemId">The media item identifier.</param>
     /// <param name="originalAssPath">The source subtitle path.</param>
-    /// <param name="videoWidth">The SUP rendering width.</param>
-    /// <param name="videoHeight">The SUP rendering height.</param>
+    /// <param name="video">The video's stored size and pixel shape, which the SUP is rendered for.</param>
     /// <param name="cancellationToken">Cancels the conversion or its wait for the cache file.</param>
     /// <returns>The cached SUP path, or an empty path when the conversion failed or no converter is available.</returns>
-    protected internal virtual async Task<string> GetOrGenerateSupAsync(Guid itemId, string originalAssPath, int videoWidth, int videoHeight, CancellationToken cancellationToken = default)
+    protected internal virtual async Task<string> GetOrGenerateSupAsync(Guid itemId, string originalAssPath, VideoGeometry video, CancellationToken cancellationToken = default)
     {
-        var request = new CacheRequest(itemId, originalAssPath, _sup, videoWidth, videoHeight);
+        var request = new CacheRequest(itemId, originalAssPath, _sup, video);
         var cachePath = CaptureCacheIdentity(request).Path;
         if (TryUseCachedFile(request, cachePath))
         {
@@ -241,14 +293,15 @@ public class SubtitleCacheService : IHostedService, IDisposable
 
     private (string Path, SubtitleFontDependencies? Dependencies) CaptureCacheIdentity(CacheRequest request)
     {
-        var dependencies = _fontLibrary?.GetSubtitleDependencies(request.SourcePath);
+        var dependencies = _fontLibrary?.GetSubtitleDependencies(request.SourcePath, request.Format.DrawsFallbackFonts);
         var fingerprint = SubtitleCacheFingerprint.Create(
             request.SourcePath,
             request.Format.Mode,
-            request.Width,
-            request.Height,
+            request.Video.Width,
+            request.Video.Height,
             request.Format.GetFrameRate(Config),
-            dependencies?.Fingerprint ?? string.Empty);
+            dependencies?.Fingerprint ?? string.Empty,
+            request.Video.SupCanvas.PixelAspect);
         return (Path.Join(CacheFolderPath, $"{request.ItemId:N}_{fingerprint}{request.Format.Extension}"), dependencies);
     }
 
@@ -288,19 +341,30 @@ public class SubtitleCacheService : IHostedService, IDisposable
                 cachePath,
                 async (temporaryPath, token) =>
                 {
-                    var generated = await request.Format.GenerateAsync(request.SourcePath, request.Width, request.Height, temporaryPath, EnsureCapacity, token).ConfigureAwait(false);
+                    var generated = await request.Format.GenerateAsync(request.SourcePath, request.Video, temporaryPath, EnsureCapacity, token).ConfigureAwait(false);
                     return generated && (validation?.IsComplete ?? true)
                         && request.Format.IsReady(temporaryPath)
                         && StringComparer.Ordinal.Equals(cachePath, CaptureCacheIdentity(request).Path);
                 },
                 _logger,
                 cancellationToken,
-                (temporaryPath, finalPath, token) => _quota.Publish(temporaryPath, finalPath, CacheCapacityBytes, token)).ConfigureAwait(false);
+                (temporaryPath, finalPath) => _quota.Publish(temporaryPath, finalPath, CacheCapacityBytes)).ConfigureAwait(false);
 
             if (success && request.Format.IsReady(cachePath))
             {
                 TouchFile(cachePath);
                 return cachePath;
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                // A client that gave up, or shutdown, stopped the generation; nothing failed.
+                if (_logger.IsEnabled(LogLevel.Debug))
+                {
+                    _logger.LogDebug("[AssSubsetter] Subtitle cache generation in {Mode} for item {ItemId} was cancelled.", request.Format.Mode, request.ItemId);
+                }
+
+                return null;
             }
 
             _logger.LogWarning("[AssSubsetter] Subtitle cache generation failed in {Mode} for item {ItemId}.", request.Format.Mode, request.ItemId);
@@ -336,11 +400,18 @@ public class SubtitleCacheService : IHostedService, IDisposable
         return true;
     }
 
+    // The access time orders LRU eviction. Nothing in the plugin reads a cache file's write time: fingerprints use the
+    // source's, so renewing it changes only Jellyfin's cleanup and the Last-Modified header.
     private static void TouchFile(string path)
     {
         try
         {
-            File.SetLastAccessTime(path, DateTime.Now);
+            var now = DateTime.UtcNow;
+            File.SetLastAccessTimeUtc(path, now);
+            if (now - File.GetLastWriteTimeUtc(path) >= _writeTimeRenewalAge)
+            {
+                File.SetLastWriteTimeUtc(path, now);
+            }
         }
         catch (IOException)
         {
@@ -356,5 +427,5 @@ public class SubtitleCacheService : IHostedService, IDisposable
 
     private string GetFallbackPath(string originalAssPath) => Config.FallbackToOriginalOnError ? originalAssPath : string.Empty;
 
-    private readonly record struct CacheRequest(Guid ItemId, string SourcePath, SubtitleCacheFormat Format, int Width, int Height);
+    private readonly record struct CacheRequest(Guid ItemId, string SourcePath, SubtitleCacheFormat Format, VideoGeometry Video);
 }

@@ -14,7 +14,7 @@ namespace Jellyfin.Plugin.AssSubsetter.Services;
 /// <summary>
 /// Owns the published in-memory font lookup snapshot and read leases used by subtitle processing.
 /// </summary>
-public sealed class RuntimeFontLibrary : IDisposable
+public sealed class RuntimeFontLibrary : IDisposable, IFontDependencyObserver
 {
     private readonly IFontRepository _repository;
     private readonly FontInventoryScanner _scanner;
@@ -23,7 +23,7 @@ public sealed class RuntimeFontLibrary : IDisposable
     private readonly SemaphoreSlim _loadGate = new(1, 1);
     private readonly SubtitleFontRequestCache _subtitleRequests = new();
     private readonly AsyncLocal<SubtitleFontDependencyValidation?> _dependencyValidation = new();
-    private RuntimeFontIndex _runtimeIndex = RuntimeFontIndex.Empty;
+    private PublishedFonts _published = PublishedFonts.Empty;
 
     /// <summary>Initializes a new instance of the <see cref="RuntimeFontLibrary"/> class backed by SQLite.</summary>
     /// <param name="repository">The durable font catalog.</param>
@@ -40,32 +40,31 @@ public sealed class RuntimeFontLibrary : IDisposable
         _canSelect = face => _coordinator.IsPathAvailable(face.Path);
     }
 
-    internal SubtitleFontDependencies GetSubtitleDependencies(string sourcePath)
+    /// <summary>Describes the fonts a subtitle's output is drawn from in the current snapshot, for its cache identity.</summary>
+    /// <param name="sourcePath">The source subtitle.</param>
+    /// <param name="includeFallback">Whether the output also draws what no requested font covers, as a SUP does.</param>
+    /// <returns>The dependencies.</returns>
+    internal SubtitleFontDependencies GetSubtitleDependencies(string sourcePath, bool includeFallback = false)
     {
         var requests = _subtitleRequests.Get(sourcePath);
-        var snapshot = Volatile.Read(ref _runtimeIndex);
+        var snapshot = Volatile.Read(ref _published);
         var selections = new Dictionary<string, string>(StringComparer.Ordinal);
+        var resolved = includeFallback ? new List<(IEnumerable<uint>, FontSelection?)>(requests.Count) : null;
         foreach (var request in requests)
         {
-            var face = snapshot.Find(request.Descriptor, _canSelect, request.Characters);
-            var identity = "missing";
-            if (face is not null)
-            {
-                var hash = face.ContentHash;
-                if (string.IsNullOrEmpty(hash))
-                {
-                    // Production SQLite snapshots always project SHA-256. An incomplete
-                    // custom snapshot must fail byte validation rather than read without a lease.
-                    hash = "unpublished";
-                }
+            var selection = snapshot.Index.Resolve(request.Descriptor, _canSelect, request.Characters);
 
-                identity = SubtitleFontDependencies.FaceIdentity(hash, face.FaceIndex);
-            }
-
-            selections[request.CanonicalKey] = identity;
+            // Production SQLite snapshots always project SHA-256. An incomplete
+            // custom snapshot must fail byte validation rather than read without a lease.
+            selections[request.CanonicalKey] = SubtitleFontDependencies.SelectionIdentity(selection, PublishedHash);
+            resolved?.Add((request.Characters, selection));
         }
 
-        return new SubtitleFontDependencies(selections);
+        // Computed by the same function, from the same selections, as AcquireFontsAsync computes it for conversion.
+        var fallback = resolved is null
+            ? null
+            : snapshot.Fallback.Plan(FontFallbackIndex.UncoveredCharacters(resolved), _canSelect).Identity(PublishedHash);
+        return new SubtitleFontDependencies(selections, fallback);
     }
 
     internal SubtitleFontDependencyValidation BeginDependencyValidation(SubtitleFontDependencies dependencies)
@@ -76,8 +75,89 @@ public sealed class RuntimeFontLibrary : IDisposable
         return validation;
     }
 
-    internal void ValidateFontDependency(FontDescriptor descriptor, IReadOnlyCollection<uint> characters, FontFileLease? lease, byte[]? bytes)
-        => _dependencyValidation.Value?.Observe(descriptor, characters, lease, bytes);
+    /// <inheritdoc />
+    void IFontDependencyObserver.ObserveFile(string path, byte[] bytes) => _dependencyValidation.Value?.ObserveFile(path, bytes);
+
+    /// <inheritdoc />
+    void IFontDependencyObserver.ObserveRequest(FontRequest request, FontSelection? selection) => _dependencyValidation.Value?.ObserveRequest(request, selection);
+
+    /// <inheritdoc />
+    void IFontDependencyObserver.ObserveFallback(FontFallbackPlan plan) => _dependencyValidation.Value?.ObserveFallback(plan);
+
+    /// <summary>
+    /// Selects the Faces of every font request of one subtitle from one snapshot and leases each file they use once,
+    /// so a file shared by several requests or Faces is read once.
+    /// </summary>
+    /// <param name="requests">The subtitle's font requests.</param>
+    /// <param name="cancellationToken">Cancels waiting for stable file leases.</param>
+    /// <returns>The selections and their leases.</returns>
+    internal Task<FontAcquisition> AcquireFontsAsync(IReadOnlyList<FontRequest> requests, CancellationToken cancellationToken)
+        => AcquireFontsAsync(requests, includeFallback: false, cancellationToken);
+
+    /// <summary>
+    /// Selects the Faces of every font request of one subtitle from one snapshot, and optionally the fallback Faces
+    /// for what they do not cover, and leases each file they use once.
+    /// </summary>
+    /// <param name="requests">The subtitle's font requests.</param>
+    /// <param name="includeFallback">Whether to choose and lease fallback Faces, which only a SUP draws with.</param>
+    /// <param name="cancellationToken">Cancels waiting for stable file leases.</param>
+    /// <returns>The selections, the fallback plan, and their leases.</returns>
+    internal async Task<FontAcquisition> AcquireFontsAsync(IReadOnlyList<FontRequest> requests, bool includeFallback, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(requests);
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var snapshot = Volatile.Read(ref _published);
+            FontSelection?[] selections = [.. requests.Select(request => snapshot.Index.Resolve(request.Descriptor, _canSelect, request.Characters))];
+            var fallback = includeFallback
+                ? snapshot.Fallback.Plan(
+                    FontFallbackIndex.UncoveredCharacters(requests.Select((request, index) => ((IEnumerable<uint>)request.Characters, selections[index]))),
+                    _canSelect)
+                : FontFallbackPlan.None;
+            RuntimeFontFace[] faces =
+            [
+                .. selections
+                    .SelectMany(selection => selection?.Parts ?? [])
+                    .Concat(fallback.Parts)
+                    .Select(part => part.Face)
+                    .DistinctBy(face => FontAcquisition.PathKey(face.Path), FontPathComparison.Comparer)
+                    .OrderBy(face => FontAcquisition.PathKey(face.Path), FontPathComparison.Comparer)
+            ];
+
+            // Exclusive maintenance takes its paths in the same order, so holding earlier leases while waiting for a
+            // later path cannot deadlock against it.
+            var leases = new List<FontFileLease>(faces.Length);
+            try
+            {
+                foreach (var face in faces)
+                {
+                    leases.Add(await _coordinator.AcquireReadAsync(face, cancellationToken).ConfigureAwait(false));
+                }
+            }
+            catch
+            {
+                await ReleaseAsync(leases).ConfigureAwait(false);
+                throw;
+            }
+
+            var selected = selections.SelectMany(selection => selection?.Parts ?? []).Concat(fallback.Parts).All(part => _canSelect(part.Face));
+            if (selected && ReferenceEquals(snapshot, Volatile.Read(ref _published)))
+            {
+                return new FontAcquisition(selections, leases, fallback);
+            }
+
+            await ReleaseAsync(leases).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task ReleaseAsync(List<FontFileLease> leases)
+    {
+        foreach (var lease in leases)
+        {
+            await lease.DisposeAsync().ConfigureAwait(false);
+        }
+    }
 
     /// <summary>Releases synchronization resources owned by the library.</summary>
     public void Dispose() => _loadGate.Dispose();
@@ -98,7 +178,7 @@ public sealed class RuntimeFontLibrary : IDisposable
             }
 
             var faces = await _repository.LoadPublishedRuntimeFacesAsync(cancellationToken).ConfigureAwait(false);
-            Volatile.Write(ref _runtimeIndex, new RuntimeFontIndex(faces));
+            Volatile.Write(ref _published, new PublishedFonts(faces));
         }
         finally
         {
@@ -141,7 +221,7 @@ public sealed class RuntimeFontLibrary : IDisposable
 
             var faces = await _repository.LoadRuntimeFacesAsync(batch.GenerationId, cancellationToken).ConfigureAwait(false);
             var scores = batch.FaceScores.ToDictionary(face => face.FaceId);
-            var prepared = new RuntimeFontIndex(
+            var prepared = new PublishedFonts(
             [
                 .. faces.Select(face => scores.TryGetValue(face.FaceId, out var score)
                     ? face with { RetentionScore = score.RetentionScore, IsRuntimePreferred = score.IsRuntimePreferred }
@@ -149,7 +229,7 @@ public sealed class RuntimeFontLibrary : IDisposable
             ]);
             cancellationToken.ThrowIfCancellationRequested();
             var published = await _repository.PublishAnalysisAsync(batch, cancellationToken, preparedCandidates).ConfigureAwait(false);
-            Volatile.Write(ref _runtimeIndex, prepared);
+            Volatile.Write(ref _published, prepared);
             _coordinator.ClearRenameFences();
             return published;
         }
@@ -169,15 +249,15 @@ public sealed class RuntimeFontLibrary : IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         while (true)
         {
-            var snapshot = Volatile.Read(ref _runtimeIndex);
-            var face = snapshot.Find(descriptor, _canSelect, requiredCharacters);
+            var snapshot = Volatile.Read(ref _published);
+            var face = snapshot.Index.Find(descriptor, _canSelect, requiredCharacters);
             if (face is null)
             {
                 return null;
             }
 
             var lease = await _coordinator.AcquireReadAsync(face, cancellationToken).ConfigureAwait(false);
-            if (_canSelect(face) && ReferenceEquals(snapshot, Volatile.Read(ref _runtimeIndex)))
+            if (_canSelect(face) && ReferenceEquals(snapshot, Volatile.Read(ref _published)))
             {
                 return lease;
             }
@@ -185,5 +265,30 @@ public sealed class RuntimeFontLibrary : IDisposable
             await lease.DisposeAsync().ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
         }
+    }
+
+    private static string PublishedHash(RuntimeFontFace face) => string.IsNullOrEmpty(face.ContentHash) ? "unpublished" : face.ContentHash;
+
+    /// <summary>
+    /// The lookup and fallback indexes of one published snapshot, swapped together so that a selection and the
+    /// fallback for what it lacks always come from the same Faces.
+    /// </summary>
+    private sealed class PublishedFonts
+    {
+        // Ordering a large library for fallback takes tens of milliseconds, which only SUP output needs, so it is
+        // built on first use rather than on every publish.
+        private readonly Lazy<FontFallbackIndex> _fallback;
+
+        internal PublishedFonts(IReadOnlyList<RuntimeFontFace> faces)
+        {
+            Index = new RuntimeFontIndex(faces);
+            _fallback = new Lazy<FontFallbackIndex>(() => new FontFallbackIndex(faces), LazyThreadSafetyMode.ExecutionAndPublication);
+        }
+
+        internal static PublishedFonts Empty { get; } = new([]);
+
+        internal RuntimeFontIndex Index { get; }
+
+        internal FontFallbackIndex Fallback => _fallback.Value;
     }
 }

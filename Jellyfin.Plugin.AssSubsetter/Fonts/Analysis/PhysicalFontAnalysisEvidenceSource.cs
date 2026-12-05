@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -21,10 +22,12 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSource, IFontDeepAnalysisEvidenceSource
 {
     // Only the libraries that produce the evidence are part of the key. A runtime or host kernel update leaves the
-    // evidence unchanged, and keying on it would discard every cached result and re-analyse the whole library.
+    // evidence unchanged, and keying on it would discard every cached result and re-analyse the whole library. The
+    // evidence keeps the names the inspector decoded, so a new inspection version is part of it.
     internal static readonly string DeepEvidenceKey = string.Join(
         '|',
         "deep-v7",
+        "inspection-" + FontFaceInspector.InspectionVersion.ToString(CultureInfo.InvariantCulture),
         RuntimeInformation.ProcessArchitecture,
         typeof(SKTypeface).Assembly.GetName().Version,
         HarfBuzzSubsetNative.GetNativeVersion(),

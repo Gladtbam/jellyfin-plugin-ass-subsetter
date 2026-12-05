@@ -11,6 +11,10 @@ namespace Jellyfin.Plugin.AssSubsetter.Middleware;
 /// </summary>
 public sealed class SubtitleInterceptorResourceFilter : IAsyncResourceFilter
 {
+    // Built once: constructing the interceptor through reflection on each request was the costly part of the filter.
+    private static readonly ObjectFactory<SubtitleInterceptorMiddleware> _createInterceptor =
+        ActivatorUtilities.CreateFactory<SubtitleInterceptorMiddleware>([typeof(RequestDelegate)]);
+
     /// <summary>Runs subtitle interception for the authorized request and uses the remaining MVC pipeline as its fallback.</summary>
     /// <param name="context">The authorized resource request and its request services.</param>
     /// <param name="next">The continuation for the remaining resource pipeline.</param>
@@ -21,9 +25,15 @@ public sealed class SubtitleInterceptorResourceFilter : IAsyncResourceFilter
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(next);
 
+        // Every MVC request on the server passes through this filter, and only subtitle streams need the interceptor.
+        if (!SubtitleInterceptorMiddleware.IsSubtitleStreamRequest(context.HttpContext))
+        {
+            await next().ConfigureAwait(false);
+            return;
+        }
+
         RequestDelegate continuation = async _ => { await next().ConfigureAwait(false); };
-        var interceptor = ActivatorUtilities.CreateInstance<SubtitleInterceptorMiddleware>(
-            context.HttpContext.RequestServices, continuation);
+        var interceptor = _createInterceptor(context.HttpContext.RequestServices, [continuation]);
         await interceptor.InvokeAsync(context.HttpContext).ConfigureAwait(false);
     }
 }

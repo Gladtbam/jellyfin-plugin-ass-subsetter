@@ -33,6 +33,12 @@ public sealed record FontFaceRecord
     /// <summary>Gets complete ordinary Unicode scalar coverage from the parsed cmap.</summary>
     public IReadOnlyList<UnicodeRange> UnicodeCoverage { get; init; } = [];
 
+    /// <summary>Gets the variation axes in fvar order; empty for a static Face or one whose axes cannot be told apart.</summary>
+    public IReadOnlyList<FontVariationAxis> VariationAxes { get; init; } = [];
+
+    /// <summary>Gets the named instances in fvar order.</summary>
+    public IReadOnlyList<FontNamedInstance> NamedInstances { get; init; } = [];
+
     /// <summary>Gets the OpenType weight class.</summary>
     public int Weight { get; init; }
 

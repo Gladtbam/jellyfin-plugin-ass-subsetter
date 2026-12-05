@@ -14,6 +14,9 @@ namespace Jellyfin.Plugin.AssSubsetter.Core;
 public static class FontNameRewriter
 {
     private const uint NameTag = 0x6E616D65; // 'name' in big-endian
+    private const uint HeadTag = 0x68656164; // 'head' in big-endian
+    private const uint OpenTypeCffVersion = 0x4F54544F; // 'OTTO'
+    private const uint ChecksumMagic = 0xB1B0AFBA;
 
     private const ushort WindowsPlatformId = 3;
     private const ushort UnicodeBmpEncodingId = 1;
@@ -285,10 +288,6 @@ public static class FontNameRewriter
         // Update the table directory entry for 'name': offset stays the same, update length
         BinaryPrimitives.WriteUInt32BigEndian(newFont.AsSpan(nameTableDirEntryOffset + 12, 4), (uint)newNameTable.Length);
 
-        // Update the checksum for the name table entry
-        var newChecksum = CalcTableChecksum(newFont, oldNameTableOffset, newPaddedLen);
-        BinaryPrimitives.WriteUInt32BigEndian(newFont.AsSpan(nameTableDirEntryOffset + 4, 4), newChecksum);
-
         // Update offsets for all tables that come after the name table
         for (var i = 0; i < numTables; i++)
         {
@@ -301,31 +300,59 @@ public static class FontNameRewriter
             }
         }
 
-        // Recalculate checksums for tables whose offset changed
-        if (sizeDelta != 0)
+        UpdateChecksums(newFont, numTables);
+        return newFont;
+    }
+
+    /// <summary>
+    ///     Recomputes every table checksum and head.checksumAdjustment, which the OpenType specification requires after
+    ///     any table changes and which Windows' font loader checks for some fonts.
+    /// </summary>
+    private static void UpdateChecksums(byte[] font, ushort numTables)
+    {
+        var headOffset = -1;
+        for (var i = 0; i < numTables; i++)
         {
-            for (var i = 0; i < numTables; i++)
+            var dirOffset = 12 + (i * 16);
+            if (BinaryPrimitives.ReadUInt32BigEndian(font.AsSpan(dirOffset, 4)) == HeadTag)
             {
-                var dirOffset = 12 + (i * 16);
-                var tag = BinaryPrimitives.ReadUInt32BigEndian(newFont.AsSpan(dirOffset, 4));
-                if (tag == NameTag)
+                var offset = BinaryPrimitives.ReadUInt32BigEndian(font.AsSpan(dirOffset + 8, 4));
+                if (offset + 12L <= font.Length)
                 {
-                    continue; // Already updated
-                }
+                    headOffset = (int)offset;
 
-                var tblOffset = BinaryPrimitives.ReadUInt32BigEndian(newFont.AsSpan(dirOffset + 8, 4));
-                var tblLength = BinaryPrimitives.ReadUInt32BigEndian(newFont.AsSpan(dirOffset + 12, 4));
-
-                if ((int)tblOffset > oldNameTableOffset && tblOffset + tblLength <= (uint)newFont.Length)
-                {
-                    var chk = CalcTableChecksum(newFont, (int)tblOffset, (int)((tblLength + 3) & ~3));
-                    BinaryPrimitives.WriteUInt32BigEndian(newFont.AsSpan(dirOffset + 4, 4), chk);
+                    // The head checksum and the font checksum are both defined with the adjustment set to zero.
+                    BinaryPrimitives.WriteUInt32BigEndian(font.AsSpan(headOffset + 8, 4), 0);
                 }
             }
         }
 
-        return newFont;
+        for (var i = 0; i < numTables; i++)
+        {
+            var dirOffset = 12 + (i * 16);
+            var tableOffset = BinaryPrimitives.ReadUInt32BigEndian(font.AsSpan(dirOffset + 8, 4));
+            var tableLength = BinaryPrimitives.ReadUInt32BigEndian(font.AsSpan(dirOffset + 12, 4));
+            if ((ulong)tableOffset + tableLength <= (ulong)font.Length)
+            {
+                var checksum = CalcTableChecksum(font, (int)tableOffset, (int)((tableLength + 3) & ~3));
+                BinaryPrimitives.WriteUInt32BigEndian(font.AsSpan(dirOffset + 4, 4), checksum);
+            }
+        }
+
+        if (headOffset >= 0)
+        {
+            var adjustment = unchecked(ChecksumMagic - CalcTableChecksum(font, 0, font.Length));
+            BinaryPrimitives.WriteUInt32BigEndian(font.AsSpan(headOffset + 8, 4), adjustment);
+        }
     }
+
+    /// <summary>Chooses the attachment file extension and MIME type from the outline format of an SFNT font.</summary>
+    /// <param name="fontData">A single-face SFNT font, such as a subset.</param>
+    /// <returns>.otf and font/otf for CFF outlines; otherwise .ttf and font/ttf.</returns>
+    public static (string Extension, string MimeType) GetFileType(ReadOnlySpan<byte> fontData)
+        => fontData.Length >= 4 && BinaryPrimitives.ReadUInt32BigEndian(fontData) == OpenTypeCffVersion
+            ? (".otf", "font/otf")
+            : (".ttf", "font/ttf");
 
     private static uint CalcTableChecksum(byte[] data, int offset, int length)
     {
