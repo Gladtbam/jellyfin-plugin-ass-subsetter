@@ -306,6 +306,27 @@ public sealed class FontQuarantineManagerTests
         Assert.Equal(QuarantineItemStatus.EvidenceDrift, Assert.Single((await fixture.Repository.GetMaintenanceBatchAsync(1, CancellationToken.None))!.Items).Status);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReconcileAsync_ShouldNotRehashSettledQuarantinedItems(bool sameVolume)
+    {
+        var fixture = await QuarantineFixture.CreateAsync(sameVolume);
+        var batch = await fixture.Manager.QuarantineAsync(fixture.Request, null, CancellationToken.None);
+        var quarantined = Assert.Single(batch.Items);
+        Assert.Equal(QuarantineItemStatus.Quarantined, quarantined.Status);
+        Assert.False(fixture.FileSystem.FileExists(quarantined.SourcePath));
+        Assert.False(fixture.FileSystem.FileExists(quarantined.StagingPath));
+        var reads = new List<string>();
+        fixture.FileSystem.AfterEvidenceRead = reads.Add;
+
+        var reconciled = await fixture.Manager.ReconcileAsync(CancellationToken.None);
+
+        Assert.Equal(0, reconciled);
+        Assert.Empty(reads);
+        Assert.Equal(QuarantineItemStatus.Quarantined, Assert.Single((await fixture.Repository.GetMaintenanceBatchAsync(batch.Id, CancellationToken.None))!.Items).Status);
+    }
+
     [Fact]
     public async Task RestoreAsync_ShouldNotWriteIntoNewlyProtectedSourceDirectory()
     {

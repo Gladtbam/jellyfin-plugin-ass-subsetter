@@ -517,6 +517,13 @@ public sealed class FontQuarantineManager
                 }).ConfigureAwait(false);
         }
 
+        // With no source or staging copy left, nothing below can change a quarantined item. Skipping it avoids hashing
+        // its quarantine copy and replacements again on every startup and analysis.
+        if (item.Status == QuarantineItemStatus.Quarantined && !_fileSystem.FileExists(item.SourcePath) && !_fileSystem.FileExists(item.StagingPath))
+        {
+            return false;
+        }
+
         if (_fileSystem.FileExists(item.SourcePath)
             && !await SourceSafetyMatchesAsync(batchId, item, cancellationToken).ConfigureAwait(false))
         {
