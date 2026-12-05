@@ -69,7 +69,7 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
     /// <remarks>Logs catalog or snapshot failures. If snapshot loading fails after catalog recovery, font maintenance can still run.</remarks>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        bool recovered = false;
+        var recovered = false;
         try
         {
             // Jellyfin runs core startup tasks after the generic host has started.
@@ -103,16 +103,16 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
 
     private async Task RestoreFencesAsync(CancellationToken cancellationToken)
     {
-        HashSet<string> paths = GetManifestPaths(
+        var paths = GetManifestPaths(
             await _renameManifests.LoadAllAsync(cancellationToken).ConfigureAwait(false),
             await _quarantineManifests.LoadAllAsync(cancellationToken).ConfigureAwait(false));
         while (paths.Count > 0)
         {
-            IAsyncDisposable lease = await _coordinator.AcquireExclusiveAsync(paths, cancellationToken).ConfigureAwait(false);
+            var lease = await _coordinator.AcquireExclusiveAsync(paths, cancellationToken).ConfigureAwait(false);
             await using var leaseScope = lease.ConfigureAwait(false);
             var renameManifests = await _renameManifests.LoadAllAsync(cancellationToken).ConfigureAwait(false);
             var quarantineManifests = await _quarantineManifests.LoadAllAsync(cancellationToken).ConfigureAwait(false);
-            HashSet<string> currentPaths = GetManifestPaths(renameManifests, quarantineManifests);
+            var currentPaths = GetManifestPaths(renameManifests, quarantineManifests);
             if (!paths.IsSupersetOf(currentPaths))
             {
                 // Reacquire the full path set in the coordinator's lock order if the journals changed.
@@ -137,10 +137,10 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
         IReadOnlyList<QuarantineManifest> quarantineManifests,
         ILookup<string, (string Path, string PhysicalIdentity, long GenerationId)> publishedByPath)
     {
-        foreach (RenameManifest manifest in renameManifests)
+        foreach (var manifest in renameManifests)
         {
-            bool rollback = manifest.Request.Kind == FontOperationKind.RollbackNames;
-            foreach (RenameItemRecord item in manifest.Batch.RenameItems)
+            var rollback = manifest.Request.Kind == FontOperationKind.RollbackNames;
+            foreach (var item in manifest.Batch.RenameItems)
             {
                 if (item.Status is not (RenameItemStatus.Moving or RenameItemStatus.Temporary
                     or RenameItemStatus.Renamed or RenameItemStatus.RollingBack or RenameItemStatus.RolledBack))
@@ -148,7 +148,7 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
                     continue;
                 }
 
-                string source = rollback ? item.NewPath : item.OldPath;
+                var source = rollback ? item.NewPath : item.OldPath;
                 if (publishedByPath[source].Any(file => string.Equals(file.PhysicalIdentity, item.Evidence.PhysicalIdentity, StringComparison.Ordinal)
                     && (rollback || file.GenerationId == item.Evidence.GenerationId))
                     && !OriginalFilePresent(source, item.Evidence.PhysicalIdentity))
@@ -158,9 +158,9 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
             }
         }
 
-        foreach (QuarantineManifest manifest in quarantineManifests)
+        foreach (var manifest in quarantineManifests)
         {
-            foreach (QuarantineManifestItem item in manifest.Items)
+            foreach (var item in manifest.Items)
             {
                 if (publishedByPath[item.SourcePath].Any(file => string.Equals(file.PhysicalIdentity, item.SourcePhysicalIdentity, StringComparison.Ordinal))
                     && !OriginalFilePresent(item.SourcePath, item.SourcePhysicalIdentity))

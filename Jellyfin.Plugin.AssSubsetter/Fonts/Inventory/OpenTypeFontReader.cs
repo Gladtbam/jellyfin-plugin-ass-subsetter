@@ -25,32 +25,32 @@ public static class OpenTypeFontReader
     public static OpenTypeContainer Read(ReadOnlyMemory<byte> data)
     {
         EnsureRange(data.Length, 0, 4, "font signature");
-        uint signature = BinaryPrimitives.ReadUInt32BigEndian(data.Span[..4]);
+        var signature = BinaryPrimitives.ReadUInt32BigEndian(data.Span[..4]);
         if (signature != TrueTypeCollectionTag)
         {
             return new OpenTypeContainer(false, [ReadFace(data, 0, 0)]);
         }
 
         EnsureRange(data.Length, 0, 12, "collection header");
-        uint version = BinaryPrimitives.ReadUInt32BigEndian(data.Span.Slice(4, 4));
+        var version = BinaryPrimitives.ReadUInt32BigEndian(data.Span.Slice(4, 4));
         if (version is not 0x00010000 and not 0x00020000)
         {
             throw new InvalidDataException("The TTC/OTC version is unsupported.");
         }
 
-        uint rawFaceCount = BinaryPrimitives.ReadUInt32BigEndian(data.Span.Slice(8, 4));
+        var rawFaceCount = BinaryPrimitives.ReadUInt32BigEndian(data.Span.Slice(8, 4));
         if (rawFaceCount is 0 or > MaximumFaceCount)
         {
             throw new InvalidDataException("The TTC/OTC Face count is outside the supported range.");
         }
 
-        int faceCount = checked((int)rawFaceCount);
-        int offsetsLength = CheckedMultiply(faceCount, 4, "collection Face offsets");
+        var faceCount = checked((int)rawFaceCount);
+        var offsetsLength = CheckedMultiply(faceCount, 4, "collection Face offsets");
         EnsureRange(data.Length, 12, offsetsLength, "collection Face offsets");
         var faces = new List<OpenTypeFace>(faceCount);
-        for (int faceIndex = 0; faceIndex < faceCount; faceIndex++)
+        for (var faceIndex = 0; faceIndex < faceCount; faceIndex++)
         {
-            uint rawOffset = BinaryPrimitives.ReadUInt32BigEndian(data.Span.Slice(12 + (faceIndex * 4), 4));
+            var rawOffset = BinaryPrimitives.ReadUInt32BigEndian(data.Span.Slice(12 + (faceIndex * 4), 4));
             if (rawOffset > int.MaxValue)
             {
                 throw new InvalidDataException("A TTC/OTC Face offset exceeds the supported address range.");
@@ -65,31 +65,31 @@ public static class OpenTypeFontReader
     private static OpenTypeFace ReadFace(ReadOnlyMemory<byte> data, int directoryOffset, int faceIndex)
     {
         EnsureRange(data.Length, directoryOffset, 12, "SFNT offset table");
-        ReadOnlySpan<byte> header = data.Span.Slice(directoryOffset, 12);
-        uint scalerType = BinaryPrimitives.ReadUInt32BigEndian(header[..4]);
+        var header = data.Span.Slice(directoryOffset, 12);
+        var scalerType = BinaryPrimitives.ReadUInt32BigEndian(header[..4]);
         if (scalerType is not TrueTypeScaler and not CffScaler and not AppleTrueScaler and not TypeOneScaler)
         {
             throw new InvalidDataException("The SFNT scaler signature is unsupported.");
         }
 
-        ushort tableCount = BinaryPrimitives.ReadUInt16BigEndian(header.Slice(4, 2));
+        var tableCount = BinaryPrimitives.ReadUInt16BigEndian(header.Slice(4, 2));
         if (tableCount is 0 or > MaximumTableCount)
         {
             throw new InvalidDataException("The SFNT table count is outside the supported range.");
         }
 
-        int tableDirectoryOffset = CheckedAdd(directoryOffset, 12, "SFNT table directory");
-        int tableDirectoryLength = CheckedMultiply(tableCount, 16, "SFNT table directory");
+        var tableDirectoryOffset = CheckedAdd(directoryOffset, 12, "SFNT table directory");
+        var tableDirectoryLength = CheckedMultiply(tableCount, 16, "SFNT table directory");
         EnsureRange(data.Length, tableDirectoryOffset, tableDirectoryLength, "SFNT table directory");
         var tables = new Dictionary<uint, OpenTypeTable>(tableCount);
-        for (int tableIndex = 0; tableIndex < tableCount; tableIndex++)
+        for (var tableIndex = 0; tableIndex < tableCount; tableIndex++)
         {
-            int recordOffset = CheckedAdd(tableDirectoryOffset, CheckedMultiply(tableIndex, 16, "SFNT table record"), "SFNT table record");
-            ReadOnlySpan<byte> record = data.Span.Slice(recordOffset, 16);
-            uint tag = BinaryPrimitives.ReadUInt32BigEndian(record[..4]);
-            uint checksum = BinaryPrimitives.ReadUInt32BigEndian(record.Slice(4, 4));
-            int tableOffset = CheckedUInt32ToInt(BinaryPrimitives.ReadUInt32BigEndian(record.Slice(8, 4)), "table offset");
-            int tableLength = CheckedUInt32ToInt(BinaryPrimitives.ReadUInt32BigEndian(record.Slice(12, 4)), "table length");
+            var recordOffset = CheckedAdd(tableDirectoryOffset, CheckedMultiply(tableIndex, 16, "SFNT table record"), "SFNT table record");
+            var record = data.Span.Slice(recordOffset, 16);
+            var tag = BinaryPrimitives.ReadUInt32BigEndian(record[..4]);
+            var checksum = BinaryPrimitives.ReadUInt32BigEndian(record.Slice(4, 4));
+            var tableOffset = CheckedUInt32ToInt(BinaryPrimitives.ReadUInt32BigEndian(record.Slice(8, 4)), "table offset");
+            var tableLength = CheckedUInt32ToInt(BinaryPrimitives.ReadUInt32BigEndian(record.Slice(12, 4)), "table length");
             EnsureRange(data.Length, tableOffset, tableLength, $"table {OpenTypeTag.ToString(tag)}");
             var table = new OpenTypeTable(tag, checksum, tableOffset, tableLength, data.Slice(tableOffset, tableLength));
             if (!tables.TryAdd(tag, table))

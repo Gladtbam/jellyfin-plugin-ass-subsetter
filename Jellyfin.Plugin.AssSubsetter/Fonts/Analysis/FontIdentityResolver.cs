@@ -21,17 +21,17 @@ public static class FontIdentityResolver
     public static FontIdentityEvidence Resolve(InspectedFontFace face)
     {
         ArgumentNullException.ThrowIfNull(face);
-        Dictionary<ushort, string> names = face.NameRecords
+        var names = face.NameRecords
             .GroupBy(record => record.NameId)
             .ToDictionary(group => group.Key, group => NormalizeValue(OpenTypeNameSelector.SelectPreferred(group) ?? string.Empty));
 
-        string? postScriptName = GetName(names, 6);
-        (ushort familyId, ushort subfamilyId, string? family, string? subfamily) = SelectFamilyPair(names);
-        string? fullName = GetName(names, 4);
-        string? uniqueId = GetName(names, 3);
-        string? primaryIdentity = postScriptName ?? (family is null ? null : family + "\u001f" + subfamily) ?? fullName ?? uniqueId;
+        var postScriptName = GetName(names, 6);
+        (var familyId, var subfamilyId, var family, var subfamily) = SelectFamilyPair(names);
+        var fullName = GetName(names, 4);
+        var uniqueId = GetName(names, 3);
+        var primaryIdentity = postScriptName ?? (family is null ? null : family + "\u001f" + subfamily) ?? fullName ?? uniqueId;
         var allNames = new HashSet<string>(StringComparer.Ordinal);
-        foreach (KeyValuePair<ushort, string> name in names)
+        foreach (var name in names)
         {
             if (_identityNameIds.Contains(name.Key))
             {
@@ -39,7 +39,7 @@ public static class FontIdentityResolver
             }
         }
 
-        foreach (string value in face.Names.Select(NormalizeValue).Where(value => value.Length > 0))
+        foreach (var value in face.Names.Select(NormalizeValue).Where(value => value.Length > 0))
         {
             allNames.Add(value);
         }
@@ -92,9 +92,9 @@ public static class FontIdentityResolver
             sources.Add("vendor");
         }
 
-        bool hasPrimarySource = sources.Contains("head.fontRevision", StringComparer.Ordinal)
+        var hasPrimarySource = sources.Contains("head.fontRevision", StringComparer.Ordinal)
             || sources.Contains("name.5", StringComparer.Ordinal);
-        bool agrees = values.Count > 0 && values.All(value => value == values[0]);
+        var agrees = values.Count > 0 && values.All(value => value == values[0]);
         return new FontVersionEvidence(agrees && hasPrimarySource ? values[0] : null, agrees && hasPrimarySource, sources);
     }
 
@@ -106,7 +106,7 @@ public static class FontIdentityResolver
         }
 
         sources.Add(source);
-        if (TryParseVersion(declaration, out decimal value))
+        if (TryParseVersion(declaration, out var value))
         {
             values.Add(value);
         }
@@ -114,11 +114,11 @@ public static class FontIdentityResolver
 
     private static bool TryParseVersion(string declaration, out decimal version)
     {
-        int start = -1;
-        int end = -1;
-        for (int index = 0; index < declaration.Length; index++)
+        var start = -1;
+        var end = -1;
+        for (var index = 0; index < declaration.Length; index++)
         {
-            char character = declaration[index];
+            var character = declaration[index];
             if (char.IsAsciiDigit(character))
             {
                 start = start < 0 ? index : start;
@@ -138,7 +138,7 @@ public static class FontIdentityResolver
             }
         }
 
-        string candidate = start >= 0 && end > start
+        var candidate = start >= 0 && end > start
             ? declaration[start..end].TrimEnd('.')
             : string.Empty;
         return decimal.TryParse(candidate, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out version);
@@ -147,9 +147,9 @@ public static class FontIdentityResolver
     private static (ushort FamilyId, ushort SubfamilyId, string? Family, string? Subfamily) SelectFamilyPair(
         Dictionary<ushort, string> names)
     {
-        foreach ((ushort familyId, ushort subfamilyId) in _familyPairs)
+        foreach ((var familyId, var subfamilyId) in _familyPairs)
         {
-            if (names.TryGetValue(familyId, out string? family) && names.TryGetValue(subfamilyId, out string? subfamily))
+            if (names.TryGetValue(familyId, out var family) && names.TryGetValue(subfamilyId, out var subfamily))
             {
                 return (familyId, subfamilyId, family, subfamily);
             }
@@ -159,17 +159,17 @@ public static class FontIdentityResolver
     }
 
     private static string? GetName(IReadOnlyDictionary<ushort, string> names, ushort nameId)
-        => names.TryGetValue(nameId, out string? value) && value.Length > 0 ? value : null;
+        => names.TryGetValue(nameId, out var value) && value.Length > 0 ? value : null;
 
     private static string? NormalizeOptional(string? value)
         => string.IsNullOrWhiteSpace(value) ? null : NormalizeValue(value);
 
     internal static string NormalizeValue(string value)
     {
-        string normalized = value.Normalize(NormalizationForm.FormKC).ToUpperInvariant();
+        var normalized = value.Normalize(NormalizationForm.FormKC).ToUpperInvariant();
         var result = new StringBuilder(normalized.Length);
-        bool pendingSpace = false;
-        foreach (char character in normalized)
+        var pendingSpace = false;
+        foreach (var character in normalized)
         {
             if (char.IsWhiteSpace(character))
             {

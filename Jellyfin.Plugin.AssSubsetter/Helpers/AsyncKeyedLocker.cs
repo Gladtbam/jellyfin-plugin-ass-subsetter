@@ -78,12 +78,12 @@ internal sealed class AsyncKeyedLocker<TKey>
 
     private void ReleaseReference(TKey key, Entry entry)
     {
-        bool shouldDispose = false;
+        var shouldDispose = false;
         lock (_gate)
         {
             entry.ReferenceCount--;
             if (entry.ReferenceCount == 0 &&
-                _entries.TryGetValue(key, out Entry? current) &&
+                _entries.TryGetValue(key, out var current) &&
                 ReferenceEquals(current, entry))
             {
                 _entries.Remove(key);

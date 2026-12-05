@@ -50,7 +50,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
         return _database.WriteAsync(
             async (connection, token) =>
             {
-                SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
+                var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
                 await using var transactionScope = transaction.ConfigureAwait(false);
                 await EnsureBuildingGenerationAsync(connection, transaction, generationId, token).ConfigureAwait(false);
                 var writer = new SqliteInventoryWriter(connection, transaction);
@@ -86,13 +86,13 @@ public sealed partial class SqliteFontRepository : IFontRepository
                     ORDER BY g.id;
                     """;
                 var candidates = new List<long>();
-                SqliteCommand select = connection.CreateCommand();
+                var select = connection.CreateCommand();
                 await using (select.ConfigureAwait(false))
                 {
                     select.CommandText = CandidatesSql;
                     select.Parameters.AddWithValue("$publishedGenerationRetentionCount", publishedGenerationRetentionCount);
                     select.Parameters.AddWithValue("$abandonedBeforeUtc", abandonedBeforeUtc.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
-                    SqliteDataReader reader = await select.ExecuteReaderAsync(token).ConfigureAwait(false);
+                    var reader = await select.ExecuteReaderAsync(token).ConfigureAwait(false);
                     await using (reader.ConfigureAwait(false))
                     {
                         while (await reader.ReadAsync(token).ConfigureAwait(false))
@@ -102,15 +102,15 @@ public sealed partial class SqliteFontRepository : IFontRepository
                     }
                 }
 
-                int removed = 0;
-                int processed = 0;
+                var removed = 0;
+                var processed = 0;
                 progress?.Report(0);
-                foreach (long generationId in candidates)
+                foreach (var generationId in candidates)
                 {
                     token.ThrowIfCancellationRequested();
-                    SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
+                    var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
                     await using var transactionScope = transaction.ConfigureAwait(false);
-                    SqliteCommand delete = connection.CreateCommand();
+                    var delete = connection.CreateCommand();
                     await using var deleteScope = delete.ConfigureAwait(false);
                     delete.Transaction = transaction;
                     delete.CommandText = """
@@ -167,7 +167,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
         => _database.WriteAsync(
             async (connection, token) =>
             {
-                SqliteCommand command = connection.CreateCommand();
+                var command = connection.CreateCommand();
                 await using var commandScope = command.ConfigureAwait(false);
                 command.CommandText = "INSERT OR REPLACE INTO font_deep_evidence(file_id, evidence_key, payload_gzip) VALUES ($fileId, $evidenceKey, $payload);";
                 command.Parameters.AddWithValue("$fileId", fileId);
@@ -183,7 +183,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
         using var output = new MemoryStream();
         using (var compressor = new GZipStream(output, CompressionLevel.Fastest, leaveOpen: true))
         {
-            byte[] bytes = Encoding.UTF8.GetBytes(payload);
+            var bytes = Encoding.UTF8.GetBytes(payload);
             compressor.Write(bytes);
         }
 
@@ -195,7 +195,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
         using var input = new MemoryStream(compressed);
         using var decompressor = new GZipStream(input, CompressionMode.Decompress);
         using var output = new MemoryStream();
-        byte[] buffer = new byte[81920];
+        var buffer = new byte[81920];
         int count;
         while ((count = decompressor.Read(buffer)) > 0)
         {
@@ -229,14 +229,14 @@ public sealed partial class SqliteFontRepository : IFontRepository
         return _database.WriteAsync(
             async (connection, token) =>
             {
-                SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
+                var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
                 await using var transactionScope = transaction.ConfigureAwait(false);
-                SqliteCommand command = connection.CreateCommand();
+                var command = connection.CreateCommand();
                 await using var commandScope = command.ConfigureAwait(false);
                 command.Transaction = transaction;
                 command.CommandText = "SELECT status FROM scan_generation WHERE id = $generationId;";
                 command.Parameters.AddWithValue("$generationId", batch.GenerationId);
-                object? generationStatus = await command.ExecuteScalarAsync(token).ConfigureAwait(false);
+                var generationStatus = await command.ExecuteScalarAsync(token).ConfigureAwait(false);
                 if (generationStatus is null || Convert.ToInt32(generationStatus, CultureInfo.InvariantCulture) != 0)
                 {
                     throw new InvalidOperationException("Only a building generation can be published.");
@@ -257,13 +257,13 @@ public sealed partial class SqliteFontRepository : IFontRepository
                 command.Parameters.AddWithValue("$comparisonCount", batch.ComparisonCount);
                 command.Parameters.AddWithValue("$reclaimableBytes", batch.ReclaimableBytes);
                 command.Parameters.AddWithValue("$summaryJson", batch.SummaryJson);
-                object? result = await command.ExecuteScalarAsync(token).ConfigureAwait(false);
-                long batchId = Convert.ToInt64(result, CultureInfo.InvariantCulture);
+                var result = await command.ExecuteScalarAsync(token).ConfigureAwait(false);
+                var batchId = Convert.ToInt64(result, CultureInfo.InvariantCulture);
 
                 await InsertRelationsAsync(connection, transaction, batchId, batch.Relations, token).ConfigureAwait(false);
                 await InsertGroupsAsync(connection, transaction, batchId, batch.Groups, token).ConfigureAwait(false);
 
-                SqliteCommand update = connection.CreateCommand();
+                var update = connection.CreateCommand();
                 await using var updateScope = update.ConfigureAwait(false);
                 update.Transaction = transaction;
                 update.CommandText = RuntimeScoreUpdateSql;
@@ -272,7 +272,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
                 update.Parameters.AddWithValue("$faceId", 0L);
                 update.Parameters.AddWithValue("$fileId", 0L);
                 update.Parameters.AddWithValue("$generationId", batch.GenerationId);
-                foreach (FontFaceAnalysisRecord face in batch.FaceScores)
+                foreach (var face in batch.FaceScores)
                 {
                     update.Parameters["$score"].Value = face.RetentionScore;
                     update.Parameters["$preferred"].Value = face.IsRuntimePreferred ? 1 : 0;
@@ -319,9 +319,9 @@ public sealed partial class SqliteFontRepository : IFontRepository
         return _database.WriteAsync(
             async (connection, token) =>
             {
-                SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
+                var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
                 await using var transactionScope = transaction.ConfigureAwait(false);
-                SqliteCommand command = connection.CreateCommand();
+                var command = connection.CreateCommand();
                 await using var commandScope = command.ConfigureAwait(false);
                 command.Transaction = transaction;
                 command.Parameters.AddWithValue("$complete", (int)AnalysisBatchStatus.Complete);
@@ -365,7 +365,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
                     """;
                 await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                 command.CommandText = "DELETE FROM analysis_batch WHERE id IN (SELECT id FROM prune_analysis_batch_ids);";
-                int deleted = await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                var deleted = await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                 command.CommandText = "DROP TABLE prune_analysis_batch_ids;";
                 await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                 await transaction.CommitAsync(token).ConfigureAwait(false);
@@ -386,22 +386,22 @@ public sealed partial class SqliteFontRepository : IFontRepository
         return _database.WriteAsync(
             async (connection, token) =>
             {
-                OperationRequest? existing = await FindOperationByIdempotencyKeyAsync(connection, request.IdempotencyKey, token).ConfigureAwait(false);
+                var existing = await FindOperationByIdempotencyKeyAsync(connection, request.IdempotencyKey, token).ConfigureAwait(false);
                 if (existing is not null)
                 {
                     return existing;
                 }
 
-                SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
+                var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
                 await using var transactionScope = transaction.ConfigureAwait(false);
 
                 if (request.Kind == FontOperationKind.NormalizeNames && request.Status is OperationRequestStatus.Pending or OperationRequestStatus.Running)
                 {
-                    FontRenameExecutionPayload proposed = FontOperationRequestPayloadCodec.ParseRenameExecution(request.RequestJson);
+                    var proposed = FontOperationRequestPayloadCodec.ParseRenameExecution(request.RequestJson);
                     await ValidateActiveRenameReservationAsync(connection, transaction, proposed, token).ConfigureAwait(false);
                 }
 
-                SqliteCommand command = connection.CreateCommand();
+                var command = connection.CreateCommand();
                 await using var commandScope = command.ConfigureAwait(false);
                 command.Transaction = transaction;
                 command.CommandText = """
@@ -410,7 +410,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
                     SELECT last_insert_rowid();
                     """;
                 AddOperationParameters(command, request);
-                object? result = await command.ExecuteScalarAsync(token).ConfigureAwait(false);
+                var result = await command.ExecuteScalarAsync(token).ConfigureAwait(false);
                 var persisted = request with { Id = Convert.ToInt64(result, CultureInfo.InvariantCulture) };
                 await InsertRenameRequestItemsAsync(connection, transaction, persisted, token).ConfigureAwait(false);
                 await transaction.CommitAsync(token).ConfigureAwait(false);
@@ -429,10 +429,10 @@ public sealed partial class SqliteFontRepository : IFontRepository
         return _database.WriteAsync(
             async (connection, token) =>
             {
-                SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
+                var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
                 await using var transactionScope = transaction.ConfigureAwait(false);
                 OperationRequest? request;
-                SqliteCommand select = connection.CreateCommand();
+                var select = connection.CreateCommand();
                 await using (select.ConfigureAwait(false))
                 {
                     select.Transaction = transaction;
@@ -446,7 +446,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
                         """;
                     select.Parameters.AddWithValue("$kind", (int)kind);
                     select.Parameters.AddWithValue("$status", (int)OperationRequestStatus.Pending);
-                    SqliteDataReader reader = await select.ExecuteReaderAsync(token).ConfigureAwait(false);
+                    var reader = await select.ExecuteReaderAsync(token).ConfigureAwait(false);
                     await using var readerScope = reader.ConfigureAwait(false);
                     request = await reader.ReadAsync(token).ConfigureAwait(false) ? ReadOperationRequest(reader) : null;
                 }
@@ -457,8 +457,8 @@ public sealed partial class SqliteFontRepository : IFontRepository
                     return null;
                 }
 
-                DateTimeOffset claimedUtc = DateTimeOffset.UtcNow;
-                SqliteCommand update = connection.CreateCommand();
+                var claimedUtc = DateTimeOffset.UtcNow;
+                var update = connection.CreateCommand();
                 await using var updateScope = update.ConfigureAwait(false);
                 update.Transaction = transaction;
                 update.CommandText = "UPDATE operation_request SET status = $running, claimed_utc = $claimedUtc WHERE id = $id AND status = $pending;";
@@ -466,7 +466,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
                 update.Parameters.AddWithValue("$claimedUtc", FormatDate(claimedUtc));
                 update.Parameters.AddWithValue("$id", request.Id);
                 update.Parameters.AddWithValue("$pending", (int)OperationRequestStatus.Pending);
-                int changed = await update.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                var changed = await update.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                 if (changed != 1)
                 {
                     throw new InvalidOperationException("The pending operation could not be claimed atomically.");
@@ -490,7 +490,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
         return _database.WriteAsync(
             async (connection, token) =>
             {
-                SqliteCommand command = connection.CreateCommand();
+                var command = connection.CreateCommand();
                 await using var commandScope = command.ConfigureAwait(false);
                 command.CommandText = """
                     INSERT INTO maintenance_batch(operation_request_id, operation_kind, status, started_utc, completed_utc, summary_json)
@@ -503,7 +503,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
                 command.Parameters.AddWithValue("$startedUtc", FormatDate(batch.StartedUtc));
                 command.Parameters.AddWithValue("$completedUtc", FormatNullableDate(batch.CompletedUtc));
                 command.Parameters.AddWithValue("$summaryJson", batch.SummaryJson);
-                object? result = await command.ExecuteScalarAsync(token).ConfigureAwait(false);
+                var result = await command.ExecuteScalarAsync(token).ConfigureAwait(false);
                 return batch with { Id = Convert.ToInt64(result, CultureInfo.InvariantCulture) };
             },
             cancellationToken);
@@ -520,9 +520,9 @@ public sealed partial class SqliteFontRepository : IFontRepository
         return _database.WriteAsync(
             async (connection, token) =>
             {
-                SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
+                var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
                 await using var transactionScope = transaction.ConfigureAwait(false);
-                SqliteCommand command = connection.CreateCommand();
+                var command = connection.CreateCommand();
                 await using var commandScope = command.ConfigureAwait(false);
                 command.Transaction = transaction;
                 command.CommandText = """
@@ -534,7 +534,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
                 command.Parameters.AddWithValue("$completedUtc", FormatNullableDate(batch.CompletedUtc));
                 command.Parameters.AddWithValue("$summaryJson", batch.SummaryJson);
                 command.Parameters.AddWithValue("$batchId", batch.Id);
-                int changed = await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                var changed = await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                 if (changed != 1)
                 {
                     throw new InvalidOperationException("The maintenance batch does not exist.");
@@ -570,9 +570,9 @@ public sealed partial class SqliteFontRepository : IFontRepository
         return _database.WriteAsync(
             async (connection, token) =>
             {
-                SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
+                var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
                 await using var transactionScope = transaction.ConfigureAwait(false);
-                SqliteCommand requestCommand = connection.CreateCommand();
+                var requestCommand = connection.CreateCommand();
                 await using var requestCommandScope = requestCommand.ConfigureAwait(false);
                 requestCommand.Transaction = transaction;
                 requestCommand.CommandText = """
@@ -590,7 +590,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
                 requestCommand.Parameters.AddWithValue("$completedUtc", FormatNullableDate(batch.CompletedUtc));
                 await requestCommand.ExecuteNonQueryAsync(token).ConfigureAwait(false);
 
-                SqliteCommand validateRequest = connection.CreateCommand();
+                var validateRequest = connection.CreateCommand();
                 await using (validateRequest.ConfigureAwait(false))
                 {
                     validateRequest.Transaction = transaction;
@@ -600,28 +600,28 @@ public sealed partial class SqliteFontRepository : IFontRepository
                         WHERE id = $id;
                         """;
                     validateRequest.Parameters.AddWithValue("$id", batch.OperationRequestId);
-                    SqliteDataReader reader = await validateRequest.ExecuteReaderAsync(token).ConfigureAwait(false);
+                    var reader = await validateRequest.ExecuteReaderAsync(token).ConfigureAwait(false);
                     await using var readerScope = reader.ConfigureAwait(false);
                     if (!await reader.ReadAsync(token).ConfigureAwait(false))
                     {
                         throw new InvalidOperationException("The manifest operation identity could not be imported.");
                     }
 
-                    bool analysisIsNull = await reader.IsDBNullAsync(1, token).ConfigureAwait(false);
-                    bool matchesSelection = FontOperationRequestPayloadCodec.MatchesSelectionJson(
+                    var analysisIsNull = await reader.IsDBNullAsync(1, token).ConfigureAwait(false);
+                    var matchesSelection = FontOperationRequestPayloadCodec.MatchesSelectionJson(
                         reader.GetString(3),
                         analysisBatchId,
                         [.. batch.Items.Select(item => item.FileId)]);
-                    bool matchesOriginal = !analysisIsNull
+                    var matchesOriginal = !analysisIsNull
                         && reader.GetInt64(1) == analysisBatchId
                         && string.Equals(reader.GetString(2), idempotencyKey, StringComparison.Ordinal)
                         && string.Equals(reader.GetString(3), requestJson, StringComparison.Ordinal)
                         && matchesSelection;
-                    bool matchesPlaceholder = analysisIsNull
+                    var matchesPlaceholder = analysisIsNull
                         && string.Equals(reader.GetString(2), idempotencyKey, StringComparison.Ordinal)
                         && string.Equals(reader.GetString(3), requestJson, StringComparison.Ordinal)
                         && matchesSelection;
-                    bool matchesRename = batch.Kind is FontOperationKind.NormalizeNames or FontOperationKind.RollbackNames
+                    var matchesRename = batch.Kind is FontOperationKind.NormalizeNames or FontOperationKind.RollbackNames
                         && (analysisIsNull || reader.GetInt64(1) == analysisBatchId)
                         && string.Equals(reader.GetString(2), idempotencyKey, StringComparison.Ordinal)
                         && string.Equals(reader.GetString(3), requestJson, StringComparison.Ordinal);
@@ -634,7 +634,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
 
                 await InsertRenameRequestItemsAsync(connection, transaction, new OperationRequest { Id = batch.OperationRequestId, Kind = batch.Kind, RequestJson = requestJson, IdempotencyKey = idempotencyKey }, token).ConfigureAwait(false);
 
-                SqliteCommand batchCommand = connection.CreateCommand();
+                var batchCommand = connection.CreateCommand();
                 await using var batchCommandScope = batchCommand.ConfigureAwait(false);
                 batchCommand.Transaction = transaction;
                 batchCommand.CommandText = """
@@ -651,7 +651,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
                 batchCommand.Parameters.AddWithValue("$summaryJson", batch.SummaryJson);
                 await batchCommand.ExecuteNonQueryAsync(token).ConfigureAwait(false);
 
-                SqliteCommand validateBatch = connection.CreateCommand();
+                var validateBatch = connection.CreateCommand();
                 await using (validateBatch.ConfigureAwait(false))
                 {
                     validateBatch.Transaction = transaction;
@@ -661,7 +661,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
                         WHERE id = $id;
                         """;
                     validateBatch.Parameters.AddWithValue("$id", batch.Id);
-                    SqliteDataReader reader = await validateBatch.ExecuteReaderAsync(token).ConfigureAwait(false);
+                    var reader = await validateBatch.ExecuteReaderAsync(token).ConfigureAwait(false);
                     await using var readerScope = reader.ConfigureAwait(false);
                     if (!await reader.ReadAsync(token).ConfigureAwait(false)
                         || reader.GetInt64(0) != batch.OperationRequestId
@@ -672,7 +672,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
                     }
                 }
 
-                SqliteCommand updateBatch = connection.CreateCommand();
+                var updateBatch = connection.CreateCommand();
                 await using (updateBatch.ConfigureAwait(false))
                 {
                     updateBatch.Transaction = transaction;
@@ -701,12 +701,12 @@ public sealed partial class SqliteFontRepository : IFontRepository
     /// <exception cref="InvalidOperationException">Thrown when SQLite does not return the required PRAGMA values.</exception>
     public async Task<FontDatabaseHealth> GetDatabaseHealthAsync(CancellationToken cancellationToken)
     {
-        SqliteConnection connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var connectionScope = connection.ConfigureAwait(false);
-        SqliteCommand command = connection.CreateCommand();
+        var command = connection.CreateCommand();
         await using var commandScope = command.ConfigureAwait(false);
         command.CommandText = "SELECT (SELECT journal_mode FROM pragma_journal_mode), (SELECT user_version FROM pragma_user_version), published_generation_id FROM schema_info WHERE singleton_id = 1;";
-        SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         await using var readerScope = reader.ConfigureAwait(false);
         if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
@@ -731,12 +731,12 @@ public sealed partial class SqliteFontRepository : IFontRepository
         long generationId,
         CancellationToken cancellationToken)
     {
-        SqliteCommand command = connection.CreateCommand();
+        var command = connection.CreateCommand();
         await using var commandScope = command.ConfigureAwait(false);
         command.Transaction = transaction;
         command.CommandText = "SELECT COUNT(*) FROM scan_generation WHERE id = $generationId AND status = 0;";
         command.Parameters.AddWithValue("$generationId", generationId);
-        object? result = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+        var result = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
         if (Convert.ToInt64(result, CultureInfo.InvariantCulture) != 1)
         {
             throw new InvalidOperationException("Inventory can only be written to a building generation.");
@@ -749,9 +749,9 @@ public sealed partial class SqliteFontRepository : IFontRepository
         MaintenanceBatch batch,
         CancellationToken cancellationToken)
     {
-        foreach (RenameItemRecord item in batch.RenameItems)
+        foreach (var item in batch.RenameItems)
         {
-            SqliteCommand renameCommand = connection.CreateCommand();
+            var renameCommand = connection.CreateCommand();
             await using var renameCommandScope = renameCommand.ConfigureAwait(false);
             renameCommand.Transaction = transaction;
             renameCommand.CommandText = """
@@ -776,9 +776,9 @@ public sealed partial class SqliteFontRepository : IFontRepository
             await renameCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        foreach (QuarantineItemRecord item in batch.Items)
+        foreach (var item in batch.Items)
         {
-            SqliteCommand command = connection.CreateCommand();
+            var command = connection.CreateCommand();
             await using var commandScope = command.ConfigureAwait(false);
             command.Transaction = transaction;
             command.CommandText = """
@@ -828,7 +828,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
             return;
         }
 
-        SqliteCommand command = connection.CreateCommand();
+        var command = connection.CreateCommand();
         await using var commandScope = command.ConfigureAwait(false);
         command.Transaction = transaction;
         command.CommandText = """
@@ -836,14 +836,14 @@ public sealed partial class SqliteFontRepository : IFontRepository
             VALUES ($batchId, $leftFaceId, $rightFaceId, $kind, $direction, $evidenceVersion, $evidenceJson);
             """;
         command.Parameters.AddWithValue("$batchId", batchId);
-        SqliteParameter leftFaceId = command.Parameters.Add("$leftFaceId", SqliteType.Integer);
-        SqliteParameter rightFaceId = command.Parameters.Add("$rightFaceId", SqliteType.Integer);
-        SqliteParameter kind = command.Parameters.Add("$kind", SqliteType.Integer);
-        SqliteParameter direction = command.Parameters.Add("$direction", SqliteType.Integer);
-        SqliteParameter evidenceVersion = command.Parameters.Add("$evidenceVersion", SqliteType.Integer);
-        SqliteParameter evidenceJson = command.Parameters.Add("$evidenceJson", SqliteType.Text);
+        var leftFaceId = command.Parameters.Add("$leftFaceId", SqliteType.Integer);
+        var rightFaceId = command.Parameters.Add("$rightFaceId", SqliteType.Integer);
+        var kind = command.Parameters.Add("$kind", SqliteType.Integer);
+        var direction = command.Parameters.Add("$direction", SqliteType.Integer);
+        var evidenceVersion = command.Parameters.Add("$evidenceVersion", SqliteType.Integer);
+        var evidenceJson = command.Parameters.Add("$evidenceJson", SqliteType.Text);
         await command.PrepareAsync(cancellationToken).ConfigureAwait(false);
-        foreach (FontRelationRecord relation in relations)
+        foreach (var relation in relations)
         {
             leftFaceId.Value = relation.LeftFaceId;
             rightFaceId.Value = relation.RightFaceId;
@@ -867,7 +867,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
             return;
         }
 
-        SqliteCommand groupCommand = connection.CreateCommand();
+        var groupCommand = connection.CreateCommand();
         await using var groupCommandScope = groupCommand.ConfigureAwait(false);
         groupCommand.Transaction = transaction;
         groupCommand.CommandText = """
@@ -876,35 +876,35 @@ public sealed partial class SqliteFontRepository : IFontRepository
             SELECT last_insert_rowid();
             """;
         groupCommand.Parameters.AddWithValue("$batchId", batchId);
-        SqliteParameter retainedFaceId = groupCommand.Parameters.Add("$retainedFaceId", SqliteType.Integer);
-        SqliteParameter reclaimableBytes = groupCommand.Parameters.Add("$reclaimableBytes", SqliteType.Integer);
-        SqliteParameter evidenceJson = groupCommand.Parameters.Add("$evidenceJson", SqliteType.Text);
+        var retainedFaceId = groupCommand.Parameters.Add("$retainedFaceId", SqliteType.Integer);
+        var reclaimableBytes = groupCommand.Parameters.Add("$reclaimableBytes", SqliteType.Integer);
+        var evidenceJson = groupCommand.Parameters.Add("$evidenceJson", SqliteType.Text);
         await groupCommand.PrepareAsync(cancellationToken).ConfigureAwait(false);
 
-        SqliteCommand memberCommand = connection.CreateCommand();
+        var memberCommand = connection.CreateCommand();
         await using var memberCommandScope = memberCommand.ConfigureAwait(false);
         memberCommand.Transaction = transaction;
         memberCommand.CommandText = """
             INSERT INTO group_member(duplicate_group_id, face_id, file_id, decision, retention_score, score_json, reason)
             VALUES ($groupId, $faceId, $fileId, $decision, $retentionScore, $scoreJson, $reason);
             """;
-        SqliteParameter groupId = memberCommand.Parameters.Add("$groupId", SqliteType.Integer);
-        SqliteParameter faceId = memberCommand.Parameters.Add("$faceId", SqliteType.Integer);
-        SqliteParameter fileId = memberCommand.Parameters.Add("$fileId", SqliteType.Integer);
-        SqliteParameter decision = memberCommand.Parameters.Add("$decision", SqliteType.Integer);
-        SqliteParameter retentionScore = memberCommand.Parameters.Add("$retentionScore", SqliteType.Integer);
-        SqliteParameter scoreJson = memberCommand.Parameters.Add("$scoreJson", SqliteType.Text);
-        SqliteParameter reason = memberCommand.Parameters.Add("$reason", SqliteType.Text);
+        var groupId = memberCommand.Parameters.Add("$groupId", SqliteType.Integer);
+        var faceId = memberCommand.Parameters.Add("$faceId", SqliteType.Integer);
+        var fileId = memberCommand.Parameters.Add("$fileId", SqliteType.Integer);
+        var decision = memberCommand.Parameters.Add("$decision", SqliteType.Integer);
+        var retentionScore = memberCommand.Parameters.Add("$retentionScore", SqliteType.Integer);
+        var scoreJson = memberCommand.Parameters.Add("$scoreJson", SqliteType.Text);
+        var reason = memberCommand.Parameters.Add("$reason", SqliteType.Text);
         await memberCommand.PrepareAsync(cancellationToken).ConfigureAwait(false);
 
-        foreach (DuplicateGroupRecord group in groups)
+        foreach (var group in groups)
         {
             retainedFaceId.Value = group.RetainedFaceId;
             reclaimableBytes.Value = group.ReclaimableBytes;
             evidenceJson.Value = group.EvidenceJson;
-            object? result = await groupCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            var result = await groupCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
             groupId.Value = Convert.ToInt64(result, CultureInfo.InvariantCulture);
-            foreach (DuplicateGroupMemberRecord member in group.Members)
+            foreach (var member in group.Members)
             {
                 faceId.Value = member.FaceId;
                 fileId.Value = member.FileId;
@@ -921,13 +921,13 @@ public sealed partial class SqliteFontRepository : IFontRepository
     {
         try
         {
-            using JsonDocument summary = JsonDocument.Parse(summaryJson);
+            using var summary = JsonDocument.Parse(summaryJson);
             if (summary.RootElement.ValueKind != JsonValueKind.Object)
             {
                 throw new InvalidDataException("An analysis summary must be a JSON object.");
             }
 
-            if (!summary.RootElement.TryGetProperty("faceScores", out JsonElement scores))
+            if (!summary.RootElement.TryGetProperty("faceScores", out var scores))
             {
                 if (status is AnalysisBatchStatus.Running or AnalysisBatchStatus.Failed)
                 {
@@ -937,7 +937,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
                 throw new InvalidDataException("A completed analysis summary requires current Face evidence.");
             }
 
-            FontFaceAnalysisRecord[] records = scores.Deserialize<FontFaceAnalysisRecord[]>(JsonSerializerOptions.Web)
+            var records = scores.Deserialize<FontFaceAnalysisRecord[]>(JsonSerializerOptions.Web)
                 ?? throw new InvalidDataException("Analysis Face evidence cannot be null.");
             if (records.Any(record => record is null))
             {
@@ -954,7 +954,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
 
     private static async Task<OperationRequest?> FindOperationByIdempotencyKeyAsync(SqliteConnection connection, string key, CancellationToken cancellationToken)
     {
-        SqliteCommand command = connection.CreateCommand();
+        var command = connection.CreateCommand();
         await using var commandScope = command.ConfigureAwait(false);
         command.CommandText = """
             SELECT id, operation_kind, status, analysis_batch_id, idempotency_key, request_json,
@@ -963,7 +963,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
             WHERE idempotency_key = $key;
             """;
         command.Parameters.AddWithValue("$key", key);
-        SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         await using var readerScope = reader.ConfigureAwait(false);
         return await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? ReadOperationRequest(reader) : null;
     }
@@ -984,13 +984,13 @@ public sealed partial class SqliteFontRepository : IFontRepository
 
     private static async Task PublishGenerationCoreAsync(SqliteConnection connection, SqliteTransaction transaction, long generationId, CancellationToken cancellationToken)
     {
-        SqliteCommand command = connection.CreateCommand();
+        var command = connection.CreateCommand();
         await using var commandScope = command.ConfigureAwait(false);
         command.Transaction = transaction;
         command.CommandText = "UPDATE scan_generation SET status = 1, published_utc = $publishedUtc WHERE id = $generationId AND status = 0;";
         command.Parameters.AddWithValue("$generationId", generationId);
         command.Parameters.AddWithValue("$publishedUtc", DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture));
-        int changed = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        var changed = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         if (changed != 1)
         {
             throw new InvalidOperationException("Only a building generation can be published.");

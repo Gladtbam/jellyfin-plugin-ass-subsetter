@@ -30,7 +30,7 @@ public sealed class RetentionReasonTests
     [InlineData("Directly replaced by retained file -1.")]
     public void FromText_ShouldKeepUnrecognizedTextWithoutACode(string text)
     {
-        RetentionReason reason = RetentionReason.FromText(text);
+        var reason = RetentionReason.FromText(text);
 
         Assert.Null(reason.Code);
         Assert.Null(reason.ReplacementFileId);

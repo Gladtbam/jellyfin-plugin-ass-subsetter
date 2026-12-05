@@ -11,7 +11,7 @@ public sealed class SubtitleFontDependenciesTests
     [Fact]
     public void IdentityDependsOnSelectedContentAndFace()
     {
-        string first = SubtitleFontDependencies.FaceIdentity("abcd", 0);
+        var first = SubtitleFontDependencies.FaceIdentity("abcd", 0);
         Assert.Equal(first, SubtitleFontDependencies.FaceIdentity("ABCD", 0));
         Assert.NotEqual(first, SubtitleFontDependencies.FaceIdentity("ffff", 0));
         Assert.NotEqual(first, SubtitleFontDependencies.FaceIdentity("abcd", 1));
@@ -37,8 +37,8 @@ public sealed class SubtitleFontDependenciesTests
             [Events]
             Format: Style, Text
             """;
-        string source = Path.GetTempFileName();
-        CancellationToken token = TestContext.Current.CancellationToken;
+        var source = Path.GetTempFileName();
+        var token = TestContext.Current.CancellationToken;
         try
         {
             await File.WriteAllTextAsync(source, Header + "\nDialogue: Default,Z\U0001F600A", token);
@@ -65,7 +65,7 @@ public sealed class SubtitleFontDependenciesTests
     {
         var descriptor = new FontDescriptor("Example", null, false, false);
         uint[] characters = [65];
-        string key = SubtitleFontDependencies.RequestKey(descriptor, characters);
+        var key = SubtitleFontDependencies.RequestKey(descriptor, characters);
         using var missing = new SubtitleFontDependencyValidation(new SubtitleFontDependencies(new Dictionary<string, string> { [key] = "missing" }), () => { });
         Assert.False(missing.IsComplete);
         missing.Observe(descriptor, characters, null, null);

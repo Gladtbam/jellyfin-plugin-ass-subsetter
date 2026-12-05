@@ -25,7 +25,7 @@ public static class LocalizationHelper
     /// <returns>The localized string.</returns>
     public static string GetString(string key)
     {
-        bool isZh = _culture.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+        var isZh = _culture.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
         return key switch
         {
             "FontMaintenanceTask_Name" => isZh ? "ASS Subsetter 字体维护" : "ASS Subsetter font maintenance",

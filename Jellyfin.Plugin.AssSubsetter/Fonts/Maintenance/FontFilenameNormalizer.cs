@@ -98,14 +98,14 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
             await _recoverQuarantine(cancellationToken).ConfigureAwait(false);
         }
 
-        IReadOnlyList<RenameManifest> manifests = await _manifests.LoadAllAsync(cancellationToken).ConfigureAwait(false);
-        foreach (RenameManifest manifest in manifests)
+        var manifests = await _manifests.LoadAllAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var manifest in manifests)
         {
             await _repository.ImportMaintenanceBatchAsync(WithSummary(manifest).Batch, manifest.Request.Kind == FontOperationKind.NormalizeNames ? FontOperationRequestPayloadCodec.ParseRenameExecution(manifest.Request.RequestJson).AnalysisBatchId : JsonSerializer.Deserialize<FontOperationRequestPayload>(manifest.Request.RequestJson, _jsonOptions)!.BatchId, manifest.Request.IdempotencyKey, manifest.Request.RequestJson, cancellationToken).ConfigureAwait(false);
         }
 
         // Reserve every historical request identity before a refresh can allocate a new analysis request.
-        foreach (RenameManifest manifest in manifests)
+        foreach (var manifest in manifests)
         {
             if (manifest.RefreshRequired || manifest.Batch.Status == MaintenanceBatchStatus.Running || manifest.Directories.Any(record => record.Status is RenameDirectoryStatus.Planned or RenameDirectoryStatus.Warning))
             {
@@ -135,13 +135,13 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
             throw new ArgumentException("A persisted filename operation is required.", nameof(request));
         }
 
-        OperationRequest? persisted = await _repository.GetOperationRequestAsync(request.Id, cancellationToken).ConfigureAwait(false);
+        var persisted = await _repository.GetOperationRequestAsync(request.Id, cancellationToken).ConfigureAwait(false);
         if (persisted is null || persisted.Kind != request.Kind || persisted.RequestJson != request.RequestJson || persisted.IdempotencyKey != request.IdempotencyKey)
         {
             throw new InvalidOperationException("Filename authorization does not match the persisted request.");
         }
 
-        RenameManifest? existing = (await _manifests.LoadAllAsync(cancellationToken).ConfigureAwait(false)).FirstOrDefault(manifest => manifest.Request.Id == request.Id);
+        var existing = (await _manifests.LoadAllAsync(cancellationToken).ConfigureAwait(false)).FirstOrDefault(manifest => manifest.Request.Id == request.Id);
         if (existing is not null)
         {
             // An interrupted SQLite write can leave the saved journal ahead of its database projection.
@@ -154,23 +154,23 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
         string ruleFingerprint;
         if (rollback)
         {
-            FontOperationRequestPayload payload = JsonSerializer.Deserialize<FontOperationRequestPayload>(request.RequestJson, _jsonOptions)
+            var payload = JsonSerializer.Deserialize<FontOperationRequestPayload>(request.RequestJson, _jsonOptions)
                 ?? throw new InvalidOperationException("Invalid rollback authorization.");
-            MaintenanceBatch original = await _repository.GetMaintenanceBatchAsync(payload.BatchId, cancellationToken).ConfigureAwait(false)
+            var original = await _repository.GetMaintenanceBatchAsync(payload.BatchId, cancellationToken).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("The rename batch is absent.");
             if (original.Kind != FontOperationKind.NormalizeNames)
             {
                 throw new InvalidOperationException("Rollback requires a filename execution batch.");
             }
 
-            RenameManifest originalManifest = (await _manifests.LoadAllAsync(cancellationToken).ConfigureAwait(false)).Single(manifest => manifest.Batch.Id == original.Id);
+            var originalManifest = (await _manifests.LoadAllAsync(cancellationToken).ConfigureAwait(false)).Single(manifest => manifest.Batch.Id == original.Id);
             rules = originalManifest.Rules;
             ruleFingerprint = originalManifest.RuleFingerprint;
             items = [.. payload.SelectedFileIds.Select(id => original.RenameItems.Single(item => item.FileId == id && item.Status == RenameItemStatus.Renamed) with { Status = RenameItemStatus.Pending, Error = null })];
         }
         else
         {
-            FontRenameExecutionPayload payload = FontOperationRequestPayloadCodec.ParseRenameExecution(request.RequestJson);
+            var payload = FontOperationRequestPayloadCodec.ParseRenameExecution(request.RequestJson);
             if (!await _candidates.IsCurrentAsync(payload, cancellationToken).ConfigureAwait(false))
             {
                 throw new InvalidOperationException("The saved filename authorization no longer matches current analysis, inventory or rules.");
@@ -181,7 +181,7 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
             items = payload.Items;
         }
 
-        MaintenanceBatch batch = await _repository.GetMaintenanceBatchByOperationRequestAsync(request.Id, cancellationToken).ConfigureAwait(false)
+        var batch = await _repository.GetMaintenanceBatchByOperationRequestAsync(request.Id, cancellationToken).ConfigureAwait(false)
             ?? await _repository.SaveMaintenanceBatchAsync(new MaintenanceBatch { OperationRequestId = request.Id, Kind = request.Kind, Status = MaintenanceBatchStatus.Running, StartedUtc = DateTimeOffset.UtcNow, SummaryJson = "{}" }, cancellationToken).ConfigureAwait(false);
         batch = batch with { RenameItems = [.. items.Select(item => item with { TemporaryPath = Path.Combine(Path.GetDirectoryName(item.OldPath)!, ".ass-subsetter-rename-" + batch.Id.ToString(CultureInfo.InvariantCulture) + "-" + item.FileId.ToString(CultureInfo.InvariantCulture) + ".tmp") })] };
         var created = new RenameManifest(request, batch, false) { Rules = rules, RuleFingerprint = ruleFingerprint };
@@ -192,7 +192,7 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "After acquisition succeeds, an await using scope owns the lease for each rename or rollback attempt.")]
     private async Task<MaintenanceBatch> RunAsync(RenameManifest manifest, CancellationToken cancellationToken, IProgress<double>? progress = null)
     {
-        bool rollback = manifest.Batch.Kind == FontOperationKind.RollbackNames;
+        var rollback = manifest.Batch.Kind == FontOperationKind.RollbackNames;
         manifest = await _directoryJournal.ReplayCleanupAsync(manifest).ConfigureAwait(false);
         if (manifest.Batch.Status == MaintenanceBatchStatus.Complete && !manifest.RefreshRequired)
         {
@@ -202,9 +202,9 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
         }
 
         progress?.Report(5);
-        bool cancelled = false;
+        var cancelled = false;
         // Progress advances only after an item reaches a persisted result, including safe skips.
-        for (int index = 0; index < manifest.Batch.RenameItems.Count; index++, progress?.Report(5 + (index * 85d / manifest.Batch.RenameItems.Count)))
+        for (var index = 0; index < manifest.Batch.RenameItems.Count; index++, progress?.Report(5 + (index * 85d / manifest.Batch.RenameItems.Count)))
         {
             if (cancellationToken.IsCancellationRequested)
             {
@@ -212,15 +212,15 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
                 break;
             }
 
-            RenameItemRecord item = manifest.Batch.RenameItems[index];
+            var item = manifest.Batch.RenameItems[index];
             if (item.Status is not (RenameItemStatus.Pending or RenameItemStatus.Moving or RenameItemStatus.Temporary or RenameItemStatus.RollingBack))
             {
                 continue;
             }
 
-            string source = rollback ? item.NewPath : item.OldPath;
-            string destination = rollback ? item.OldPath : item.NewPath;
-            string? safety = PathSafetyReason(item, source, destination) ?? SafetyReason(item.Evidence, source, checkExists: false);
+            var source = rollback ? item.NewPath : item.OldPath;
+            var destination = rollback ? item.OldPath : item.NewPath;
+            var safety = PathSafetyReason(item, source, destination) ?? SafetyReason(item.Evidence, source, checkExists: false);
             if (safety is not null)
             {
                 manifest = WithItem(manifest, index, item with { Status = safety == "in-use" ? RenameItemStatus.InUse : RenameItemStatus.Skipped, Error = safety });
@@ -260,7 +260,7 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
                     }
                     else
                     {
-                        string current = item.Status != RenameItemStatus.Pending && _fileSystem.FileExists(item.TemporaryPath) ? item.TemporaryPath : source;
+                        var current = item.Status != RenameItemStatus.Pending && _fileSystem.FileExists(item.TemporaryPath) ? item.TemporaryPath : source;
                         if (current == item.TemporaryPath)
                         {
                             manifest = manifest with { RefreshRequired = true };
@@ -276,7 +276,7 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
                         }
                         else
                         {
-                            FontRenameDirectoryProbe probe = _directories.Probe(current, item.SourceRoot, Path.GetDirectoryName(destination)!);
+                            var probe = _directories.Probe(current, item.SourceRoot, Path.GetDirectoryName(destination)!);
                             if (!probe.IsSafe || !probe.IsSameFileSystem)
                             {
                                 item = item with { Status = RenameItemStatus.Skipped, Error = probe.Error ?? "different-filesystem" };
@@ -285,7 +285,7 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
                                 continue;
                             }
 
-                            (manifest, string? directoryError) = await _directoryJournal.EnsureParentAsync(manifest, destination, item.SourceRoot).ConfigureAwait(false);
+                            (manifest, var directoryError) = await _directoryJournal.EnsureParentAsync(manifest, destination, item.SourceRoot).ConfigureAwait(false);
                             if (directoryError is not null)
                             {
                                 item = item with { Status = RenameItemStatus.FailedIo, Error = directoryError };
@@ -360,7 +360,7 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
 
         if (manifest.Rules.RemoveEmptyDirectories)
         {
-            foreach (RenameItemRecord completed in manifest.Batch.RenameItems.Where(item => item.Status == (rollback ? RenameItemStatus.RolledBack : RenameItemStatus.Renamed)))
+            foreach (var completed in manifest.Batch.RenameItems.Where(item => item.Status == (rollback ? RenameItemStatus.RolledBack : RenameItemStatus.Renamed)))
             {
                 manifest = await _directoryJournal.CleanupAncestorsAsync(manifest, rollback ? completed.NewPath : completed.OldPath, completed.SourceRoot).ConfigureAwait(false);
             }
@@ -374,8 +374,8 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
 
         if (manifest.RefreshRequired)
         {
-            IReadOnlyList<FontFileRecord> published = await _repository.LoadPublishedInventoryAsync(CancellationToken.None).ConfigureAwait(false);
-            foreach (long generationId in manifest.Batch.RenameItems.Select(item => item.Evidence.GenerationId).Concat(published.Select(file => file.GenerationId)).Distinct())
+            var published = await _repository.LoadPublishedInventoryAsync(CancellationToken.None).ConfigureAwait(false);
+            foreach (var generationId in manifest.Batch.RenameItems.Select(item => item.Evidence.GenerationId).Concat(published.Select(file => file.GenerationId)).Distinct())
             {
                 await _repository.MarkAnalysisStaleAsync(generationId, CancellationToken.None).ConfigureAwait(false);
             }
@@ -384,8 +384,8 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
             manifest = manifest with { RefreshRequired = false };
         }
 
-        bool complete = manifest.Batch.RenameItems.All(item => item.Status == (rollback ? RenameItemStatus.RolledBack : RenameItemStatus.Renamed));
-        bool interrupted = manifest.Batch.RenameItems.Any(item => item.Status is RenameItemStatus.Moving or RenameItemStatus.Temporary or RenameItemStatus.RollingBack);
+        var complete = manifest.Batch.RenameItems.All(item => item.Status == (rollback ? RenameItemStatus.RolledBack : RenameItemStatus.Renamed));
+        var interrupted = manifest.Batch.RenameItems.Any(item => item.Status is RenameItemStatus.Moving or RenameItemStatus.Temporary or RenameItemStatus.RollingBack);
         manifest = manifest with { Batch = manifest.Batch with { Status = interrupted ? MaintenanceBatchStatus.Running : cancelled ? MaintenanceBatchStatus.Cancelled : complete ? MaintenanceBatchStatus.Complete : MaintenanceBatchStatus.Partial, CompletedUtc = interrupted ? null : DateTimeOffset.UtcNow } };
         manifest = WithSummary(manifest);
         await PersistAsync(manifest).ConfigureAwait(false);
@@ -399,7 +399,7 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
 
     private string? PathSafetyReason(RenameItemRecord item, string source, string destination)
     {
-        FontDirectoryPolicyResolver policy = _policy();
+        var policy = _policy();
         return string.IsNullOrEmpty(item.SourceRoot)
             || !FontPathComparison.IsWithin(source, item.SourceRoot) || !FontPathComparison.IsWithin(destination, item.SourceRoot)
             || !FontPathComparison.Comparer.Equals(policy.GetOwningCustomRoot(source), item.SourceRoot)
@@ -419,7 +419,7 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
             return false;
         }
 
-        QuarantineFileEvidence? evidence = await _fileSystem.ReadEvidenceAsync(path, CancellationToken.None).ConfigureAwait(false);
+        var evidence = await _fileSystem.ReadEvidenceAsync(path, CancellationToken.None).ConfigureAwait(false);
         return evidence is not null && evidence.Size == item.Evidence.Size && evidence.ModifiedUtc == item.Evidence.ModifiedUtc
             && evidence.Sha256.Span.SequenceEqual(item.Evidence.Sha256.Span)
             && _identity.GetIdentity(path) == item.Evidence.PhysicalIdentity;
@@ -427,7 +427,7 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
 
     private string? SafetyReason(FontFileRecord file, string path, bool checkExists = true, bool checkInUse = true)
     {
-        FontDirectoryPolicy policy = _policy().GetPolicy(path) | file.DirectoryPolicy;
+        var policy = _policy().GetPolicy(path) | file.DirectoryPolicy;
         if ((policy & FontDirectoryPolicy.Protected) != 0 || (_policy().GetPolicy(path) & FontDirectoryPolicy.Custom) == 0)
         {
             return "protected-or-not-custom";

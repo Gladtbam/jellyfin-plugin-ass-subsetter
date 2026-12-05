@@ -43,9 +43,9 @@ public sealed class FontManagementQuery
     {
         var counts = await _repository.GetPublishedInventoryCountsAsync(cancellationToken).ConfigureAwait(false);
         var latest = await _repository.GetLatestCompleteAnalysisSummaryAsync(cancellationToken).ConfigureAwait(false);
-        FontDatabaseHealth health = await _repository.GetDatabaseHealthAsync(cancellationToken).ConfigureAwait(false);
-        IReadOnlyList<PerformanceSample> samples = await _repository.LoadRecentPerformanceSamplesAsync(50, cancellationToken).ConfigureAwait(false);
-        AnalysisBatchDto? latestState = latest is { } report
+        var health = await _repository.GetDatabaseHealthAsync(cancellationToken).ConfigureAwait(false);
+        var samples = await _repository.LoadRecentPerformanceSamplesAsync(50, cancellationToken).ConfigureAwait(false);
+        var latestState = latest is { } report
             ? await GetAnalysisStateAsync(ToDto(report.Summary), report.Summary.EvidenceVersion, cancellationToken).ConfigureAwait(false)
             : null;
         var currentAnalysis = latestState?.IsCurrent == true ? latest : null;
@@ -70,9 +70,9 @@ public sealed class FontManagementQuery
     /// <returns>The bounded analysis-report page.</returns>
     public async Task<PagedResult<AnalysisBatchDto>> GetAnalysisBatchesAsync(int page, int pageSize, CancellationToken cancellationToken)
     {
-        (int normalizedPage, int normalizedSize) = NormalizePage(page, pageSize);
-        long offset = checked(((long)normalizedPage - 1) * normalizedSize);
-        FontRepositoryPage<AnalysisBatchSummary> result = await _repository.LoadAnalysisSummaryPageAsync(offset, normalizedSize, cancellationToken).ConfigureAwait(false);
+        (var normalizedPage, var normalizedSize) = NormalizePage(page, pageSize);
+        var offset = checked(((long)normalizedPage - 1) * normalizedSize);
+        var result = await _repository.LoadAnalysisSummaryPageAsync(offset, normalizedSize, cancellationToken).ConfigureAwait(false);
         if (result.Items.Count == 0)
         {
             return new PagedResult<AnalysisBatchDto>([], normalizedPage, normalizedSize, result.TotalCount);
@@ -92,10 +92,10 @@ public sealed class FontManagementQuery
     public async Task<PagedResult<FontGroupDto>> GetGroupsAsync(FontGroupQuery query, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(query);
-        (int page, int pageSize) = NormalizePage(query.Page, query.PageSize);
-        DuplicateGroupMemberDecision? decision = ParseDecision(query.Decision);
-        string sort = NormalizeSort(query.Sort);
-        long offset = ((long)page - 1) * pageSize;
+        (var page, var pageSize) = NormalizePage(query.Page, query.PageSize);
+        var decision = ParseDecision(query.Decision);
+        var sort = NormalizeSort(query.Sort);
+        var offset = ((long)page - 1) * pageSize;
         var result = await _repository.LoadDuplicateGroupPageAsync(
             query.AnalysisBatchId, offset, pageSize, decision, sort == "reclaimableBytes", cancellationToken).ConfigureAwait(false);
         return new PagedResult<FontGroupDto>([.. result.Items.Select(ToDto)], page, pageSize, result.TotalCount);
@@ -109,7 +109,7 @@ public sealed class FontManagementQuery
     public async Task<PagedResult<FontReportItemDto>> GetReportsAsync(FontReportQuery query, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(query);
-        (int page, int pageSize) = NormalizePage(query.Page, query.PageSize);
+        (var page, var pageSize) = NormalizePage(query.Page, query.PageSize);
         if (query.AnalysisBatchId is <= 0)
         {
             throw new ArgumentException("The analysis batch filter must be a positive identifier.", nameof(query));
@@ -135,16 +135,16 @@ public sealed class FontManagementQuery
             return new PagedResult<FontReportItemDto>([], page, pageSize, 0);
         }
 
-        Dictionary<long, (FontReportFile File, FontReportFace Face)> faces = batch.Files
+        var faces = batch.Files
             .SelectMany(file => file.Faces.Select(face => (face.Id, Value: (File: file, Face: face))))
             .ToDictionary(pair => pair.Id, pair => pair.Value);
-        ILookup<long, FontReportMember> membersByFace = batch.Groups
+        var membersByFace = batch.Groups
             .SelectMany(group => group.Members)
             .ToLookup(member => member.FaceId);
         var rows = new List<ReportRow>(batch.Relations.Count + batch.Files.Count);
         var replacementReports = FontReportReplacementProjector.Project(batch);
         rows.AddRange(replacementReports.Rows.Select(item => new ReportRow(item)));
-        foreach (FontReportRelation relation in batch.Relations.Where(relation => !replacementReports.CoveredRelations.Contains(relation)))
+        foreach (var relation in batch.Relations.Where(relation => !replacementReports.CoveredRelations.Contains(relation)))
         {
             var evidence = new List<(FontReportFile File, FontReportFace Face)>(2);
             if (faces.TryGetValue(relation.LeftFaceId, out var left))
@@ -175,7 +175,7 @@ public sealed class FontManagementQuery
             rows.Add(new ReportRow(item, relation));
         }
 
-        foreach (FontReportFile file in batch.Files.Where(file => file.Health == FontFileHealth.Unclassifiable))
+        foreach (var file in batch.Files.Where(file => file.Health == FontFileHealth.Unclassifiable))
         {
             var item = new FontReportItemDto(
                 batch.BatchId,
@@ -239,9 +239,9 @@ public sealed class FontManagementQuery
             return new PagedResult<FontReportItemDto>([.. selected.Items.Select(row => row.Item)], page, pageSize, selected.TotalCount);
         }
 
-        FontReportEvidence pageEvidence = await batch.LoadEvidenceAsync(relationIds, scoreFaceIds, cancellationToken).ConfigureAwait(false);
+        var pageEvidence = await batch.LoadEvidenceAsync(relationIds, scoreFaceIds, cancellationToken).ConfigureAwait(false);
         var pairFaces = new Dictionary<long, PairFace>(pageEvidence.Faces.Count);
-        foreach (FontFaceRecord face in pageEvidence.Faces)
+        foreach (var face in pageEvidence.Faces)
         {
             if (faces.TryGetValue(face.Id, out var inventory))
             {
@@ -270,7 +270,7 @@ public sealed class FontManagementQuery
             return null;
         }
 
-        Dictionary<long, PairFace> faceFiles = detail.Files
+        var faceFiles = detail.Files
             .SelectMany(file => file.Faces.Select(face => (face.Id, Value: new PairFace(file.Id, file.Path, file.Faces.Count, face))))
             .ToDictionary(pair => pair.Id, pair => pair.Value);
         PairEvidenceDto[] pairs = [.. detail.Relations.Select(relation => ToPairEvidence(relation, faceFiles))];
@@ -288,7 +288,7 @@ public sealed class FontManagementQuery
                 .Distinct(StringComparer.Ordinal)
                 .Select(RetentionReason.FromText)
         ];
-        FontGroupDto groupDto = ToDto(detail.Group);
+        var groupDto = ToDto(detail.Group);
         FontGroupMemberDto[] members =
         [
             .. groupDto.Members
@@ -307,8 +307,8 @@ public sealed class FontManagementQuery
     /// <returns>The bounded maintenance-batch page.</returns>
     public async Task<PagedResult<MaintenanceBatchDto>> GetMaintenanceBatchesAsync(int page, int pageSize, IReadOnlySet<FontOperationKind>? kinds, CancellationToken cancellationToken)
     {
-        (int normalizedPage, int normalizedSize) = NormalizePage(page, pageSize);
-        long offset = checked(((long)normalizedPage - 1) * normalizedSize);
+        (var normalizedPage, var normalizedSize) = NormalizePage(page, pageSize);
+        var offset = checked(((long)normalizedPage - 1) * normalizedSize);
         var result = await _repository.LoadMaintenanceBatchSummaryPageAsync(offset, normalizedSize, kinds, cancellationToken).ConfigureAwait(false);
         return new PagedResult<MaintenanceBatchDto>([.. result.Items.Select(ToDto)], normalizedPage, normalizedSize, result.TotalCount);
     }
@@ -328,9 +328,9 @@ public sealed class FontManagementQuery
             "failed" => [QuarantineItemStatus.EvidenceDrift, QuarantineItemStatus.ReplacementMissing, QuarantineItemStatus.DestinationOccupied, QuarantineItemStatus.FailedVerification, QuarantineItemStatus.FailedIo],
             _ => throw new ArgumentException("The quarantine status must be pending, quarantined, or failed.", nameof(status))
         };
-        (int normalizedPage, int normalizedSize) = NormalizePage(page, pageSize);
-        long offset = checked(((long)normalizedPage - 1) * normalizedSize);
-        FontRepositoryPage<QuarantineItemRecord> result = await _repository.LoadQuarantineItemPageAsync(offset, normalizedSize, statuses, cancellationToken).ConfigureAwait(false);
+        (var normalizedPage, var normalizedSize) = NormalizePage(page, pageSize);
+        var offset = checked(((long)normalizedPage - 1) * normalizedSize);
+        var result = await _repository.LoadQuarantineItemPageAsync(offset, normalizedSize, statuses, cancellationToken).ConfigureAwait(false);
         return new PagedResult<QuarantineItemDto>([.. result.Items.Select(ToDto)], normalizedPage, normalizedSize, result.TotalCount);
     }
 
@@ -340,7 +340,7 @@ public sealed class FontManagementQuery
     /// <returns>The safe item list, or <see langword="null"/> when absent.</returns>
     public async Task<IReadOnlyList<QuarantineItemDto>?> GetQuarantineItemsAsync(long batchId, CancellationToken cancellationToken)
     {
-        MaintenanceBatch? batch = await _repository.GetMaintenanceBatchAsync(batchId, cancellationToken).ConfigureAwait(false);
+        var batch = await _repository.GetMaintenanceBatchAsync(batchId, cancellationToken).ConfigureAwait(false);
         return batch is not { Kind: FontOperationKind.Quarantine }
             ? null
             : batch.Items.Select(item => ToDto(item with { MaintenanceBatchId = batch.Id })).ToArray();
@@ -352,7 +352,7 @@ public sealed class FontManagementQuery
     /// <returns>The safe status, or <see langword="null"/> when absent.</returns>
     public async Task<OperationRequestDto?> GetOperationAsync(long requestId, CancellationToken cancellationToken)
     {
-        OperationRequest? request = await _repository.GetOperationRequestAsync(requestId, cancellationToken).ConfigureAwait(false);
+        var request = await _repository.GetOperationRequestAsync(requestId, cancellationToken).ConfigureAwait(false);
         return request is null ? null : ToDto(request);
     }
 
@@ -361,7 +361,7 @@ public sealed class FontManagementQuery
     /// <returns>The safe health snapshot.</returns>
     public async Task<DatabaseHealthDto> GetDatabaseHealthAsync(CancellationToken cancellationToken)
     {
-        FontDatabaseHealth health = await _repository.GetDatabaseHealthAsync(cancellationToken).ConfigureAwait(false);
+        var health = await _repository.GetDatabaseHealthAsync(cancellationToken).ConfigureAwait(false);
         return ToDto(health);
     }
 
@@ -371,7 +371,7 @@ public sealed class FontManagementQuery
     /// <returns>The bounded samples.</returns>
     public async Task<IReadOnlyList<PerformanceSampleDto>> GetPerformanceSamplesAsync(int maximumCount, CancellationToken cancellationToken)
     {
-        IReadOnlyList<PerformanceSample> samples = await _repository.LoadRecentPerformanceSamplesAsync(Math.Clamp(maximumCount, 1, FontPageLimits.MaximumPageSize), cancellationToken).ConfigureAwait(false);
+        var samples = await _repository.LoadRecentPerformanceSamplesAsync(Math.Clamp(maximumCount, 1, FontPageLimits.MaximumPageSize), cancellationToken).ConfigureAwait(false);
         return [.. samples.Select(ToDto)];
     }
 
@@ -436,7 +436,7 @@ public sealed class FontManagementQuery
 
     private static FontScanOutcomeDto? ReadScanResult(OperationRequest? request)
         {
-        FontScanOutcome? result = request?.ResultJson is string json
+        var result = request?.ResultJson is string json
             ? JsonSerializer.Deserialize<FontScanOutcome>(json, JsonSerializerOptions.Web)
             : null;
         return result is null ? null : new FontScanOutcomeDto(result.GenerationId, result.AnalysisBatchId, result.Changed, result.ChangeReasons);
@@ -495,7 +495,7 @@ public sealed class FontManagementQuery
 
     private static PagedResult<T> Page<T>(IReadOnlyList<T> items, int page, int pageSize)
     {
-        long offset = checked(((long)page - 1) * pageSize);
+        var offset = checked(((long)page - 1) * pageSize);
         T[] selected = offset >= items.Count ? [] : [.. items.Skip((int)offset).Take(pageSize)];
         return new PagedResult<T>(selected, page, pageSize, items.Count);
     }
@@ -525,8 +525,8 @@ public sealed class FontManagementQuery
             return null;
         }
 
-        string trimmed = value.Trim();
-        string? name = Enum.GetNames<T>().FirstOrDefault(candidate => string.Equals(candidate, trimmed, StringComparison.OrdinalIgnoreCase));
+        var trimmed = value.Trim();
+        var name = Enum.GetNames<T>().FirstOrDefault(candidate => string.Equals(candidate, trimmed, StringComparison.OrdinalIgnoreCase));
         return name is not null && Enum.TryParse(name, out T parsed)
             ? parsed
             : throw new ArgumentException($"The {filterName} filter is not supported.", nameof(value));
@@ -550,7 +550,7 @@ public sealed class FontManagementQuery
             return null;
         }
 
-        string trimmed = value.Trim();
+        var trimmed = value.Trim();
         return trimmed.Length <= 4096 && trimmed.IndexOf('\0', StringComparison.Ordinal) < 0
             ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(trimmed))
             : throw new ArgumentException("The directory filter is not supported.", nameof(value));
@@ -563,7 +563,7 @@ public sealed class FontManagementQuery
             return null;
         }
 
-        string trimmed = value.Trim();
+        var trimmed = value.Trim();
         return _technologies
             .FirstOrDefault(candidate => string.Equals(candidate, trimmed, StringComparison.OrdinalIgnoreCase))
             ?? throw new ArgumentException("The technology filter is not supported.", nameof(value));
@@ -597,7 +597,7 @@ public sealed class FontManagementQuery
 
     private static PairEvidenceDto ToPairEvidence(FontRelationRecord relation, Dictionary<long, PairFace> faceFiles)
     {
-        CollectionFaceImpactDto[] collectionImpact = CollectionImpact(relation, faceFiles);
+        var collectionImpact = CollectionImpact(relation, faceFiles);
         string[] fallbackTypes = [relation.RelationshipKind.ToString()];
         PairEvidenceDto Build(
             string[] keys,
@@ -642,20 +642,20 @@ public sealed class FontManagementQuery
 
         try
         {
-            using JsonDocument document = JsonDocument.Parse(relation.EvidenceJson);
-            JsonElement root = document.RootElement;
+            using var document = JsonDocument.Parse(relation.EvidenceJson);
+            var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
             {
                 return Build([], [], false, false, []);
             }
 
-            string[] keys = ReadStringArray(root, "evidenceKeys");
-            string[] differenceTypes = ReadStringArray(root, "differenceTypes");
-            uint[] differing = root.TryGetProperty("differingCodePoints", out JsonElement points) && points.ValueKind == JsonValueKind.Array
+            var keys = ReadStringArray(root, "evidenceKeys");
+            var differenceTypes = ReadStringArray(root, "differenceTypes");
+            uint[] differing = root.TryGetProperty("differingCodePoints", out var points) && points.ValueKind == JsonValueKind.Array
                 ? [.. points.EnumerateArray().Where(point => point.TryGetUInt32(out _)).Select(point => point.GetUInt32())]
                 : [];
-            bool leftCanReplace = root.TryGetProperty("leftCanReplaceRight", out JsonElement leftValue) && leftValue.ValueKind == JsonValueKind.True;
-            bool rightCanReplace = root.TryGetProperty("rightCanReplaceLeft", out JsonElement rightValue) && rightValue.ValueKind == JsonValueKind.True;
+            var leftCanReplace = root.TryGetProperty("leftCanReplaceRight", out var leftValue) && leftValue.ValueKind == JsonValueKind.True;
+            var rightCanReplace = root.TryGetProperty("rightCanReplaceLeft", out var rightValue) && rightValue.ValueKind == JsonValueKind.True;
             return Build(keys, differing, leftCanReplace, rightCanReplace, differenceTypes, ReadString(root, "leftDiagnostic"), ReadString(root, "rightDiagnostic"));
         }
         catch (JsonException)
@@ -678,7 +678,7 @@ public sealed class FontManagementQuery
             Convert.ToHexString(face.StrictFingerprint.Span));
 
     private static string? ReadString(JsonElement root, string name)
-        => root.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String
+        => root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
 
@@ -719,8 +719,8 @@ public sealed class FontManagementQuery
     {
         try
         {
-            using JsonDocument document = JsonDocument.Parse(json);
-            JsonElement root = document.RootElement;
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
             return new RetentionScoreBreakdownDto(ReadInt(root, "content"), ReadInt(root, "version"), ReadInt(root, "technical"), ReadInt(root, "names"), ReadInt(root, "modified"));
         }
         catch (JsonException)
@@ -729,9 +729,9 @@ public sealed class FontManagementQuery
         }
     }
 
-    private static string[] ReadStringArray(JsonElement root, string name) => root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.Array ? [.. value.EnumerateArray().Where(element => element.ValueKind == JsonValueKind.String).Select(element => element.GetString()!)] : [];
+    private static string[] ReadStringArray(JsonElement root, string name) => root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Array ? [.. value.EnumerateArray().Where(element => element.ValueKind == JsonValueKind.String).Select(element => element.GetString()!)] : [];
 
-    private static int ReadInt(JsonElement root, string name) => root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out JsonElement value) && value.TryGetInt32(out int result) ? result : 0;
+    private static int ReadInt(JsonElement root, string name) => root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var value) && value.TryGetInt32(out var result) ? result : 0;
 
     private readonly record struct ReportFilters(FontRelationshipKind? Relationship, UnclassifiableFilter Unclassifiable, FontReportAction? Action, string? Directory, string? Technology);
 

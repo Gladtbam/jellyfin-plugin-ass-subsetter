@@ -42,19 +42,19 @@ public sealed class RuntimeFontIndex
         IReadOnlyCollection<uint>? requiredCharacters = null)
     {
         ArgumentNullException.ThrowIfNull(descriptor);
-        string normalized = Normalize(descriptor.FontName);
-        if (_familyExact.TryGetValue(normalized, out ImmutableArray<RuntimeFontFace> family))
+        var normalized = Normalize(descriptor.FontName);
+        if (_familyExact.TryGetValue(normalized, out var family))
         {
-            RuntimeFontFace? bestFamily = SelectBest(family, descriptor, canSelect, requiredCharacters);
+            var bestFamily = SelectBest(family, descriptor, canSelect, requiredCharacters);
             if (bestFamily is not null)
             {
                 return bestFamily;
             }
         }
 
-        if (_exact.TryGetValue(normalized, out ImmutableArray<RuntimeFontFace> exact))
+        if (_exact.TryGetValue(normalized, out var exact))
         {
-            RuntimeFontFace? bestExact = SelectBest(exact, descriptor, canSelect, requiredCharacters);
+            var bestExact = SelectBest(exact, descriptor, canSelect, requiredCharacters);
             if (bestExact is not null)
             {
                 return bestExact;
@@ -67,7 +67,7 @@ public sealed class RuntimeFontIndex
             return null;
         }
 
-        IEnumerable<RuntimeFontFace> candidates = tokens
+        var candidates = tokens
             .Where(_tokens.ContainsKey)
             .SelectMany(token => _tokens[token])
             .DistinctBy(face => face.FaceId)
@@ -107,7 +107,7 @@ public sealed class RuntimeFontIndex
             }
         }
 
-        int requestedWeight = descriptor.RequestedWeight ?? (descriptor.IsBoldRequest ? 700 : 400);
+        var requestedWeight = descriptor.RequestedWeight ?? (descriptor.IsBoldRequest ? 700 : 400);
         return eligible
             .OrderBy(face => face.IsItalic == descriptor.IsItalic ? 0 : 1)
             .ThenBy(face => Math.Abs(face.Weight - requestedWeight))
@@ -124,12 +124,12 @@ public sealed class RuntimeFontIndex
 
     private static bool Covers(IReadOnlyList<UnicodeRange> ranges, uint character)
     {
-        int low = 0;
-        int high = ranges.Count - 1;
+        var low = 0;
+        var high = ranges.Count - 1;
         while (low <= high)
         {
-            int middle = low + ((high - low) / 2);
-            UnicodeRange range = ranges[middle];
+            var middle = low + ((high - low) / 2);
+            var range = ranges[middle];
             if (character < range.Start)
             {
                 high = middle - 1;
@@ -149,10 +149,10 @@ public sealed class RuntimeFontIndex
 
     private static int StylePenalty(RuntimeFontFace face, FontDescriptor descriptor, int requestedWeight)
     {
-        string expected = requestedWeight >= 600
+        var expected = requestedWeight >= 600
             ? (descriptor.IsItalic ? "BOLD ITALIC" : "BOLD")
             : (descriptor.IsItalic ? "ITALIC" : "REGULAR");
-        string actual = Normalize(face.StyleName);
+        var actual = Normalize(face.StyleName);
         if (actual == expected)
         {
             return 0;
@@ -174,12 +174,12 @@ public sealed class RuntimeFontIndex
     private static IEnumerable<string> EnumerateAliases(RuntimeFontFace face)
     {
         yield return face.FamilyName;
-        foreach (string name in face.Names)
+        foreach (var name in face.Names)
         {
             yield return name;
         }
 
-        foreach (OpenTypeNameRecord record in face.NameRecords.Where(record => record.NameId is 21))
+        foreach (var record in face.NameRecords.Where(record => record.NameId is 21))
         {
             yield return record.Value;
         }
@@ -188,7 +188,7 @@ public sealed class RuntimeFontIndex
     private static IEnumerable<string> EnumerateFamilyAliases(RuntimeFontFace face)
     {
         yield return face.FamilyName;
-        foreach (OpenTypeNameRecord record in face.NameRecords.Where(record => record.NameId is 1 or 16 or 21))
+        foreach (var record in face.NameRecords.Where(record => record.NameId is 1 or 16 or 21))
         {
             yield return record.Value;
         }
@@ -198,12 +198,12 @@ public sealed class RuntimeFontIndex
 
     private static string Normalize(string value)
     {
-        string normalizedValue = value.IsNormalized(NormalizationForm.FormKC)
+        var normalizedValue = value.IsNormalized(NormalizationForm.FormKC)
             ? value
             : value.Normalize(NormalizationForm.FormKC);
         var result = new StringBuilder(normalizedValue.Length);
-        bool pendingSpace = false;
-        foreach (char character in normalizedValue)
+        var pendingSpace = false;
+        foreach (var character in normalizedValue)
         {
             if (char.IsWhiteSpace(character) || character is '_' or '-')
             {

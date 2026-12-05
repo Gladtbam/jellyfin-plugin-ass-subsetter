@@ -66,9 +66,9 @@ public sealed partial class SqliteFontRepository
         => _database.WriteAsync(
             async (connection, token) =>
             {
-                SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
+                var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
                 await using var transactionScope = transaction.ConfigureAwait(false);
-                SqliteCommand command = connection.CreateCommand();
+                var command = connection.CreateCommand();
                 await using var commandScope = command.ConfigureAwait(false);
                 command.Transaction = transaction;
                 command.CommandText = """
@@ -124,7 +124,7 @@ public sealed partial class SqliteFontRepository
                     return existing;
                 }
 
-                SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
+                var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
                 await using var transactionScope = transaction.ConfigureAwait(false);
                 var context = await ReadRenameCandidateContextAsync(connection, transaction, requirements, token).ConfigureAwait(false);
                 var proposed = ParseRenameRefresh(request.RequestJson);
@@ -139,8 +139,8 @@ public sealed partial class SqliteFontRepository
                     throw new InvalidOperationException("The source analysis or naming inputs changed before acceptance.");
                 }
 
-                bool same = context.State is not null && context.State.Status != FontRenameCandidateGenerationStatus.Stale;
-                SqliteCommand command = connection.CreateCommand();
+                var same = context.State is not null && context.State.Status != FontRenameCandidateGenerationStatus.Stale;
+                var command = connection.CreateCommand();
                 await using var commandScope = command.ConfigureAwait(false);
                 command.Transaction = transaction;
                 long? root = null;
@@ -150,7 +150,7 @@ public sealed partial class SqliteFontRepository
                 {
                     command.CommandText = "SELECT status, operation_kind, error FROM operation_request WHERE id = $id;";
                     command.Parameters.AddWithValue("$id", active);
-                    SqliteDataReader reader = await command.ExecuteReaderAsync(token).ConfigureAwait(false);
+                    var reader = await command.ExecuteReaderAsync(token).ConfigureAwait(false);
                     await using var readerScope = reader.ConfigureAwait(false);
                     if (await reader.ReadAsync(token).ConfigureAwait(false))
                     {
@@ -203,9 +203,9 @@ public sealed partial class SqliteFontRepository
         => _database.WriteAsync<IReadOnlyList<OperationRequest>>(
             async (connection, token) =>
             {
-                SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
+                var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
                 await using var transactionScope = transaction.ConfigureAwait(false);
-                SqliteCommand command = connection.CreateCommand();
+                var command = connection.CreateCommand();
                 await using var commandScope = command.ConfigureAwait(false);
                 command.Transaction = transaction;
                 command.CommandText = """
@@ -219,9 +219,9 @@ public sealed partial class SqliteFontRepository
                 command.Parameters.AddWithValue("$kind", (int)FontOperationKind.RefreshRenameCandidates);
                 command.Parameters.AddWithValue("$pending", (int)OperationRequestStatus.Pending);
                 var group = new List<OperationRequest>();
-                DateTimeOffset claimed = DateTimeOffset.UtcNow;
+                var claimed = DateTimeOffset.UtcNow;
                 {
-                    SqliteDataReader reader = await command.ExecuteReaderAsync(token).ConfigureAwait(false);
+                    var reader = await command.ExecuteReaderAsync(token).ConfigureAwait(false);
                     await using var readerScope = reader.ConfigureAwait(false);
                     while (await reader.ReadAsync(token).ConfigureAwait(false))
                     {
@@ -269,17 +269,17 @@ public sealed partial class SqliteFontRepository
         ValidateRenameStateFilter(status);
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, FontPageLimits.MaximumPageSize);
-        SqliteConnection connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var connectionScope = connection.ConfigureAwait(false);
-        SqliteTransaction transaction = BeginRenameReadTransaction(connection);
+        var transaction = BeginRenameReadTransaction(connection);
         await using var transactionScope = transaction.ConfigureAwait(false);
         var context = await ReadRenameCandidateContextAsync(connection, transaction, requirements, cancellationToken).ConfigureAwait(false);
-        SqliteCommand command = connection.CreateCommand();
+        var command = connection.CreateCommand();
         await using var commandScope = command.ConfigureAwait(false);
         command.Transaction = transaction;
         AddRenameStateParameters(command, status, context);
         command.CommandText = RenameStateRowsSql + "SELECT COUNT(*) FROM visible;";
-        long total = Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture);
+        var total = Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture);
         command.CommandText = RenameStateRowsSql + """
             SELECT v.row_key, v.row_type, v.file_id, v.generation_id, v.maintenance_batch_id, v.request_id,
                    v.status, v.error, v.can_execute, v.can_rollback,
@@ -293,12 +293,12 @@ public sealed partial class SqliteFontRepository
         command.Parameters.AddWithValue("$limit", pageSize);
         command.Parameters.AddWithValue("$offset", ((long)page - 1) * pageSize);
         var rows = new List<FontRenameStateRow>(pageSize);
-        SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         await using var readerScope = reader.ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            bool candidate = reader.GetInt32(1) == 0;
-            RenameItemRecord item = candidate
+            var candidate = reader.GetInt32(1) == 0;
+            var item = candidate
                 ? CandidateStateItem(JsonSerializer.Deserialize<FontRenameCandidate>(reader.GetString(10))!)
                 : JsonSerializer.Deserialize<RenameItemRecord>(reader.GetString(10))!;
             long? batchId = await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(4);
@@ -343,7 +343,7 @@ public sealed partial class SqliteFontRepository
 
     private static async Task ValidateActiveRenameReservationAsync(SqliteConnection connection, SqliteTransaction transaction, FontRenameExecutionPayload proposed, CancellationToken token)
     {
-        SqliteCommand command = connection.CreateCommand();
+        var command = connection.CreateCommand();
         await using var commandScope = command.ConfigureAwait(false);
         command.Transaction = transaction;
         command.CommandText = """
@@ -382,7 +382,7 @@ public sealed partial class SqliteFontRepository
         }
 
         var payload = FontOperationRequestPayloadCodec.ParseRenameExecution(request.RequestJson);
-        SqliteCommand command = connection.CreateCommand();
+        var command = connection.CreateCommand();
         await using var commandScope = command.ConfigureAwait(false);
         command.Transaction = transaction;
         command.CommandText = """
@@ -413,9 +413,9 @@ public sealed partial class SqliteFontRepository
     /// <returns>The stored context and its validity.</returns>
     public async Task<FontRenameCandidateReadContext> GetRenameCandidateContextAsync(FontRenameCandidateReadRequirements requirements, CancellationToken cancellationToken)
     {
-        SqliteConnection connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var connectionScope = connection.ConfigureAwait(false);
-        SqliteTransaction transaction = BeginRenameReadTransaction(connection);
+        var transaction = BeginRenameReadTransaction(connection);
         await using var transactionScope = transaction.ConfigureAwait(false);
         return await ReadRenameCandidateContextAsync(connection, transaction, requirements, cancellationToken).ConfigureAwait(false);
     }
@@ -428,9 +428,9 @@ public sealed partial class SqliteFontRepository
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "Only generated parameter names are interpolated; all IDs are bound parameters.")]
     public async Task<FontRenameCandidateSelection> LoadRenameCandidatesAsync(IReadOnlyList<long>? fileIds, FontRenameCandidateReadRequirements requirements, CancellationToken cancellationToken)
     {
-        SqliteConnection connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var connectionScope = connection.ConfigureAwait(false);
-        SqliteTransaction transaction = BeginRenameReadTransaction(connection);
+        var transaction = BeginRenameReadTransaction(connection);
         await using var transactionScope = transaction.ConfigureAwait(false);
         var context = await ReadRenameCandidateContextAsync(connection, transaction, requirements, cancellationToken).ConfigureAwait(false);
         var items = new List<FontRenameCandidate>();
@@ -439,11 +439,11 @@ public sealed partial class SqliteFontRepository
             return new(context, items);
         }
 
-        IEnumerable<long[]?> chunks = fileIds is null ? [null] : fileIds.Distinct().Chunk(200).Select(chunk => (long[]?)chunk);
+        var chunks = fileIds is null ? [null] : fileIds.Distinct().Chunk(200).Select(chunk => (long[]?)chunk);
         foreach (var chunk in chunks)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            SqliteCommand command = connection.CreateCommand();
+            var command = connection.CreateCommand();
             await using var commandScope = command.ConfigureAwait(false);
             command.Transaction = transaction;
             command.CommandText = "SELECT item_json FROM rename_candidate";
@@ -451,14 +451,14 @@ public sealed partial class SqliteFontRepository
             {
                 string[] names = [.. chunk.Select((_, index) => "$id" + index.ToString(CultureInfo.InvariantCulture))];
                 command.CommandText += " WHERE file_id IN (" + string.Join(",", names) + ")";
-                for (int index = 0; index < chunk.Length; index++)
+                for (var index = 0; index < chunk.Length; index++)
                 {
                     command.Parameters.AddWithValue(names[index], chunk[index]);
                 }
             }
 
             command.CommandText += " ORDER BY file_id;";
-            SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             await using var readerScope = reader.ConfigureAwait(false);
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
@@ -479,7 +479,7 @@ public sealed partial class SqliteFontRepository
         => _database.WriteAsync(
             async (connection, token) =>
             {
-                SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
+                var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
                 await using var transactionScope = transaction.ConfigureAwait(false);
                 var context = await ReadRenameCandidateContextAsync(connection, transaction, requirements, token).ConfigureAwait(false);
                 ValidateRenameCandidateWrite(context, state, requirements);
@@ -506,7 +506,7 @@ public sealed partial class SqliteFontRepository
         => _database.WriteAsync(
             async (connection, token) =>
             {
-                SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
+                var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
                 await using var transactionScope = transaction.ConfigureAwait(false);
                 var context = await ReadRenameCandidateContextAsync(connection, transaction, requirements, token).ConfigureAwait(false);
                 ValidateRenameCandidateWrite(context, preparation.State, requirements);
@@ -530,7 +530,7 @@ public sealed partial class SqliteFontRepository
     {
         FontPublishedAnalysisContext? publication = null;
         FontRenameCandidateState? state = null;
-        SqliteCommand command = connection.CreateCommand();
+        var command = connection.CreateCommand();
         await using var commandScope = command.ConfigureAwait(false);
         command.Transaction = transaction;
         command.CommandText = """
@@ -541,7 +541,7 @@ public sealed partial class SqliteFontRepository
             ORDER BY b.completed_utc DESC, b.id DESC LIMIT 1;
             """;
         command.Parameters.AddWithValue("$complete", (int)AnalysisBatchStatus.Complete);
-        SqliteDataReader reader = await command.ExecuteReaderAsync(token).ConfigureAwait(false);
+        var reader = await command.ExecuteReaderAsync(token).ConfigureAwait(false);
         await using (reader.ConfigureAwait(false))
         {
             if (await reader.ReadAsync(token).ConfigureAwait(false))
@@ -551,7 +551,7 @@ public sealed partial class SqliteFontRepository
         }
 
         command.CommandText = "SELECT state_json FROM rename_candidate_state WHERE singleton_id = 1;";
-        object? saved = await command.ExecuteScalarAsync(token).ConfigureAwait(false);
+        var saved = await command.ExecuteScalarAsync(token).ConfigureAwait(false);
         if (saved is string json)
         {
             state = JsonSerializer.Deserialize<FontRenameCandidateState>(json);
@@ -562,7 +562,7 @@ public sealed partial class SqliteFontRepository
 
     internal static FontRenameCandidateReadContext EvaluateRenameCandidateContext(FontPublishedAnalysisContext? publication, FontRenameCandidateState? state, FontRenameCandidateReadRequirements requirements)
     {
-        bool compatible = publication is not null && state is not null
+        var compatible = publication is not null && state is not null
             && publication.GenerationId == state.GenerationId && publication.AnalysisBatchId == state.AnalysisBatchId
             && publication.EvidenceVersion == requirements.AnalysisEvidenceVersion
             && publication.Input.PolicyFingerprint == requirements.PolicyFingerprint
@@ -574,8 +574,8 @@ public sealed partial class SqliteFontRepository
             state = state with { Status = FontRenameCandidateGenerationStatus.Stale };
         }
 
-        bool current = compatible && state!.Status == FontRenameCandidateGenerationStatus.Ready;
-        string? reason = current
+        var current = compatible && state!.Status == FontRenameCandidateGenerationStatus.Ready;
+        var reason = current
             ? null
             : publication is null
                 ? "A complete current font analysis is required."
@@ -597,7 +597,7 @@ public sealed partial class SqliteFontRepository
 
     private static async Task WriteRenameCandidateStateAsync(SqliteConnection connection, SqliteTransaction transaction, FontRenameCandidateState state, CancellationToken token)
     {
-        SqliteCommand command = connection.CreateCommand();
+        var command = connection.CreateCommand();
         await using var commandScope = command.ConfigureAwait(false);
         command.Transaction = transaction;
         command.CommandText = """
@@ -631,7 +631,7 @@ public sealed partial class SqliteFontRepository
     private static async Task ReplaceRenameCandidatesAsync(SqliteConnection connection, SqliteTransaction transaction, FontRenameCandidatePreparation preparation, CancellationToken token)
     {
         await WriteRenameCandidateStateAsync(connection, transaction, preparation.State, token).ConfigureAwait(false);
-        SqliteCommand command = connection.CreateCommand();
+        var command = connection.CreateCommand();
         await using var commandScope = command.ConfigureAwait(false);
         command.Transaction = transaction;
         command.CommandText = "DELETE FROM rename_candidate;";

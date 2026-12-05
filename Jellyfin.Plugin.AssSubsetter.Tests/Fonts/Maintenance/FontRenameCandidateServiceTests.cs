@@ -24,12 +24,12 @@ public sealed class FontRenameCandidateServiceTests : IDisposable
     [InlineData(QuarantineItemStatus.Restored, false)]
     public async Task ScheduledRenamePreservesRetainedPathsOfActiveQuarantines(QuarantineItemStatus status, bool protectedPath)
     {
-        CancellationToken token = TestContext.Current.CancellationToken;
+        var token = TestContext.Current.CancellationToken;
         var manifests = new InMemoryQuarantineManifestStore();
         var service = await PrepareAsync(includeSecondFile: true, quarantineManifests: manifests);
         var snapshot = await service.GetCurrentAsync(token);
-        FontFileRecord retained = snapshot.Items.Single(item => item.File.Id == 1).File;
-        string quarantinePath = Path.Combine(_root, "quarantine");
+        var retained = snapshot.Items.Single(item => item.File.Id == 1).File;
+        var quarantinePath = Path.Combine(_root, "quarantine");
         await manifests.SaveAsync(new QuarantineManifest
         {
             Version = 2,
@@ -51,7 +51,7 @@ public sealed class FontRenameCandidateServiceTests : IDisposable
             }]
         }, token);
 
-        OperationRequest request = Assert.IsType<OperationRequest>(await service.CreateScheduledRequestAsync(token));
+        var request = Assert.IsType<OperationRequest>(await service.CreateScheduledRequestAsync(token));
         string[] paths = [.. FontOperationRequestPayloadCodec.ParseRenameExecution(request.RequestJson).Items.Select(item => item.OldPath)];
 
         Assert.Equal(protectedPath ? 1 : 2, paths.Length);
@@ -64,7 +64,7 @@ public sealed class FontRenameCandidateServiceTests : IDisposable
         var service = await PrepareAsync();
         await PersistCurrentAsync(service);
         _duringProbe = () => throw new NotSupportedException("Persisted reads must not calculate or probe files");
-        int reads = _repository.InventoryLoadCallCount;
+        var reads = _repository.InventoryLoadCallCount;
         Assert.Single((await service.GetCurrentAsync(CancellationToken.None)).Items);
         Assert.Equal(reads, _repository.InventoryLoadCallCount);
     }
@@ -102,7 +102,7 @@ public sealed class FontRenameCandidateServiceTests : IDisposable
     public async Task PreparationUsesStagedGenerationAndNewQuarantineDecisions()
     {
         var service = await PrepareAsync();
-        long staged = await _repository.BeginGenerationAsync(Input(), [], CancellationToken.None);
+        var staged = await _repository.BeginGenerationAsync(Input(), [], CancellationToken.None);
         var files = (await _repository.LoadPublishedInventoryAsync(CancellationToken.None)).Select(file => file with { Id = 2, GenerationId = staged }).ToArray();
         await _repository.WriteInventoryAsync(staged, files, CancellationToken.None);
         var prepared = await service.PrepareForPublicationAsync(new AnalysisBatch
@@ -184,10 +184,10 @@ public sealed class FontRenameCandidateServiceTests : IDisposable
     public async Task RuleDriftPreparationStillPublishesAnalysisAndQueuesFreshCandidates()
     {
         await using var fixture = await SqliteRenameCandidateTests.Fixture.CreateAsync();
-        string root = Path.GetDirectoryName(fixture.Items[0].File.Path)!;
+        var root = Path.GetDirectoryName(fixture.Items[0].File.Path)!;
         var policy = new FontDirectoryPolicyResolver(root, null, null, false);
         var input = FontInventoryInputComparer.Capture([], policy, PhysicalFontAnalysisEvidenceSource.AnalysisCompatibilityKey);
-        long generation = await fixture.Repository.BeginGenerationAsync(input, [], CancellationToken.None);
+        var generation = await fixture.Repository.BeginGenerationAsync(input, [], CancellationToken.None);
         await fixture.Repository.WriteInventoryAsync(generation, [
             .. fixture.Items.Select(item => item.File with { Id = 0, GenerationId = generation, Faces = [FontNamingTestData.Face(names: [(1, "Example")])] })
         ], CancellationToken.None);
@@ -231,7 +231,7 @@ public sealed class FontRenameCandidateServiceTests : IDisposable
         var snapshot = await service.GetCurrentAsync(CancellationToken.None);
         await _repository.MarkAnalysisStaleAsync(snapshot.GenerationId, CancellationToken.None);
         await Assert.ThrowsAsync<InvalidOperationException>(() => SelectAsync(service, snapshot, "stale"));
-        long generation = await _repository.BeginGenerationAsync(Input(), [], CancellationToken.None);
+        var generation = await _repository.BeginGenerationAsync(Input(), [], CancellationToken.None);
         await _repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, EvidenceVersion = FontDuplicateAnalyzer.CurrentEvidenceVersion, SummaryJson = "{}" }, CancellationToken.None);
         await Assert.ThrowsAsync<InvalidOperationException>(() => SelectAsync(service, snapshot, "superseded"));
     }
@@ -284,7 +284,7 @@ public sealed class FontRenameCandidateServiceTests : IDisposable
     {
         var service = await PrepareAsync(includeSecondFile: true);
         using var cancellation = new CancellationTokenSource();
-        int probes = 0;
+        var probes = 0;
         _duringProbe = () =>
         {
             probes++;
@@ -305,7 +305,7 @@ public sealed class FontRenameCandidateServiceTests : IDisposable
     private async Task<FontRenameCandidateService> PrepareAsync(int evidenceVersion = FontDuplicateAnalyzer.CurrentEvidenceVersion, bool includeSecondFile = false, IQuarantineManifestStore? quarantineManifests = null)
     {
         Directory.CreateDirectory(_root);
-        long generation = await _repository.BeginGenerationAsync(Input(), [], CancellationToken.None);
+        var generation = await _repository.BeginGenerationAsync(Input(), [], CancellationToken.None);
         var file = FontNamingTestData.File(Path.Combine(_root, "old.ttf"), FontNamingTestData.Face(names: [(1, "Example")]));
         var files = new List<FontFileRecord> { file with { GenerationId = generation } };
         if (includeSecondFile)
@@ -313,7 +313,7 @@ public sealed class FontRenameCandidateServiceTests : IDisposable
             files.Add(FontNamingTestData.File(Path.Combine(_root, "other.ttf"), FontNamingTestData.Face(names: [(1, "Other")])) with { Id = 2, GenerationId = generation });
         }
 
-        for (int index = 0; index < files.Count; index++)
+        for (var index = 0; index < files.Count; index++)
         {
             var sourceFile = files[index];
             byte[] bytes = [(byte)index, 1, 2, 3];

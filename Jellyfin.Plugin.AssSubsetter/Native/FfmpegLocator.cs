@@ -60,11 +60,11 @@ internal static class FfmpegLocator
         string[] names = OperatingSystem.IsWindows() && !Path.HasExtension(encoderPath)
             ? [encoderPath, encoderPath + ".exe"]
             : [encoderPath];
-        foreach (string directory in (searchPath ?? string.Empty).Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        foreach (var directory in (searchPath ?? string.Empty).Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            foreach (string name in names)
+            foreach (var name in names)
             {
-                string candidate = Path.Join(directory, name);
+                var candidate = Path.Join(directory, name);
                 if (fileExists(candidate))
                 {
                     return candidate;
@@ -87,13 +87,13 @@ internal static class FfmpegLocator
         IReadOnlyList<string> commandLineArgs,
         Func<string, bool> fileExists)
     {
-        string? candidate = ExtractOption(ffmpegOptions);
+        var candidate = ExtractOption(ffmpegOptions);
         if (candidate is not null && fileExists(candidate))
         {
             return candidate;
         }
 
-        foreach (string argument in commandLineArgs)
+        foreach (var argument in commandLineArgs)
         {
             candidate = ExtractCommandLineOption(argument);
             if (candidate is not null && fileExists(candidate))
@@ -112,13 +112,13 @@ internal static class FfmpegLocator
             return null;
         }
 
-        int optionIndex = value.IndexOf(FfmpegOption, StringComparison.OrdinalIgnoreCase);
+        var optionIndex = value.IndexOf(FfmpegOption, StringComparison.OrdinalIgnoreCase);
         if (optionIndex < 0)
         {
             return null;
         }
 
-        ReadOnlySpan<char> remainder = value.AsSpan(optionIndex + FfmpegOption.Length).TrimStart();
+        var remainder = value.AsSpan(optionIndex + FfmpegOption.Length).TrimStart();
         if (remainder.IsEmpty)
         {
             return null;
@@ -127,11 +127,11 @@ internal static class FfmpegLocator
         if (remainder[0] == '"')
         {
             remainder = remainder[1..];
-            int closingQuote = remainder.IndexOf('"');
+            var closingQuote = remainder.IndexOf('"');
             return closingQuote >= 0 ? remainder[..closingQuote].ToString() : null;
         }
 
-        int separator = remainder.IndexOfAny(' ', '\t');
+        var separator = remainder.IndexOfAny(' ', '\t');
         return (separator >= 0 ? remainder[..separator] : remainder).ToString();
     }
 
@@ -142,7 +142,7 @@ internal static class FfmpegLocator
             return null;
         }
 
-        string path = argument[FfmpegOption.Length..].Trim();
+        var path = argument[FfmpegOption.Length..].Trim();
         if (path.Length >= 2 && path[0] == '"' && path[^1] == '"')
         {
             path = path[1..^1];

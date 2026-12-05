@@ -12,7 +12,7 @@ public sealed class BoundedBackgroundSchedulerTests
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var pendingStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        int running = 0;
+        var running = 0;
         async Task Block(CancellationToken token)
         {
             if (Interlocked.Increment(ref running) == 2)
@@ -66,7 +66,7 @@ public sealed class BoundedBackgroundSchedulerTests
             }
         }));
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
-        Task stop = scheduler.StopAsync();
+        var stop = scheduler.StopAsync();
         try
         {
             await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);

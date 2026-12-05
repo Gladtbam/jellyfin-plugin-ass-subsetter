@@ -10,7 +10,7 @@ public sealed class FontCandidateGeneratorTests
     public void Generate_ShouldBoundDeepComparisonsToCandidateBucketsAtTwentyThousandFaces()
     {
         var faces = new List<FontFaceEvidence>(20_002);
-        for (int index = 0; index < 20_000; index++)
+        for (var index = 0; index < 20_000; index++)
         {
             faces.Add(Face(index + 1, "UNRELATED-" + index, "strict-" + index));
         }
@@ -18,9 +18,9 @@ public sealed class FontCandidateGeneratorTests
         faces.Add(Face(30_001, "CONTROLLED-DUPLICATE", "controlled-strict"));
         faces.Add(Face(30_002, "CONTROLLED-DUPLICATE", "controlled-strict"));
 
-        FontCandidateGenerationResult result = FontCandidateGenerator.Generate(faces);
+        var result = FontCandidateGenerator.Generate(faces);
 
-        FontCandidatePair pair = Assert.Single(result.Pairs);
+        var pair = Assert.Single(result.Pairs);
         Assert.Equal(30_001, pair.LeftFaceId);
         Assert.Equal(30_002, pair.RightFaceId);
         Assert.InRange(result.BucketPairCount, 1, 8);
@@ -31,12 +31,12 @@ public sealed class FontCandidateGeneratorTests
     [Fact]
     public void Generate_ShouldDeduplicateUnorderedPairsAcrossIndependentBuckets()
     {
-        FontFaceEvidence left = Face(7, "EXAMPLE", "same-strict");
-        FontFaceEvidence right = Face(3, "EXAMPLE", "same-strict");
+        var left = Face(7, "EXAMPLE", "same-strict");
+        var right = Face(3, "EXAMPLE", "same-strict");
 
-        FontCandidateGenerationResult result = FontCandidateGenerator.Generate([left, right]);
+        var result = FontCandidateGenerator.Generate([left, right]);
 
-        FontCandidatePair pair = Assert.Single(result.Pairs);
+        var pair = Assert.Single(result.Pairs);
         Assert.Equal(3, pair.LeftFaceId);
         Assert.Equal(7, pair.RightFaceId);
         Assert.True(result.BucketPairCount > result.DeepComparisonCount);
@@ -53,7 +53,7 @@ public sealed class FontCandidateGeneratorTests
             Face(1, "SHARED", "strict-one")
         ];
 
-        FontCandidateGenerationResult result = FontCandidateGenerator.Generate(faces);
+        var result = FontCandidateGenerator.Generate(faces);
 
         Assert.Equal([new FontCandidatePair(1, 2), new FontCandidatePair(2, 3)], result.Pairs);
         Assert.Equal(5, result.BucketPairCount);
@@ -62,10 +62,10 @@ public sealed class FontCandidateGeneratorTests
     [Fact]
     public void Generate_ShouldPreserveBucketWorkCountForIdenticalMemberships()
     {
-        FontFaceEvidence template = Face(1, "EXAMPLE", "shared-strict");
+        var template = Face(1, "EXAMPLE", "shared-strict");
         FontFaceEvidence[] faces = [template with { FaceId = 7 }, template with { FaceId = 3 }, template];
 
-        FontCandidateGenerationResult result = FontCandidateGenerator.Generate(faces);
+        var result = FontCandidateGenerator.Generate(faces);
 
         Assert.Equal([new FontCandidatePair(1, 3), new FontCandidatePair(1, 7), new FontCandidatePair(3, 7)], result.Pairs);
         // Hash, strict fingerprint, identity, PostScript, two names and coverage: seven buckets.
@@ -75,7 +75,7 @@ public sealed class FontCandidateGeneratorTests
 
     private static FontFaceEvidence Face(long faceId, string identity, string strict)
     {
-        uint scalar = checked((uint)(0x1000 + faceId));
+        var scalar = checked((uint)(0x1000 + faceId));
         return new FontFaceEvidence
         {
             FaceId = faceId,

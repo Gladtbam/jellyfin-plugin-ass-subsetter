@@ -17,7 +17,7 @@ public static class FontCandidateGenerator
         ArgumentNullException.ThrowIfNull(faces);
         var buckets = new Dictionary<string, List<long>>(StringComparer.Ordinal);
         var faceIds = new HashSet<long>();
-        foreach (FontFaceEvidence face in faces)
+        foreach (var face in faces)
         {
             if (face.FaceId <= 0 || !faceIds.Add(face.FaceId))
             {
@@ -33,7 +33,7 @@ public static class FontCandidateGenerator
         long bucketPairCount = 0;
         var uniquePairs = new HashSet<(long Left, long Right)>();
         var expandedBuckets = new HashSet<List<long>>(BucketMembershipComparer.Instance);
-        foreach (List<long> bucket in buckets.Values.Where(values => values.Count > 1))
+        foreach (var bucket in buckets.Values.Where(values => values.Count > 1))
         {
             bucket.Sort();
             bucketPairCount = checked(bucketPairCount + ((long)bucket.Count * (bucket.Count - 1) / 2));
@@ -44,9 +44,9 @@ public static class FontCandidateGenerator
                 continue;
             }
 
-            for (int leftIndex = 0; leftIndex < bucket.Count - 1; leftIndex++)
+            for (var leftIndex = 0; leftIndex < bucket.Count - 1; leftIndex++)
             {
-                for (int rightIndex = leftIndex + 1; rightIndex < bucket.Count; rightIndex++)
+                for (var rightIndex = leftIndex + 1; rightIndex < bucket.Count; rightIndex++)
                 {
                     uniquePairs.Add((bucket[leftIndex], bucket[rightIndex]));
                 }
@@ -64,8 +64,8 @@ public static class FontCandidateGenerator
 
     private static void AddIdentityBuckets(Dictionary<string, List<long>> buckets, FontFaceEvidence face)
     {
-        FontIdentityEvidence identity = face.Identity;
-        string styleKey = string.Create(
+        var identity = face.Identity;
+        var styleKey = string.Create(
             CultureInfo.InvariantCulture,
             $"|{identity.Weight}|{identity.Width}|{identity.Slant}|{face.Technology}");
         AddValueBucket(buckets, "I:", identity.PrimaryIdentity, styleKey, face.FaceId);
@@ -75,12 +75,12 @@ public static class FontCandidateGenerator
         AddName(candidateNames, identity.PostScriptName, identity.SubfamilyName);
         AddName(candidateNames, identity.FamilyName, identity.SubfamilyName);
         AddName(candidateNames, identity.FullName, identity.SubfamilyName);
-        foreach (string name in identity.AllNames)
+        foreach (var name in identity.AllNames)
         {
             AddName(candidateNames, name, identity.SubfamilyName);
         }
 
-        foreach (string name in candidateNames)
+        foreach (var name in candidateNames)
         {
             AddValueBucket(buckets, "N:", name, string.Empty, face.FaceId);
         }
@@ -88,7 +88,7 @@ public static class FontCandidateGenerator
 
     private static void AddCoverageBucket(Dictionary<string, List<long>> buckets, FontFaceEvidence face)
     {
-        string? identity = face.Identity.FamilyName ?? face.Identity.PrimaryIdentity;
+        var identity = face.Identity.FamilyName ?? face.Identity.PrimaryIdentity;
         if (identity is null || face.UnicodeCoverage.Count == 0)
         {
             return;
@@ -96,7 +96,7 @@ public static class FontCandidateGenerator
 
         var signature = new StringBuilder(identity.Length + (face.UnicodeCoverage.Count * 20));
         signature.Append("C:").Append(identity).Append('|').Append(face.Technology).Append('|');
-        foreach (Inventory.UnicodeRange range in face.UnicodeCoverage)
+        foreach (var range in face.UnicodeCoverage)
         {
             signature.Append(range.Start.ToString("X", CultureInfo.InvariantCulture))
                 .Append('-')
@@ -144,7 +144,7 @@ public static class FontCandidateGenerator
 
     private static void AddBucket(Dictionary<string, List<long>> buckets, string key, long faceId)
     {
-        if (!buckets.TryGetValue(key, out List<long>? bucket))
+        if (!buckets.TryGetValue(key, out var bucket))
         {
             bucket = [];
             buckets.Add(key, bucket);
@@ -164,7 +164,7 @@ public static class FontCandidateGenerator
         public int GetHashCode(List<long> obj)
         {
             HashCode hash = default;
-            foreach (long faceId in obj)
+            foreach (var faceId in obj)
             {
                 hash.Add(faceId);
             }

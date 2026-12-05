@@ -15,10 +15,10 @@ public sealed class AtomicCacheFileTests : IDisposable
     [Fact]
     public async Task WriteAsync_ShouldReplaceDestinationOnlyAfterWriterSucceeds()
     {
-        string output = Path.Join(_tempDir, "subtitle.ass");
+        var output = Path.Join(_tempDir, "subtitle.ass");
         await File.WriteAllTextAsync(output, "old-cache", TestContext.Current.CancellationToken);
 
-        bool result = await AtomicCacheFile.WriteAsync(
+        var result = await AtomicCacheFile.WriteAsync(
             output,
             async (partial, token) =>
             {
@@ -38,10 +38,10 @@ public sealed class AtomicCacheFileTests : IDisposable
     [Fact]
     public async Task WriteAsync_ShouldPreserveDestinationAndCleanPartial_WhenWriterFails()
     {
-        string output = Path.Join(_tempDir, "subtitle.sup");
+        var output = Path.Join(_tempDir, "subtitle.sup");
         await File.WriteAllTextAsync(output, "old-cache", TestContext.Current.CancellationToken);
 
-        bool result = await AtomicCacheFile.WriteAsync(
+        var result = await AtomicCacheFile.WriteAsync(
             output,
             async (partial, token) =>
             {
@@ -59,7 +59,7 @@ public sealed class AtomicCacheFileTests : IDisposable
     [Fact]
     public async Task WriteAsync_ShouldPreserveDestinationAndCleanPartial_WhenCancelled()
     {
-        string output = Path.Join(_tempDir, "subtitle.ass");
+        var output = Path.Join(_tempDir, "subtitle.ass");
         await File.WriteAllTextAsync(output, "old-cache", TestContext.Current.CancellationToken);
         using var cts = new CancellationTokenSource();
 

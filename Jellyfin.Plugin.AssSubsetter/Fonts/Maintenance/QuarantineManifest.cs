@@ -47,7 +47,7 @@ public sealed record QuarantineManifest
             throw new InvalidDataException($"Unsupported quarantine evidence version {EvidenceVersion}.");
         }
 
-        foreach (QuarantineManifestItem item in Items)
+        foreach (var item in Items)
         {
             if (string.IsNullOrWhiteSpace(item.SourcePhysicalIdentity))
             {

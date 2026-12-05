@@ -21,9 +21,9 @@ internal static class OpenTypeFeatureVerifier
             return FontVerificationStatus.NotApplicable;
         }
 
-        FontVerificationStatus result = FontVerificationStatus.Passed;
-        int glyphCount = GlyphCount(face);
-        foreach (string tag in present)
+        var result = FontVerificationStatus.Passed;
+        var glyphCount = GlyphCount(face);
+        foreach (var tag in present)
         {
             if (tag is not "GSUB" and not "GPOS")
             {
@@ -31,7 +31,7 @@ internal static class OpenTypeFeatureVerifier
                 continue;
             }
 
-            FontVerificationStatus tableResult = ValidateLayoutTable(Get(face, tag).Data.Span, tag == "GSUB", glyphCount);
+            var tableResult = ValidateLayoutTable(Get(face, tag).Data.Span, tag == "GSUB", glyphCount);
             if (tableResult == FontVerificationStatus.Failed)
             {
                 return FontVerificationStatus.Failed;
@@ -59,8 +59,8 @@ internal static class OpenTypeFeatureVerifier
             return FontVerificationStatus.Unknown;
         }
 
-        ReadOnlySpan<byte> colr = Get(face, "COLR").Data.Span;
-        ReadOnlySpan<byte> cpal = Get(face, "CPAL").Data.Span;
+        var colr = Get(face, "COLR").Data.Span;
+        var cpal = Get(face, "CPAL").Data.Span;
         if (colr.Length < 14 || cpal.Length < 12)
         {
             return FontVerificationStatus.Failed;
@@ -71,9 +71,9 @@ internal static class OpenTypeFeatureVerifier
             return FontVerificationStatus.Unknown;
         }
 
-        if (!TryReadOffset(colr, 4, out int baseOffset)
-            || !TryReadOffset(colr, 8, out int layerOffset)
-            || !TryReadOffset(cpal, 8, out int colorOffset))
+        if (!TryReadOffset(colr, 4, out var baseOffset)
+            || !TryReadOffset(colr, 8, out var layerOffset)
+            || !TryReadOffset(cpal, 8, out var colorOffset))
         {
             return FontVerificationStatus.Failed;
         }
@@ -83,7 +83,7 @@ internal static class OpenTypeFeatureVerifier
         int entriesPerPalette = Read16(cpal, 2);
         int paletteCount = Read16(cpal, 4);
         int colorCount = Read16(cpal, 6);
-        int glyphCount = GlyphCount(face);
+        var glyphCount = GlyphCount(face);
         if (glyphCount <= 0 || baseCount == 0 || layerCount == 0 || entriesPerPalette == 0 || paletteCount == 0
             || baseOffset < 14 || layerOffset < 14 || colorOffset < 12 + (paletteCount * 2)
             || !Fits(colr, baseOffset, baseCount * 6) || !Fits(colr, layerOffset, layerCount * 4)
@@ -93,7 +93,7 @@ internal static class OpenTypeFeatureVerifier
             return FontVerificationStatus.Failed;
         }
 
-        for (int palette = 0; palette < paletteCount; palette++)
+        for (var palette = 0; palette < paletteCount; palette++)
         {
             if (Read16(cpal, 12 + (palette * 2)) + entriesPerPalette > colorCount)
             {
@@ -101,10 +101,10 @@ internal static class OpenTypeFeatureVerifier
             }
         }
 
-        int previousGlyph = -1;
-        for (int index = 0; index < baseCount; index++)
+        var previousGlyph = -1;
+        for (var index = 0; index < baseCount; index++)
         {
-            int offset = baseOffset + (index * 6);
+            var offset = baseOffset + (index * 6);
             int glyph = Read16(colr, offset);
             int firstLayer = Read16(colr, offset + 2);
             int layers = Read16(colr, offset + 4);
@@ -116,9 +116,9 @@ internal static class OpenTypeFeatureVerifier
             previousGlyph = glyph;
         }
 
-        for (int index = 0; index < layerCount; index++)
+        for (var index = 0; index < layerCount; index++)
         {
-            int offset = layerOffset + (index * 4);
+            var offset = layerOffset + (index * 4);
             int paletteIndex = Read16(colr, offset + 2);
             if (Read16(colr, offset) >= glyphCount || (paletteIndex != 0xFFFF && paletteIndex >= entriesPerPalette))
             {
@@ -157,14 +157,14 @@ internal static class OpenTypeFeatureVerifier
             return FontVerificationStatus.Unknown;
         }
 
-        ReadOnlySpan<byte> gvar = Get(face, "gvar").Data.Span;
+        var gvar = Get(face, "gvar").Data.Span;
         if (gvar.Length < 20 || Read32(gvar, 0) != 0x00010000)
         {
             return FontVerificationStatus.Failed;
         }
 
-        if (!TryReadOffset(gvar, 8, out int sharedTupleOffset)
-            || !TryReadOffset(gvar, 16, out int dataOffset))
+        if (!TryReadOffset(gvar, 8, out var sharedTupleOffset)
+            || !TryReadOffset(gvar, 16, out var dataOffset))
         {
             return FontVerificationStatus.Failed;
         }
@@ -173,9 +173,9 @@ internal static class OpenTypeFeatureVerifier
         int sharedTupleCount = Read16(gvar, 6);
         int glyphCount = Read16(gvar, 12);
         int flags = Read16(gvar, 14);
-        int offsetWidth = (flags & 1) != 0 ? 4 : 2;
-        long sharedTupleBytes = (long)sharedTupleCount * axisCount * 2;
-        int offsetArrayEnd = 20 + ((glyphCount + 1) * offsetWidth);
+        var offsetWidth = (flags & 1) != 0 ? 4 : 2;
+        var sharedTupleBytes = (long)sharedTupleCount * axisCount * 2;
+        var offsetArrayEnd = 20 + ((glyphCount + 1) * offsetWidth);
         if (axisCount != inspected.VariationAxes.Count || glyphCount != GlyphCount(face)
             || (flags & ~1) != 0 || !Fits(gvar, 20, (glyphCount + 1) * offsetWidth)
             || sharedTupleBytes > int.MaxValue || !Fits(gvar, sharedTupleOffset, (int)sharedTupleBytes)
@@ -186,9 +186,9 @@ internal static class OpenTypeFeatureVerifier
         }
 
         uint previous = 0;
-        for (int index = 0; index <= glyphCount; index++)
+        for (var index = 0; index <= glyphCount; index++)
         {
-            uint relative = offsetWidth == 4 ? Read32(gvar, 20 + (index * 4)) : (uint)(Read16(gvar, 20 + (index * 2)) * 2);
+            var relative = offsetWidth == 4 ? Read32(gvar, 20 + (index * 4)) : (uint)(Read16(gvar, 20 + (index * 2)) * 2);
             if (relative < previous || relative > gvar.Length - dataOffset)
             {
                 return FontVerificationStatus.Failed;
@@ -204,16 +204,16 @@ internal static class OpenTypeFeatureVerifier
 
     private static FontVerificationStatus ValidateLayoutTable(ReadOnlySpan<byte> table, bool substitution, int glyphCount)
     {
-        int extensionType = substitution ? 7 : 9;
+        var extensionType = substitution ? 7 : 9;
         if (table.Length < 10 || Read32(table, 0) is not 0x00010000 and not 0x00010001)
         {
             return FontVerificationStatus.Failed;
         }
 
-        bool hasUnverifiedContent = table.Length >= 14 && Read32(table, 0) == 0x00010001 && Read32(table, 10) != 0;
+        var hasUnverifiedContent = table.Length >= 14 && Read32(table, 0) == 0x00010001 && Read32(table, 10) != 0;
         if (Read32(table, 0) == 0x00010001
             && (table.Length < 14
-                || !TryReadOffset(table, 10, out int variationsOffset)
+                || !TryReadOffset(table, 10, out var variationsOffset)
                 || (variationsOffset != 0 && !Fits(table, variationsOffset, 4))))
         {
             return FontVerificationStatus.Failed;
@@ -237,9 +237,9 @@ internal static class OpenTypeFeatureVerifier
             return FontVerificationStatus.Failed;
         }
 
-        for (int index = 0; index < scriptCount; index++)
+        for (var index = 0; index < scriptCount; index++)
         {
-            int script = scriptOffset + Read16(table, scriptOffset + 2 + (index * 6) + 4);
+            var script = scriptOffset + Read16(table, scriptOffset + 2 + (index * 6) + 4);
             if (!Fits(table, script, 4))
             {
                 return FontVerificationStatus.Failed;
@@ -257,7 +257,7 @@ internal static class OpenTypeFeatureVerifier
                 return FontVerificationStatus.Failed;
             }
 
-            for (int language = 0; language < languageCount; language++)
+            for (var language = 0; language < languageCount; language++)
             {
                 if (!ValidateLanguage(table, script + Read16(table, script + 4 + (language * 6) + 4), featureCount))
                 {
@@ -266,9 +266,9 @@ internal static class OpenTypeFeatureVerifier
             }
         }
 
-        for (int index = 0; index < featureCount; index++)
+        for (var index = 0; index < featureCount; index++)
         {
-            int feature = featureOffset + Read16(table, featureOffset + 2 + (index * 6) + 4);
+            var feature = featureOffset + Read16(table, featureOffset + 2 + (index * 6) + 4);
             if (!Fits(table, feature, 4))
             {
                 return FontVerificationStatus.Failed;
@@ -280,7 +280,7 @@ internal static class OpenTypeFeatureVerifier
                 return FontVerificationStatus.Failed;
             }
 
-            for (int lookup = 0; lookup < count; lookup++)
+            for (var lookup = 0; lookup < count; lookup++)
             {
                 if (Read16(table, feature + 4 + (lookup * 2)) >= lookupCount)
                 {
@@ -289,9 +289,9 @@ internal static class OpenTypeFeatureVerifier
             }
         }
 
-        for (int index = 0; index < lookupCount; index++)
+        for (var index = 0; index < lookupCount; index++)
         {
-            int lookup = lookupOffset + Read16(table, lookupOffset + 2 + (index * 2));
+            var lookup = lookupOffset + Read16(table, lookupOffset + 2 + (index * 2));
             if (!Fits(table, lookup, 6))
             {
                 return FontVerificationStatus.Failed;
@@ -317,18 +317,18 @@ internal static class OpenTypeFeatureVerifier
                 hasUnverifiedContent = true;
             }
 
-            for (int subtableIndex = 0; subtableIndex < subtableCount; subtableIndex++)
+            for (var subtableIndex = 0; subtableIndex < subtableCount; subtableIndex++)
             {
                 int relativeOffset = Read16(table, lookup + 6 + (subtableIndex * 2));
-                int minimumOffset = 6 + (subtableCount * 2) + ((lookupFlags & 0x0010) != 0 ? 2 : 0);
-                int subtable = lookup + relativeOffset;
+                var minimumOffset = 6 + (subtableCount * 2) + ((lookupFlags & 0x0010) != 0 ? 2 : 0);
+                var subtable = lookup + relativeOffset;
                 if (relativeOffset < minimumOffset || !Fits(table, subtable, type == extensionType ? 8 : 2))
                 {
                     return FontVerificationStatus.Failed;
                 }
 
                 if (type == extensionType && (Read16(table, subtable) != 1
-                    || !TryReadOffset(table, subtable + 4, out int extensionOffset)
+                    || !TryReadOffset(table, subtable + 4, out var extensionOffset)
                     || extensionOffset < 8
                     || (long)subtable + extensionOffset > int.MaxValue
                     || !Fits(table, subtable + extensionOffset, 2)))
@@ -344,7 +344,7 @@ internal static class OpenTypeFeatureVerifier
                     continue;
                 }
 
-                FontVerificationStatus subtableResult = substitution
+                var subtableResult = substitution
                     ? ValidateSingleSubstitution(table, subtable, glyphCount)
                     : ValidateSinglePositioning(table, subtable, glyphCount);
                 if (subtableResult == FontVerificationStatus.Failed)
@@ -377,7 +377,7 @@ internal static class OpenTypeFeatureVerifier
             return FontVerificationStatus.Failed;
         }
 
-        List<int>? glyphs = ReadCoverage(table, offset + coverageOffset, glyphCount);
+        var glyphs = ReadCoverage(table, offset + coverageOffset, glyphCount);
         if (glyphs is null)
         {
             return FontVerificationStatus.Failed;
@@ -402,7 +402,7 @@ internal static class OpenTypeFeatureVerifier
             return FontVerificationStatus.Failed;
         }
 
-        for (int index = 0; index < count; index++)
+        for (var index = 0; index < count; index++)
         {
             if (Read16(table, offset + 6 + (index * 2)) >= glyphCount)
             {
@@ -423,14 +423,14 @@ internal static class OpenTypeFeatureVerifier
         int format = Read16(table, offset);
         int coverageOffset = Read16(table, offset + 2);
         int valueFormat = Read16(table, offset + 4);
-        int valueSize = System.Numerics.BitOperations.PopCount((uint)(valueFormat & 0xF)) * 2;
-        int headerSize = format == 1 ? 6 + valueSize : 8;
+        var valueSize = System.Numerics.BitOperations.PopCount((uint)(valueFormat & 0xF)) * 2;
+        var headerSize = format == 1 ? 6 + valueSize : 8;
         if (coverageOffset < headerSize || !Fits(table, offset + coverageOffset, 4))
         {
             return FontVerificationStatus.Failed;
         }
 
-        List<int>? glyphs = ReadCoverage(table, offset + coverageOffset, glyphCount);
+        var glyphs = ReadCoverage(table, offset + coverageOffset, glyphCount);
         if (glyphs is null)
         {
             return FontVerificationStatus.Failed;
@@ -484,7 +484,7 @@ internal static class OpenTypeFeatureVerifier
         var glyphs = new List<int>();
         if (format == 1 && Fits(table, offset + 4, count * 2))
         {
-            for (int index = 0; index < count; index++)
+            for (var index = 0; index < count; index++)
             {
                 int glyph = Read16(table, offset + 4 + (index * 2));
                 if (glyph >= glyphCount || (glyphs.Count > 0 && glyph <= glyphs[^1]))
@@ -500,9 +500,9 @@ internal static class OpenTypeFeatureVerifier
 
         if (format == 2 && Fits(table, offset + 4, count * 6))
         {
-            for (int index = 0; index < count; index++)
+            for (var index = 0; index < count; index++)
             {
-                int record = offset + 4 + (index * 6);
+                var record = offset + 4 + (index * 6);
                 int start = Read16(table, record);
                 int end = Read16(table, record + 2);
                 int coverageIndex = Read16(table, record + 4);
@@ -512,7 +512,7 @@ internal static class OpenTypeFeatureVerifier
                     return null;
                 }
 
-                for (int glyph = start; glyph <= end; glyph++)
+                for (var glyph = start; glyph <= end; glyph++)
                 {
                     glyphs.Add(glyph);
                 }
@@ -538,7 +538,7 @@ internal static class OpenTypeFeatureVerifier
             return false;
         }
 
-        for (int index = 0; index < count; index++)
+        for (var index = 0; index < count; index++)
         {
             if (Read16(table, offset + 6 + (index * 2)) >= featureCount)
             {
@@ -565,7 +565,7 @@ internal static class OpenTypeFeatureVerifier
 
     private static bool TryReadOffset(ReadOnlySpan<byte> data, int offset, out int value)
     {
-        uint raw = Read32(data, offset);
+        var raw = Read32(data, offset);
         value = raw <= int.MaxValue ? (int)raw : 0;
         return raw <= int.MaxValue;
     }

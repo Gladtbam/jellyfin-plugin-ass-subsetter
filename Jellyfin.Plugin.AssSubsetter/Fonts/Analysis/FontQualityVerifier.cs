@@ -37,16 +37,16 @@ internal static class FontQualityVerifier
 
     private static bool HasValidChecksum(OpenTypeTable table)
     {
-        ReadOnlySpan<byte> data = table.Data.Span;
+        var data = table.Data.Span;
         uint checksum = 0;
-        bool head = table.Tag == OpenTypeTag.FromString("head");
-        for (int offset = 0; offset < data.Length; offset += 4)
+        var head = table.Tag == OpenTypeTag.FromString("head");
+        for (var offset = 0; offset < data.Length; offset += 4)
         {
             uint word = 0;
-            for (int index = 0; index < 4; index++)
+            for (var index = 0; index < 4; index++)
             {
-                int position = offset + index;
-                byte value = position < data.Length && !(head && position is >= 8 and < 12) ? data[position] : (byte)0;
+                var position = offset + index;
+                var value = position < data.Length && !(head && position is >= 8 and < 12) ? data[position] : (byte)0;
                 word = (word << 8) | value;
             }
 
@@ -58,7 +58,7 @@ internal static class FontQualityVerifier
 
     private static FontVerificationStatus EmbeddingRights(OpenTypeFace face)
     {
-        if (!face.Tables.TryGetValue(OpenTypeTag.FromString("OS/2"), out OpenTypeTable? table) || table.Length < 10)
+        if (!face.Tables.TryGetValue(OpenTypeTag.FromString("OS/2"), out var table) || table.Length < 10)
         {
             return FontVerificationStatus.Unknown;
         }
@@ -69,24 +69,24 @@ internal static class FontQualityVerifier
 
     private static FontVerificationStatus VerifyVertical(OpenTypeFace face)
     {
-        bool hasHeader = face.Tables.TryGetValue(OpenTypeTag.FromString("vhea"), out OpenTypeTable? header);
-        bool hasMetrics = face.Tables.TryGetValue(OpenTypeTag.FromString("vmtx"), out OpenTypeTable? metrics);
+        var hasHeader = face.Tables.TryGetValue(OpenTypeTag.FromString("vhea"), out var header);
+        var hasMetrics = face.Tables.TryGetValue(OpenTypeTag.FromString("vmtx"), out var metrics);
         if (!hasHeader && !hasMetrics)
         {
             return FontVerificationStatus.NotApplicable;
         }
 
         if (!hasHeader || !hasMetrics || header!.Length < 36
-            || !face.Tables.TryGetValue(OpenTypeTag.FromString("maxp"), out OpenTypeTable? maxp)
+            || !face.Tables.TryGetValue(OpenTypeTag.FromString("maxp"), out var maxp)
             || maxp.Length < 6)
         {
             return FontVerificationStatus.Failed;
         }
 
-        ReadOnlySpan<byte> vhea = header.Data.Span;
+        var vhea = header.Data.Span;
         int glyphCount = BinaryPrimitives.ReadUInt16BigEndian(maxp.Data.Span.Slice(4, 2));
         int verticalMetricCount = BinaryPrimitives.ReadUInt16BigEndian(vhea.Slice(34, 2));
-        int expectedLength = (verticalMetricCount * 4) + ((glyphCount - verticalMetricCount) * 2);
+        var expectedLength = (verticalMetricCount * 4) + ((glyphCount - verticalMetricCount) * 2);
         return Status(BinaryPrimitives.ReadUInt32BigEndian(vhea) is 0x00010000 or 0x00011000
             && verticalMetricCount > 0
             && verticalMetricCount <= glyphCount
@@ -100,8 +100,8 @@ internal static class FontQualityVerifier
             return FontVerificationStatus.Failed;
         }
 
-        uint scalar = inspected.UnicodeMappings.Keys.Min();
-        byte[]? subset = HarfBuzzSubsetNative.SubsetFont(data, checked((uint)faceIndex), [scalar], NullLogger.Instance);
+        var scalar = inspected.UnicodeMappings.Keys.Min();
+        var subset = HarfBuzzSubsetNative.SubsetFont(data, checked((uint)faceIndex), [scalar], NullLogger.Instance);
         if (subset is null || subset.Length == 0)
         {
             return FontVerificationStatus.Failed;
@@ -109,8 +109,8 @@ internal static class FontQualityVerifier
 
         try
         {
-            OpenTypeContainer container = OpenTypeFontReader.Read(subset);
-            InspectedFontFace parsed = FontFaceInspector.Inspect(container.Faces[0]);
+            var container = OpenTypeFontReader.Read(subset);
+            var parsed = FontFaceInspector.Inspect(container.Faces[0]);
             return Status(parsed.IsClassifiable && parsed.UnicodeMappings.ContainsKey(scalar));
         }
         catch (InvalidDataException)

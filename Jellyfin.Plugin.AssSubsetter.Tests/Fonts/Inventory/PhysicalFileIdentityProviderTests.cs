@@ -11,8 +11,8 @@ public sealed class PhysicalFileIdentityProviderTests : IDisposable
     public void GetIdentity_ShouldMatchHardLinkedPaths()
     {
         Directory.CreateDirectory(_root);
-        string first = Path.Join(_root, "first.ttf");
-        string second = Path.Join(_root, "second.ttf");
+        var first = Path.Join(_root, "first.ttf");
+        var second = Path.Join(_root, "second.ttf");
         File.WriteAllBytes(first, [1, 2, 3]);
         CreateHardLink(second, first);
         var provider = new PlatformPhysicalFileIdentityProvider();
@@ -30,7 +30,7 @@ public sealed class PhysicalFileIdentityProviderTests : IDisposable
 
     private static void CreateHardLink(string newPath, string existingPath)
     {
-        int result = OperatingSystem.IsWindows()
+        var result = OperatingSystem.IsWindows()
             ? CreateHardLinkWindows(newPath, existingPath, IntPtr.Zero) ? 0 : Marshal.GetLastPInvokeError()
             : LinkUnix(existingPath, newPath);
         Assert.Equal(0, result);

@@ -61,7 +61,7 @@ public sealed class FontNamingFieldResolverTests
         var beta = FontNamingTestData.Face(1, 1, (1, "Beta"), (2, "Bold"), (4, "Beta Bold"), (8, "Maker")) with { Version = "Version 1.004" };
         var alpha = FontNamingTestData.Face(0, 0, (16, "Alpha"), (17, "Bold"), (4, "Alpha Bold"), (8, "Maker")) with { Version = "1.004" };
         var file = FontNamingTestData.File("source.TTC", beta, alpha);
-        string before = JsonSerializer.Serialize(file);
+        var before = JsonSerializer.Serialize(file);
         var fields = FontNamingFieldResolver.Resolve(file);
         Assert.Equal("Alpha+Beta", fields.Get("family").Text);
         Assert.Equal("Bold", fields.Get("style").Text);
@@ -89,7 +89,7 @@ public sealed class FontNamingFieldResolverTests
         var fields = FontNamingFieldResolver.Resolve(FontNamingTestData.File("source.ttc", first, second));
         Assert.Equal("Family", fields.Get("family").Text);
         Assert.Equal("-Collection", fields.Get("collectionSuffix").Text);
-        foreach (string name in new[] { "style", "styleSuffix", "manufacturer", "version", "versionSuffix" })
+        foreach (var name in new[] { "style", "styleSuffix", "manufacturer", "version", "versionSuffix" })
         {
             Assert.Equal("", fields.Get(name).Text);
             Assert.Equal("inconsistent-face-field", fields.Get(name).MissingReason);

@@ -38,7 +38,7 @@ internal sealed class InMemoryQuarantineManifestStore : IQuarantineManifestStore
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
-            foreach (QuarantineManifest manifest in _manifests.Values)
+            foreach (var manifest in _manifests.Values)
             {
                 manifest.ValidateCurrentFormat();
             }

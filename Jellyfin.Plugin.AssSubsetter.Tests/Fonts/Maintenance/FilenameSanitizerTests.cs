@@ -19,7 +19,7 @@ public class FilenameSanitizerTests
     [Fact]
     public void LimitPath_ShouldPreserveExtensionAndFingerprintSuffix()
     {
-        string name = FilenameSanitizer.LimitPath(new string('a', 300), ".ttf", "-a1b2c3d4", 80);
+        var name = FilenameSanitizer.LimitPath(new string('a', 300), ".ttf", "-a1b2c3d4", 80);
         Assert.True(name.Length <= 80);
         Assert.EndsWith("-a1b2c3d4.ttf", name, StringComparison.Ordinal);
     }
@@ -27,7 +27,7 @@ public class FilenameSanitizerTests
     [Fact]
     public void LimitPath_ShouldRespectPortableUtf8ByteLimits()
     {
-        string name = FilenameSanitizer.LimitPath(new string('字', 200), ".ttf", "-a1b2c3d4", 240);
+        var name = FilenameSanitizer.LimitPath(new string('字', 200), ".ttf", "-a1b2c3d4", 240);
         Assert.True(System.Text.Encoding.UTF8.GetByteCount(name) <= 240);
     }
 }

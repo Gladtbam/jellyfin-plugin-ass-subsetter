@@ -33,7 +33,7 @@ internal static class FontScheduledTaskExecution
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            FontTaskExecutionResult result = await execute(taskProgress, cancellationToken).ConfigureAwait(false);
+            var result = await execute(taskProgress, cancellationToken).ConfigureAwait(false);
             if (result.Outcome == FontTaskOutcome.TaskActive)
             {
                 throw new OperationCanceledException("Another font maintenance task is active; this scheduled execution was cancelled.");
@@ -123,7 +123,7 @@ internal static class FontScheduledTaskExecution
 
             lock (_sync)
             {
-                double bounded = Math.Clamp(value, 0, 99);
+                var bounded = Math.Clamp(value, 0, 99);
                 if (_complete || bounded <= _last || (bounded < 99 && bounded - _last < 0.1))
                 {
                     return;

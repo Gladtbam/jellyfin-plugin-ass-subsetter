@@ -21,7 +21,7 @@ public sealed partial class SqliteFontRepository
     /// <returns>The file and Face totals from one database snapshot.</returns>
     public async Task<(long FileCount, long FaceCount)> GetPublishedInventoryCountsAsync(CancellationToken cancellationToken)
     {
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
         var counts = await context.Set<SchemaInfoRow>().Where(row => row.SingletonId == 1)
             .Select(schema => new
@@ -58,7 +58,7 @@ public sealed partial class SqliteFontRepository
 
         var requestedPaths = paths.ToHashSet(FontPathComparison.Comparer);
         string[] pathKeys = [.. requestedPaths.Select(FontPathComparison.Key).Distinct(StringComparer.Ordinal)];
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var contextScope = context.ConfigureAwait(false);
         // Read the publication pointer and file evidence in one SQLite statement snapshot.
         var files = await (from schema in context.Set<SchemaInfoRow>()
@@ -88,12 +88,12 @@ public sealed partial class SqliteFontRepository
 
     private async Task<IReadOnlyList<FontFileRecord>> LoadInventoryCoreAsync(long? generationId, bool includeCoverage, CancellationToken cancellationToken)
     {
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var contextScope = context.ConfigureAwait(false);
-        SqliteTransaction transaction = await BeginReadSnapshotAsync(context, cancellationToken).ConfigureAwait(false);
+        var transaction = await BeginReadSnapshotAsync(context, cancellationToken).ConfigureAwait(false);
         await using var transactionScope = transaction.ConfigureAwait(false);
-        long? generation = generationId ?? await PublishedGenerationAsync(context, cancellationToken).ConfigureAwait(false);
-        IQueryable<FontFileRow> filesQuery = context.Set<FontFileRow>().Where(file => file.GenerationId == generation);
+        var generation = generationId ?? await PublishedGenerationAsync(context, cancellationToken).ConfigureAwait(false);
+        var filesQuery = context.Set<FontFileRow>().Where(file => file.GenerationId == generation);
         var result = await ReadInventoryAsync(context, filesQuery, includeCoverage, cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         return result;
@@ -102,15 +102,15 @@ public sealed partial class SqliteFontRepository
     private static async Task<IReadOnlyList<FontFileRecord>> ReadInventoryAsync(
         FontDbContext context, IQueryable<FontFileRow> filesQuery, bool includeCoverage, CancellationToken cancellationToken)
     {
-        List<FontFileRow> files = await filesQuery.OrderBy(file => file.NormalizedPath).ToListAsync(cancellationToken).ConfigureAwait(false);
-        IQueryable<FontFaceRow> facesQuery = context.Set<FontFaceRow>().Where(face => filesQuery.Select(file => file.Id).Contains(face.FileId));
-        List<FontFaceRow> faces = await facesQuery.OrderBy(face => face.FaceIndex).ToListAsync(cancellationToken).ConfigureAwait(false);
-        List<FontPathAliasRow> aliases = await context.Set<FontPathAliasRow>()
+        var files = await filesQuery.OrderBy(file => file.NormalizedPath).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var facesQuery = context.Set<FontFaceRow>().Where(face => filesQuery.Select(file => file.Id).Contains(face.FileId));
+        var faces = await facesQuery.OrderBy(face => face.FaceIndex).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var aliases = await context.Set<FontPathAliasRow>()
             .Where(alias => filesQuery.Select(file => file.Id).Contains(alias.FileId)).OrderBy(alias => alias.NormalizedPath)
             .ToListAsync(cancellationToken).ConfigureAwait(false);
         var metadata = await LoadFaceMetadataAsync(context, facesQuery.Select(face => face.Id), includeCoverage, cancellationToken).ConfigureAwait(false);
-        ILookup<long, FontFaceRow> facesByFile = faces.ToLookup(face => face.FileId);
-        ILookup<long, FontPathAliasRow> aliasesByFile = aliases.ToLookup(alias => alias.FileId);
+        var facesByFile = faces.ToLookup(face => face.FileId);
+        var aliasesByFile = aliases.ToLookup(alias => alias.FileId);
         return
         [
             .. files.Select(file => new FontFileRecord
@@ -140,12 +140,12 @@ public sealed partial class SqliteFontRepository
 
     private async Task<IReadOnlyList<RuntimeFontFace>> LoadRuntimeFacesCoreAsync(long? generationId, CancellationToken cancellationToken)
     {
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var contextScope = context.ConfigureAwait(false);
-        SqliteTransaction transaction = await BeginReadSnapshotAsync(context, cancellationToken).ConfigureAwait(false);
+        var transaction = await BeginReadSnapshotAsync(context, cancellationToken).ConfigureAwait(false);
         await using var transactionScope = transaction.ConfigureAwait(false);
-        long? generation = generationId ?? await PublishedGenerationAsync(context, cancellationToken).ConfigureAwait(false);
-        IQueryable<long> faceIds = from file in context.Set<FontFileRow>()
+        var generation = generationId ?? await PublishedGenerationAsync(context, cancellationToken).ConfigureAwait(false);
+        var faceIds = from file in context.Set<FontFileRow>()
                                    join face in context.Set<FontFaceRow>() on file.Id equals face.FileId
                                    where file.GenerationId == generation
                                    select face.Id;
@@ -187,16 +187,16 @@ public sealed partial class SqliteFontRepository
     private static async Task<(ILookup<long, FaceNameRow> Names, Dictionary<long, IReadOnlyList<OpenTypeNameRecord>> Evidence, Dictionary<long, IReadOnlyList<UnicodeRange>> Coverage)>
         LoadFaceMetadataAsync(FontDbContext context, IQueryable<long> faceIds, bool includeCoverage, CancellationToken cancellationToken)
     {
-        List<FaceNameRow> names = await context.Set<FaceNameRow>().Where(name => faceIds.Contains(name.FaceId))
+        var names = await context.Set<FaceNameRow>().Where(name => faceIds.Contains(name.FaceId))
             .OrderBy(name => name.Ordinal).ToListAsync(cancellationToken).ConfigureAwait(false);
-        List<FaceNameEvidenceRow> evidence = await context.Set<FaceNameEvidenceRow>().Where(row => faceIds.Contains(row.FaceId))
+        var evidence = await context.Set<FaceNameEvidenceRow>().Where(row => faceIds.Contains(row.FaceId))
             .ToListAsync(cancellationToken).ConfigureAwait(false);
         var coverage = new Dictionary<long, IReadOnlyList<UnicodeRange>>();
         if (includeCoverage)
         {
-            List<FaceCoverageRow> rows = await context.Set<FaceCoverageRow>().Where(row => row.CoverageKind == 1 && faceIds.Contains(row.FaceId))
+            var rows = await context.Set<FaceCoverageRow>().Where(row => row.CoverageKind == 1 && faceIds.Contains(row.FaceId))
                 .ToListAsync(cancellationToken).ConfigureAwait(false);
-            foreach (FaceCoverageRow row in rows)
+            foreach (var row in rows)
             {
                 coverage.Add(row.FaceId, UnicodeCoverageCodec.Decode(row.CompactValue));
             }
@@ -214,9 +214,9 @@ public sealed partial class SqliteFontRepository
     private static async Task<SqliteTransaction> BeginReadSnapshotAsync(FontDbContext context, CancellationToken cancellationToken)
     {
         // Deferred transactions pin the first SELECT's WAL snapshot without acquiring the writer lock.
-        SqliteConnection connection = (SqliteConnection)context.Database.GetDbConnection();
+        var connection = (SqliteConnection)context.Database.GetDbConnection();
         cancellationToken.ThrowIfCancellationRequested();
-        SqliteTransaction transaction = connection.BeginTransaction(deferred: true);
+        var transaction = connection.BeginTransaction(deferred: true);
         try
         {
             await context.Database.UseTransactionAsync(transaction, cancellationToken).ConfigureAwait(false);

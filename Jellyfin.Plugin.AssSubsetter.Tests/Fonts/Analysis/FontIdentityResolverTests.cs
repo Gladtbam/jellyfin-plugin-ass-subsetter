@@ -8,12 +8,12 @@ public sealed class FontIdentityResolverTests
     [Fact]
     public void Resolve_ShouldNormalizeNamesWithoutRemovingHyphensOrStyleWords()
     {
-        InspectedFontFace face = Face(
+        var face = Face(
             Name(6, "  Foo\u00a0-Bar   Italic  "),
             Name(16, "ＦＯＯ  Family"),
             Name(17, "Semi-Bold"));
 
-        FontIdentityEvidence result = FontIdentityResolver.Resolve(face);
+        var result = FontIdentityResolver.Resolve(face);
 
         Assert.Equal("FOO -BAR ITALIC", result.PostScriptName);
         Assert.Equal("FOO FAMILY", result.FamilyName);
@@ -47,7 +47,7 @@ public sealed class FontIdentityResolverTests
             records.Add(Name(17, "Typographic Style"));
         }
 
-        FontIdentityEvidence result = FontIdentityResolver.Resolve(Face([.. records]));
+        var result = FontIdentityResolver.Resolve(Face([.. records]));
 
         Assert.Equal(expectedFamily, result.FamilyName);
         Assert.Equal(expectedStyle, result.SubfamilyName);
@@ -58,7 +58,7 @@ public sealed class FontIdentityResolverTests
     [Fact]
     public void Resolve_ShouldUseFullNameThenUniqueIdOnlyAsFallbackEvidence()
     {
-        FontIdentityEvidence result = FontIdentityResolver.Resolve(Face(
+        var result = FontIdentityResolver.Resolve(Face(
             Name(4, "Example Full Regular"),
             Name(3, "Vendor:Example:2.0")));
 
@@ -70,7 +70,7 @@ public sealed class FontIdentityResolverTests
     [Fact]
     public void Resolve_ShouldExcludeVersionAndDescriptiveMetadataFromIdentityNames()
     {
-        FontIdentityEvidence result = FontIdentityResolver.Resolve(Face(
+        var result = FontIdentityResolver.Resolve(Face(
             Name(0, "Shared Copyright"),
             Name(1, "Example Family"),
             Name(2, "Regular"),
@@ -86,13 +86,13 @@ public sealed class FontIdentityResolverTests
     [Fact]
     public void Resolve_ShouldMakeVersionOrderableWhenHeadAndNameVersionAgree()
     {
-        InspectedFontFace face = Face(Name(5, "Version 2.010"), Name(3, "Vendor:Example:2.010")) with
+        var face = Face(Name(5, "Version 2.010"), Name(3, "Vendor:Example:2.010")) with
         {
             HeadRevision = "2.01",
             VendorId = "TEST"
         };
 
-        FontVersionEvidence version = FontIdentityResolver.Resolve(face).Version;
+        var version = FontIdentityResolver.Resolve(face).Version;
 
         Assert.True(version.IsReliable);
         Assert.Equal(2.01m, version.Value);
@@ -105,13 +105,13 @@ public sealed class FontIdentityResolverTests
     [Fact]
     public void Resolve_ShouldRejectContradictoryVersionEvidence()
     {
-        InspectedFontFace face = Face(Name(5, "Version 3.0"), Name(3, "Vendor:Example:2.0")) with
+        var face = Face(Name(5, "Version 3.0"), Name(3, "Vendor:Example:2.0")) with
         {
             HeadRevision = "2.0",
             VendorId = "TEST"
         };
 
-        FontVersionEvidence version = FontIdentityResolver.Resolve(face).Version;
+        var version = FontIdentityResolver.Resolve(face).Version;
 
         Assert.False(version.IsReliable);
         Assert.Null(version.Value);

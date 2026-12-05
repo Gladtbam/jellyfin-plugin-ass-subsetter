@@ -42,12 +42,12 @@ public sealed class FileQuarantineManifestStore : IQuarantineManifestStore
     public async Task SaveAsync(QuarantineManifest manifest, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(manifest);
-        string manifestDirectory = ManifestBatchDirectory(manifest.BatchId);
+        var manifestDirectory = ManifestBatchDirectory(manifest.BatchId);
         ValidateGeneratedItemPaths(manifest, QuarantineBatchDirectory(manifest.BatchId));
         Directory.CreateDirectory(manifestDirectory);
-        string finalPath = Path.Combine(manifestDirectory, "manifest.json");
-        string temporaryPath = Path.Combine(manifestDirectory, "manifest.tmp");
-        byte[] json = JsonSerializer.SerializeToUtf8Bytes(manifest, _jsonOptions);
+        var finalPath = Path.Combine(manifestDirectory, "manifest.json");
+        var temporaryPath = Path.Combine(manifestDirectory, "manifest.tmp");
+        var json = JsonSerializer.SerializeToUtf8Bytes(manifest, _jsonOptions);
         try
         {
             var stream = new FileStream(
@@ -87,7 +87,7 @@ public sealed class FileQuarantineManifestStore : IQuarantineManifestStore
         }
 
         var manifests = new List<QuarantineManifest>();
-        foreach (string path in Directory.EnumerateFiles(_manifestRoot, "manifest.json", SearchOption.AllDirectories))
+        foreach (var path in Directory.EnumerateFiles(_manifestRoot, "manifest.json", SearchOption.AllDirectories))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var stream = new FileStream(
@@ -98,7 +98,7 @@ public sealed class FileQuarantineManifestStore : IQuarantineManifestStore
                 64 * 1024,
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
             await using var streamScope = stream.ConfigureAwait(false);
-            QuarantineManifest? manifest = await JsonSerializer.DeserializeAsync<QuarantineManifest>(
+            var manifest = await JsonSerializer.DeserializeAsync<QuarantineManifest>(
                 stream,
                 _jsonOptions,
                 cancellationToken).ConfigureAwait(false);
@@ -107,7 +107,7 @@ public sealed class FileQuarantineManifestStore : IQuarantineManifestStore
                 continue;
             }
 
-            string manifestDirectory = ManifestBatchDirectory(manifest.BatchId);
+            var manifestDirectory = ManifestBatchDirectory(manifest.BatchId);
             if (!string.Equals(Path.GetFullPath(path), Path.Combine(manifestDirectory, "manifest.json"), FontPathComparison.Comparison))
             {
                 continue;
@@ -124,10 +124,10 @@ public sealed class FileQuarantineManifestStore : IQuarantineManifestStore
     {
         manifest.ValidateCurrentFormat();
 
-        string itemRoot = Path.Combine(batchDirectory, "items");
-        foreach (QuarantineManifestItem item in manifest.Items)
+        var itemRoot = Path.Combine(batchDirectory, "items");
+        foreach (var item in manifest.Items)
         {
-            string stem = item.FileId.ToString("D20", CultureInfo.InvariantCulture);
+            var stem = item.FileId.ToString("D20", CultureInfo.InvariantCulture);
             if (!string.Equals(Path.GetFullPath(item.StagingPath), Path.Combine(itemRoot, stem + ".stage"), FontPathComparison.Comparison)
                 || !string.Equals(Path.GetFullPath(item.QuarantinePath), Path.Combine(itemRoot, stem + ".font"), FontPathComparison.Comparison))
             {

@@ -14,13 +14,13 @@ public sealed class FontOperationRequestStoreTests
         var timeProvider = new FixedTimeProvider(new DateTimeOffset(2026, 8, 2, 1, 2, 3, TimeSpan.Zero));
         var store = new FontOperationRequestStore(repository, timeProvider);
 
-        OperationRequest first = await store.CreateAsync(
+        var first = await store.CreateAsync(
             FontOperationKind.Quarantine,
             42,
             [9, 3, 9],
             "request-key",
             CancellationToken.None);
-        OperationRequest second = await store.CreateAsync(
+        var second = await store.CreateAsync(
             FontOperationKind.Quarantine,
             42,
             [3, 9],
@@ -29,7 +29,7 @@ public sealed class FontOperationRequestStoreTests
 
         Assert.Equal(first.Id, second.Id);
         Assert.Equal(timeProvider.GetUtcNow(), first.CreatedUtc);
-        using JsonDocument payload = JsonDocument.Parse(first.RequestJson);
+        using var payload = JsonDocument.Parse(first.RequestJson);
         Assert.Equal(42, payload.RootElement.GetProperty("batchId").GetInt64());
         Assert.Equal([3L, 9L], payload.RootElement.GetProperty("selectedFileIds").EnumerateArray().Select(value => value.GetInt64()));
         Assert.DoesNotContain("path", first.RequestJson, StringComparison.OrdinalIgnoreCase);
@@ -56,11 +56,11 @@ public sealed class FontOperationRequestStoreTests
         var repository = new InMemoryFontRepository();
         var store = new FontOperationRequestStore(repository, TimeProvider.System);
 
-        OperationRequest first = await store.CreateTaskAsync(
+        var first = await store.CreateTaskAsync(
             FontOperationKind.Analyze,
             "scheduled-analyze",
             CancellationToken.None);
-        OperationRequest second = await store.CreateTaskAsync(
+        var second = await store.CreateTaskAsync(
             FontOperationKind.Analyze,
             "scheduled-analyze",
             CancellationToken.None);
@@ -81,7 +81,7 @@ public sealed class FontOperationRequestStoreTests
         var repository = new InMemoryFontRepository();
         var store = new FontOperationRequestStore(repository, TimeProvider.System);
 
-        OperationRequest request = await store.CreateTaskAsync(
+        var request = await store.CreateTaskAsync(
             FontOperationKind.RebuildDerivedData,
             "rebuild-derived-data",
             CancellationToken.None);

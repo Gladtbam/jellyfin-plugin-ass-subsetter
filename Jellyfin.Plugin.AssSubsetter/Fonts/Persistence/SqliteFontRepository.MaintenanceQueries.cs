@@ -19,7 +19,7 @@ public sealed partial class SqliteFontRepository
     /// <returns>The batch, or <see langword="null"/> when it does not exist.</returns>
     public async Task<MaintenanceBatch?> GetMaintenanceBatchAsync(long batchId, CancellationToken cancellationToken)
     {
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
         var transaction = await BeginReadSnapshotAsync(context, cancellationToken).ConfigureAwait(false);
         await using var transactionScope = transaction.ConfigureAwait(false);
@@ -33,7 +33,7 @@ public sealed partial class SqliteFontRepository
     /// <returns>The batch, or <see langword="null"/> when the request has not started one.</returns>
     public async Task<MaintenanceBatch?> GetMaintenanceBatchByOperationRequestAsync(long operationRequestId, CancellationToken cancellationToken)
     {
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
         var transaction = await BeginReadSnapshotAsync(context, cancellationToken).ConfigureAwait(false);
         await using var transactionScope = transaction.ConfigureAwait(false);
@@ -56,13 +56,13 @@ public sealed partial class SqliteFontRepository
             return new FontRepositoryPage<MaintenanceBatch>([], 0);
         }
 
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
         var transaction = await BeginReadSnapshotAsync(context, cancellationToken).ConfigureAwait(false);
         await using var transactionScope = transaction.ConfigureAwait(false);
-        int[]? kindValues = kinds?.Select(kind => (int)kind).ToArray();
-        long count = await CountMaintenanceBatchesAsync(context, kindValues, cancellationToken).ConfigureAwait(false);
-        List<MaintenanceBatchRow> rows = await SelectMaintenanceBatchPage(context, offset, pageSize, kindValues).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var kindValues = kinds?.Select(kind => (int)kind).ToArray();
+        var count = await CountMaintenanceBatchesAsync(context, kindValues, cancellationToken).ConfigureAwait(false);
+        var rows = await SelectMaintenanceBatchPage(context, offset, pageSize, kindValues).ToListAsync(cancellationToken).ConfigureAwait(false);
         return new FontRepositoryPage<MaintenanceBatch>(await LoadMaintenanceRecordsAsync(context, rows, cancellationToken).ConfigureAwait(false), count);
     }
 
@@ -82,18 +82,18 @@ public sealed partial class SqliteFontRepository
             return new([], 0);
         }
 
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
         var transaction = await BeginReadSnapshotAsync(context, cancellationToken).ConfigureAwait(false);
         await using var transactionScope = transaction.ConfigureAwait(false);
-        int[]? kindValues = kinds?.Select(kind => (int)kind).ToArray();
-        long count = await CountMaintenanceBatchesAsync(context, kindValues, cancellationToken).ConfigureAwait(false);
+        var kindValues = kinds?.Select(kind => (int)kind).ToArray();
+        var count = await CountMaintenanceBatchesAsync(context, kindValues, cancellationToken).ConfigureAwait(false);
         if (offset >= count)
         {
             return new([], count);
         }
 
-        List<MaintenanceBatchSummary> items = await SelectMaintenanceBatchPage(context, offset, pageSize, kindValues)
+        var items = await SelectMaintenanceBatchPage(context, offset, pageSize, kindValues)
             .Select(batch => new MaintenanceBatchSummary(
                 batch.Id,
                 batch.OperationRequestId,
@@ -117,8 +117,8 @@ public sealed partial class SqliteFontRepository
 
     private static IQueryable<MaintenanceBatchRow> SelectMaintenanceBatchPage(FontDbContext context, long offset, int pageSize, int[]? kindValues)
     {
-        string kindsJson = JsonSerializer.Serialize(kindValues ?? []);
-        int filter = kindValues is null ? 0 : 1;
+        var kindsJson = JsonSerializer.Serialize(kindValues ?? []);
+        var filter = kindValues is null ? 0 : 1;
         var ids = context.Database.SqlQuery<long>($"""
             SELECT id AS Value FROM maintenance_batch
             WHERE ({filter} = 0 OR operation_kind IN (SELECT value FROM json_each({kindsJson})))
@@ -146,15 +146,15 @@ public sealed partial class SqliteFontRepository
             return new FontRepositoryPage<QuarantineItemRecord>([], 0);
         }
 
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
         var transaction = await BeginReadSnapshotAsync(context, cancellationToken).ConfigureAwait(false);
         await using var transactionScope = transaction.ConfigureAwait(false);
         int[] codes = [.. statuses.Select(status => (int)status)];
-        string json = JsonSerializer.Serialize(codes);
-        int kind = (int)FontOperationKind.Quarantine;
+        var json = JsonSerializer.Serialize(codes);
+        var kind = (int)FontOperationKind.Quarantine;
         // Rank once: a correlated newer-row lookup would repeatedly scan unindexed source paths.
-        List<long> counts = await context.Database.SqlQuery<long>($"""
+        var counts = await context.Database.SqlQuery<long>($"""
             WITH ranked AS (
                 SELECT qi.status, ROW_NUMBER() OVER (PARTITION BY qi.source_path ORDER BY qi.id DESC) AS source_rank
                 FROM quarantine_item qi JOIN maintenance_batch b ON b.id = qi.maintenance_batch_id
@@ -163,8 +163,8 @@ public sealed partial class SqliteFontRepository
             SELECT COUNT(*) AS Value FROM ranked
             WHERE source_rank = 1 AND status IN (SELECT value FROM json_each({json}))
             """).ToListAsync(cancellationToken).ConfigureAwait(false);
-        long count = counts.Single();
-        List<QuarantineItemRow> rows = await context.Set<QuarantineItemRow>().FromSqlInterpolated($"""
+        var count = counts.Single();
+        var rows = await context.Set<QuarantineItemRow>().FromSqlInterpolated($"""
             WITH ranked AS (
                 SELECT qi.*, ROW_NUMBER() OVER (PARTITION BY qi.source_path ORDER BY qi.id DESC) AS source_rank
                 FROM quarantine_item qi JOIN maintenance_batch b ON b.id = qi.maintenance_batch_id
@@ -181,7 +181,7 @@ public sealed partial class SqliteFontRepository
     /// <returns>Execution outcomes.</returns>
     public async Task<IReadOnlyList<RenameItemRecord>> LoadRenameStateItemsAsync(CancellationToken cancellationToken)
     {
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
         var rows = await (
             from item in context.Set<RenameItemRow>()
@@ -199,7 +199,7 @@ public sealed partial class SqliteFontRepository
         }
 
         long[] ids = [.. rows.Select(row => row.Id)];
-        List<QuarantineItemRow> items = await context.Set<QuarantineItemRow>().Where(row => ids.Contains(row.MaintenanceBatchId))
+        var items = await context.Set<QuarantineItemRow>().Where(row => ids.Contains(row.MaintenanceBatchId))
             .OrderBy(row => row.FileId).ToListAsync(cancellationToken).ConfigureAwait(false);
         var renames = await context.Set<RenameItemRow>().Where(row => ids.Contains(row.MaintenanceBatchId)).OrderBy(row => row.FileId)
             .Select(row => new { row.MaintenanceBatchId, row.ItemJson }).ToListAsync(cancellationToken).ConfigureAwait(false);

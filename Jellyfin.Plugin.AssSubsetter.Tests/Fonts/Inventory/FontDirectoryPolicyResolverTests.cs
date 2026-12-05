@@ -10,12 +10,12 @@ public sealed class FontDirectoryPolicyResolverTests : IDisposable
     [Fact]
     public void GetPolicy_ShouldCombineResolvedCustomProtectedAndPreferredAncestors()
     {
-        string custom = Path.Join(_root, "custom");
-        string preferred = Path.Join(custom, "preferred");
+        var custom = Path.Join(_root, "custom");
+        var preferred = Path.Join(custom, "preferred");
         Directory.CreateDirectory(preferred);
         var resolver = new FontDirectoryPolicyResolver(custom, _root, preferred, includePlatformDefaults: false);
 
-        FontDirectoryPolicy policy = resolver.GetPolicy(Path.Join(preferred, "example.otc"));
+        var policy = resolver.GetPolicy(Path.Join(preferred, "example.otc"));
 
         Assert.True(policy.HasFlag(FontDirectoryPolicy.Custom));
         Assert.True(policy.HasFlag(FontDirectoryPolicy.Protected));
@@ -26,12 +26,12 @@ public sealed class FontDirectoryPolicyResolverTests : IDisposable
     [Fact]
     public void GetPolicy_ShouldKeepExistingDirectoryWithCommaAsOnePath()
     {
-        string custom = Path.Join(_root, "custom");
-        string protectedFonts = Path.Join(custom, "studio, archive");
+        var custom = Path.Join(_root, "custom");
+        var protectedFonts = Path.Join(custom, "studio, archive");
         Directory.CreateDirectory(protectedFonts);
         var resolver = new FontDirectoryPolicyResolver(custom, protectedFonts, null, includePlatformDefaults: false);
 
-        FontDirectoryPolicy policy = resolver.GetPolicy(Path.Join(protectedFonts, "example.ttf"));
+        var policy = resolver.GetPolicy(Path.Join(protectedFonts, "example.ttf"));
 
         Assert.True(policy.HasFlag(FontDirectoryPolicy.Protected));
         Assert.Equal(2, resolver.ConfiguredRoots.Count);
@@ -40,8 +40,8 @@ public sealed class FontDirectoryPolicyResolverTests : IDisposable
     [Fact]
     public void GetPolicy_ShouldStillSplitLegacyCommaSeparatedDirectories()
     {
-        string first = Path.Join(_root, "first");
-        string second = Path.Join(_root, "second");
+        var first = Path.Join(_root, "first");
+        var second = Path.Join(_root, "second");
         Directory.CreateDirectory(first);
         Directory.CreateDirectory(second);
         var resolver = new FontDirectoryPolicyResolver($"{first},{second}", null, null, includePlatformDefaults: false);
@@ -59,14 +59,14 @@ public sealed class FontDirectoryPolicyResolverTests : IDisposable
             return;
         }
 
-        string userFonts = Path.Join(
+        var userFonts = Path.Join(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Microsoft",
             "Windows",
             "Fonts");
         var resolver = new FontDirectoryPolicyResolver(userFonts, null, null);
 
-        FontDirectoryPolicy policy = resolver.GetPolicy(Path.Join(userFonts, "user-font.ttf"));
+        var policy = resolver.GetPolicy(Path.Join(userFonts, "user-font.ttf"));
 
         Assert.True(policy.HasFlag(FontDirectoryPolicy.Custom));
         Assert.True(policy.HasFlag(FontDirectoryPolicy.Protected));
@@ -80,10 +80,10 @@ public sealed class FontDirectoryPolicyResolverTests : IDisposable
             return;
         }
 
-        string systemFonts = Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Fonts");
+        var systemFonts = Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Fonts");
         var resolver = new FontDirectoryPolicyResolver(systemFonts, null, null);
 
-        FontDirectoryPolicy policy = resolver.GetPolicy(Path.Join(systemFonts, "system-font.ttf"));
+        var policy = resolver.GetPolicy(Path.Join(systemFonts, "system-font.ttf"));
 
         Assert.True(policy.HasFlag(FontDirectoryPolicy.Custom));
         Assert.True(policy.HasFlag(FontDirectoryPolicy.Protected));

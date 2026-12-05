@@ -30,7 +30,7 @@ internal sealed class SubtitleFontDependencies
 
     internal static string RequestKeyFromSortedCharacters(FontDescriptor descriptor, IEnumerable<uint> sortedCharacters)
     {
-        string name = Convert.ToBase64String(Encoding.UTF8.GetBytes(descriptor.FontName.ToUpperInvariant()));
+        var name = Convert.ToBase64String(Encoding.UTF8.GetBytes(descriptor.FontName.ToUpperInvariant()));
         return string.Create(
             CultureInfo.InvariantCulture,
             $"{name}:{descriptor.RequestedWeight}:{descriptor.IsBoldRequest}:{descriptor.IsItalic}:{string.Join(",", sortedCharacters)}");

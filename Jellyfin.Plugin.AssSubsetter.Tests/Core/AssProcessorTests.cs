@@ -41,8 +41,8 @@ public sealed class AssProcessorTests : IDisposable
     public async Task GenerateSubsetFontAsync_ShouldCopyFileAsIs_WhenNoFontsUsed()
     {
         // Arrange
-        string inputAss = Path.Join(_tempDataPath, "input.ass");
-        string outputAss = Path.Join(_tempDataPath, "output.ass");
+        var inputAss = Path.Join(_tempDataPath, "input.ass");
+        var outputAss = Path.Join(_tempDataPath, "output.ass");
         const string Content = "Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,Plain Text";
 
         // Simple text, no font overrides, no V4 Styles
@@ -50,7 +50,7 @@ public sealed class AssProcessorTests : IDisposable
         await File.WriteAllTextAsync(outputAss, "old-cache", TestContext.Current.CancellationToken);
 
         // Act
-        bool result = await _assProcessor.GenerateSubsetFontAsync(inputAss, outputAss, TestContext.Current.CancellationToken);
+        var result = await _assProcessor.GenerateSubsetFontAsync(inputAss, outputAss, TestContext.Current.CancellationToken);
 
         // Assert
         Assert.True(result);
@@ -67,7 +67,7 @@ public sealed class AssProcessorTests : IDisposable
 
         // Pass invalid paths; it should return false due to cancellation before doing anything major,
         // or during the first async wait if any.
-        bool result = await _assProcessor.GenerateSubsetFontAsync("dummy_input.ass", "dummy_output.ass", cts.Token);
+        var result = await _assProcessor.GenerateSubsetFontAsync("dummy_input.ass", "dummy_output.ass", cts.Token);
 
         Assert.False(result);
     }
@@ -75,11 +75,11 @@ public sealed class AssProcessorTests : IDisposable
     [Fact]
     public async Task GenerateSubsetArtifactAsync_ShouldReturnPlainAss_WhenNoFontsUsed()
     {
-        string inputAss = Path.Join(_tempDataPath, "plain.ass");
+        var inputAss = Path.Join(_tempDataPath, "plain.ass");
         const string Content = "Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,Plain Text";
         await File.WriteAllTextAsync(inputAss, Content, TestContext.Current.CancellationToken);
 
-        SubsetArtifact? result = await _assProcessor.GenerateSubsetArtifactAsync(inputAss, TestContext.Current.CancellationToken);
+        var result = await _assProcessor.GenerateSubsetArtifactAsync(inputAss, TestContext.Current.CancellationToken);
 
         Assert.NotNull(result);
         Assert.Equal(Content, result.AssContent);
@@ -93,7 +93,7 @@ public sealed class AssProcessorTests : IDisposable
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
 
-        SubsetArtifact? result = await _assProcessor.GenerateSubsetArtifactAsync("dummy_input.ass", cts.Token);
+        var result = await _assProcessor.GenerateSubsetArtifactAsync("dummy_input.ass", cts.Token);
 
         Assert.Null(result);
     }
@@ -101,11 +101,11 @@ public sealed class AssProcessorTests : IDisposable
     [Fact]
     public async Task GenerateSubsetArtifactAsync_ShouldKeepOriginalName_WhenFontCannotBeFound()
     {
-        string inputAss = Path.Join(_tempDataPath, "missing-font.ass");
+        var inputAss = Path.Join(_tempDataPath, "missing-font.ass");
         const string Content = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,MissingFont,20\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Default,Hello";
         await File.WriteAllTextAsync(inputAss, Content, TestContext.Current.CancellationToken);
 
-        SubsetArtifact? result = await _assProcessor.GenerateSubsetArtifactAsync(inputAss, TestContext.Current.CancellationToken);
+        var result = await _assProcessor.GenerateSubsetArtifactAsync(inputAss, TestContext.Current.CancellationToken);
 
         Assert.NotNull(result);
         Assert.Empty(result.Fonts);
@@ -117,10 +117,10 @@ public sealed class AssProcessorTests : IDisposable
     [InlineData(true)]
     public async Task GenerateSubsetArtifactAsync_ShouldPassSubtitleCharactersToFontLookup(bool utf16)
     {
-        string inputAss = Path.Join(_tempDataPath, "coverage.ass");
+        var inputAss = Path.Join(_tempDataPath, "coverage.ass");
         const string Content = "[V4+ Styles]\r\nFormat: Name, Fontname, Fontsize\nStyle: Default,ExampleFont,20\r"
             + "[Events]\r\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Default,Aé字😀";
-        Encoding encoding = utf16 ? Encoding.Unicode : Encoding.UTF8;
+        var encoding = utf16 ? Encoding.Unicode : Encoding.UTF8;
         await File.WriteAllTextAsync(inputAss, Content, encoding, TestContext.Current.CancellationToken);
         string? requestedName = null;
         IReadOnlyCollection<uint>? requestedCharacters = null;
@@ -136,7 +136,7 @@ public sealed class AssProcessorTests : IDisposable
             new AssDocumentParser(),
             NullLogger<AssProcessor>.Instance);
 
-        SubsetArtifact? result = await processor.GenerateSubsetArtifactAsync(inputAss, TestContext.Current.CancellationToken);
+        var result = await processor.GenerateSubsetArtifactAsync(inputAss, TestContext.Current.CancellationToken);
 
         Assert.NotNull(result);
         Assert.Equal("ExampleFont", requestedName);
@@ -149,7 +149,7 @@ public sealed class AssProcessorTests : IDisposable
     [Fact]
     public async Task GenerateSubsetArtifactAsync_ShouldNotAccessRepositoryWhenRuntimeSnapshotIsCold()
     {
-        string inputAss = Path.Join(_tempDataPath, "cold-snapshot.ass");
+        var inputAss = Path.Join(_tempDataPath, "cold-snapshot.ass");
         const string Content = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,MissingFont,20\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Default,Hello";
         await File.WriteAllTextAsync(inputAss, Content, TestContext.Current.CancellationToken);
         var repository = new InMemoryFontRepository();
@@ -161,7 +161,7 @@ public sealed class AssProcessorTests : IDisposable
         using var manager = new FontCacheManager(repository, scanner, new FontMaintenanceCoordinator());
         var processor = new AssProcessor(() => _config, manager, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
 
-        SubsetArtifact? result = await processor.GenerateSubsetArtifactAsync(inputAss, TestContext.Current.CancellationToken);
+        var result = await processor.GenerateSubsetArtifactAsync(inputAss, TestContext.Current.CancellationToken);
 
         Assert.NotNull(result);
         Assert.Empty(result.Fonts);

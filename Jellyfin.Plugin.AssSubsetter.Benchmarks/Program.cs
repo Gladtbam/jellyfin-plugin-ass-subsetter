@@ -18,11 +18,11 @@ internal static class Program
     /// <param name="args">Optional BenchmarkDotNet filters.</param>
     private static void Main(string[] args)
     {
-        string artifactsPath = GetArtifactsPath(args);
+        var artifactsPath = GetArtifactsPath(args);
         Directory.CreateDirectory(artifactsPath);
-        string contractPath = Path.Combine(artifactsPath, "benchmark-contract.json");
+        var contractPath = Path.Combine(artifactsPath, "benchmark-contract.json");
         File.WriteAllText(contractPath, JsonSerializer.Serialize(SubsettingBenchmarkContract.Create(), _contractJsonOptions));
-        (Job job, string[] benchmarkArgs) = GetJob(args);
+        (var job, var benchmarkArgs) = GetJob(args);
         IConfig config = ManualConfig.CreateMinimumViable()
             .AddJob(job.WithToolchain(InProcessNoEmitToolchain.Instance))
             .AddColumn(StatisticColumn.P95)
@@ -32,7 +32,7 @@ internal static class Program
 
     private static string GetArtifactsPath(string[] args)
     {
-        for (int index = 0; index < args.Length - 1; index++)
+        for (var index = 0; index < args.Length - 1; index++)
         {
             if (string.Equals(args[index], "--artifacts", StringComparison.OrdinalIgnoreCase))
             {
@@ -45,7 +45,7 @@ internal static class Program
 
     private static (Job Job, string[] Args) GetJob(string[] args)
     {
-        for (int index = 0; index < args.Length - 1; index++)
+        for (var index = 0; index < args.Length - 1; index++)
         {
             if (!string.Equals(args[index], "--job", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(args[index], "-j", StringComparison.OrdinalIgnoreCase))
@@ -53,7 +53,7 @@ internal static class Program
                 continue;
             }
 
-            Job job = args[index + 1].ToLowerInvariant() switch
+            var job = args[index + 1].ToLowerInvariant() switch
             {
                 "dry" => Job.Default.WithStrategy(RunStrategy.ColdStart).WithWarmupCount(0).WithIterationCount(1),
                 "short" => Job.Default.WithWarmupCount(3).WithIterationCount(3),

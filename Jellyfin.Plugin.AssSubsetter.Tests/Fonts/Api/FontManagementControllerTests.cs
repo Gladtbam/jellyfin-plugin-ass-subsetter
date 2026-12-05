@@ -34,7 +34,7 @@ public sealed class FontManagementControllerTests
         var controller = CreateController(new InMemoryFontRepository(), Mock.Of<IFontOperationRequestDispatcher>());
         var context = new ActionExecutingContext(action, [], new Dictionary<string, object?>(), controller);
         var filter = new FontCatalogReadinessFilter(readiness, Mock.Of<IHostApplicationLifetime>());
-        bool actionRan = false;
+        var actionRan = false;
 
         await filter.OnActionExecutionAsync(context, () =>
         {
@@ -53,7 +53,7 @@ public sealed class FontManagementControllerTests
     public async Task RefreshCandidatesPersistsBeforeSignalAndRetriesKeepOriginalIdentity()
     {
         var repository = new InMemoryFontRepository();
-        long analysisId = await SeedCurrentAnalysisAsync(repository, []);
+        var analysisId = await SeedCurrentAnalysisAsync(repository, []);
         var rules = new FontNamingRules("{family}", "", false);
         var queue = new FontRenameCandidateRefreshQueue(repository, () => rules, () => new(rules.GetFingerprint(), "", "", 1, 1), TimeProvider.System);
         var dispatcher = new Mock<IFontOperationRequestDispatcher>();
@@ -78,7 +78,7 @@ public sealed class FontManagementControllerTests
         var dispatcher = new Mock<IFontOperationRequestDispatcher>(MockBehavior.Strict);
         dispatcher.Setup(item => item.Signal()).Callback(() =>
         {
-            OperationRequest persisted = Assert.Single(repository.OperationRequests);
+            var persisted = Assert.Single(repository.OperationRequests);
             Assert.Equal(kind, persisted.Kind);
             Assert.Equal(OperationRequestStatus.Pending, persisted.Status);
         });
@@ -97,7 +97,7 @@ public sealed class FontManagementControllerTests
     [Fact]
     public void Controller_ShouldRequireElevationForEveryAction()
     {
-        Type controller = typeof(FontManagementController);
+        var controller = typeof(FontManagementController);
 
         Assert.Contains(controller.GetCustomAttributes<AuthorizeAttribute>(), attribute => attribute.Policy == "RequiresElevation");
         Assert.All(
@@ -111,7 +111,7 @@ public sealed class FontManagementControllerTests
         var repository = new InMemoryFontRepository();
         var controller = CreateController(repository, Mock.Of<IFontOperationRequestDispatcher>());
 
-        ActionResult<PagedResult<FontReportItemDto>> result = await controller.GetReportsAsync(
+        var result = await controller.GetReportsAsync(
             relationship: "drop-table",
             cancellationToken: CancellationToken.None);
 
@@ -125,11 +125,11 @@ public sealed class FontManagementControllerTests
         var manager = new Mock<IFontOperationRequestDispatcher>(MockBehavior.Strict);
         var controller = CreateController(repository, manager.Object);
 
-        ActionResult<OperationRequestDto> result = await controller.QueueSelectedQuarantineAsync(
+        var result = await controller.QueueSelectedQuarantineAsync(
             new QueueSelectedQuarantineRequest(42, [], "empty-selection"),
             CancellationToken.None);
 
-        ConflictObjectResult conflict = Assert.IsType<ConflictObjectResult>(result.Result);
+        var conflict = Assert.IsType<ConflictObjectResult>(result.Result);
         Assert.Empty(repository.OperationRequests);
         Assert.NotNull(conflict.Value);
     }
@@ -138,19 +138,19 @@ public sealed class FontManagementControllerTests
     public async Task QueueSelectedQuarantineAsync_ShouldPersistBeforeQueueingAndReturnTheStoredRequestForRetries()
     {
         var repository = new InMemoryFontRepository();
-        long batchId = await SeedCurrentAnalysisAsync(repository, [3, 9]);
+        var batchId = await SeedCurrentAnalysisAsync(repository, [3, 9]);
         Mock<IFontOperationRequestDispatcher> manager = new(MockBehavior.Strict);
         manager.Setup(taskManager => taskManager.Signal())
             .Callback(() => Assert.Single(repository.OperationRequests));
         var controller = CreateController(repository, manager.Object);
         var request = new QueueSelectedQuarantineRequest(batchId, [9, 3], "selected-duplicates");
 
-        ActionResult<OperationRequestDto> first = await controller.QueueSelectedQuarantineAsync(request, CancellationToken.None);
-        ActionResult<OperationRequestDto> second = await controller.QueueSelectedQuarantineAsync(request, CancellationToken.None);
+        var first = await controller.QueueSelectedQuarantineAsync(request, CancellationToken.None);
+        var second = await controller.QueueSelectedQuarantineAsync(request, CancellationToken.None);
 
         Assert.Equal(GetAccepted(first).Id, GetAccepted(second).Id);
-        OperationRequest persisted = Assert.Single(repository.OperationRequests);
-        using JsonDocument payload = JsonDocument.Parse(persisted.RequestJson);
+        var persisted = Assert.Single(repository.OperationRequests);
+        using var payload = JsonDocument.Parse(persisted.RequestJson);
         Assert.Equal([3L, 9L], payload.RootElement.GetProperty("selectedFileIds").EnumerateArray().Select(value => value.GetInt64()));
         manager.Verify(taskManager => taskManager.Signal(), Times.Exactly(2));
     }
@@ -161,7 +161,7 @@ public sealed class FontManagementControllerTests
         var repository = new InMemoryFontRepository();
         var controller = CreateController(repository, Mock.Of<IFontOperationRequestDispatcher>());
 
-        ActionResult<OperationRequestDto> result = await controller.QueueAllVerifiedQuarantineAsync(
+        var result = await controller.QueueAllVerifiedQuarantineAsync(
             new QueueAllVerifiedQuarantineRequest(42, false, "all-verified"),
             CancellationToken.None);
 
@@ -173,15 +173,15 @@ public sealed class FontManagementControllerTests
     public async Task QueueSelectedQuarantineAsync_ShouldReturnThePersistedRequestWhenItsAnalysisBecomesStale()
     {
         var repository = new InMemoryFontRepository();
-        long batchId = await SeedCurrentAnalysisAsync(repository, [3]);
+        var batchId = await SeedCurrentAnalysisAsync(repository, [3]);
         Mock<IFontOperationRequestDispatcher> manager = new(MockBehavior.Strict);
         manager.Setup(taskManager => taskManager.Signal());
         var controller = CreateController(repository, manager.Object);
         var request = new QueueSelectedQuarantineRequest(batchId, [3], "retry-after-stale");
 
-        ActionResult<OperationRequestDto> first = await controller.QueueSelectedQuarantineAsync(request, CancellationToken.None);
+        var first = await controller.QueueSelectedQuarantineAsync(request, CancellationToken.None);
         await repository.MarkAnalysisStaleAsync(1, CancellationToken.None);
-        ActionResult<OperationRequestDto> retry = await controller.QueueSelectedQuarantineAsync(request, CancellationToken.None);
+        var retry = await controller.QueueSelectedQuarantineAsync(request, CancellationToken.None);
 
         Assert.Equal(GetAccepted(first).Id, GetAccepted(retry).Id);
         Assert.Single(repository.OperationRequests);
@@ -192,15 +192,15 @@ public sealed class FontManagementControllerTests
     public async Task QueueAllVerifiedQuarantineAsync_ShouldReturnThePersistedRequestWhenItsAnalysisBecomesStale()
     {
         var repository = new InMemoryFontRepository();
-        long batchId = await SeedCurrentAnalysisAsync(repository, [3]);
+        var batchId = await SeedCurrentAnalysisAsync(repository, [3]);
         Mock<IFontOperationRequestDispatcher> manager = new(MockBehavior.Strict);
         manager.Setup(taskManager => taskManager.Signal());
         var controller = CreateController(repository, manager.Object);
         var request = new QueueAllVerifiedQuarantineRequest(batchId, true, "all-verified-after-stale");
 
-        ActionResult<OperationRequestDto> first = await controller.QueueAllVerifiedQuarantineAsync(request, CancellationToken.None);
+        var first = await controller.QueueAllVerifiedQuarantineAsync(request, CancellationToken.None);
         await repository.MarkAnalysisStaleAsync(1, CancellationToken.None);
-        ActionResult<OperationRequestDto> retry = await controller.QueueAllVerifiedQuarantineAsync(request, CancellationToken.None);
+        var retry = await controller.QueueAllVerifiedQuarantineAsync(request, CancellationToken.None);
 
         Assert.Equal(GetAccepted(first).Id, GetAccepted(retry).Id);
         Assert.Single(repository.OperationRequests);
@@ -211,16 +211,16 @@ public sealed class FontManagementControllerTests
     public async Task QueueRestoreAsync_ShouldReturnThePersistedRequestWhenItsSourceBatchNoLongerValidates()
     {
         var repository = new InMemoryFontRepository();
-        MaintenanceBatch batch = await SeedQuarantineBatchAsync(repository, 9);
+        var batch = await SeedQuarantineBatchAsync(repository, 9);
         Mock<IFontOperationRequestDispatcher> manager = new(MockBehavior.Strict);
         var dispatcher = new Mock<IFontRestoreRequestDispatcher>(MockBehavior.Strict);
         dispatcher.Setup(item => item.Signal());
         var controller = CreateController(repository, manager.Object, dispatcher.Object);
         var request = new QueueMaintenanceSelectionRequest(batch.Id, [9], "restore-after-change");
 
-        ActionResult<OperationRequestDto> first = await controller.QueueRestoreAsync(request, CancellationToken.None);
+        var first = await controller.QueueRestoreAsync(request, CancellationToken.None);
         await repository.UpdateMaintenanceBatchAsync(batch with { Kind = FontOperationKind.NormalizeNames }, CancellationToken.None);
-        ActionResult<OperationRequestDto> retry = await controller.QueueRestoreAsync(request, CancellationToken.None);
+        var retry = await controller.QueueRestoreAsync(request, CancellationToken.None);
 
         Assert.Equal(GetAccepted(first).Id, GetAccepted(retry).Id);
         Assert.Single(repository.OperationRequests, operation => operation.Kind == FontOperationKind.Restore);
@@ -284,13 +284,13 @@ public sealed class FontManagementControllerTests
 
     private static OperationRequestDto GetAccepted(ActionResult<OperationRequestDto> result)
     {
-        AcceptedResult accepted = Assert.IsType<AcceptedResult>(result.Result);
+        var accepted = Assert.IsType<AcceptedResult>(result.Result);
         return Assert.IsType<OperationRequestDto>(accepted.Value);
     }
 
     private static async Task<long> SeedCurrentAnalysisAsync(InMemoryFontRepository repository, IReadOnlyList<long> candidateFileIds)
     {
-        long generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         FontFileRecord[] files =
         [
             .. candidateFileIds.Select(fileId => new FontFileRecord
@@ -319,7 +319,7 @@ public sealed class FontManagementControllerTests
         ];
         await repository.WriteInventoryAsync(generationId, files, CancellationToken.None);
 
-        AnalysisBatch batch = await repository.PublishAnalysisAsync(new AnalysisBatch
+        var batch = await repository.PublishAnalysisAsync(new AnalysisBatch
         {
             GenerationId = generationId,
             Status = AnalysisBatchStatus.Complete,
@@ -352,7 +352,7 @@ public sealed class FontManagementControllerTests
 
     private static async Task<MaintenanceBatch> SeedQuarantineBatchAsync(InMemoryFontRepository repository, long fileId)
     {
-        OperationRequest operation = await repository.CreateOperationRequestAsync(new OperationRequest
+        var operation = await repository.CreateOperationRequestAsync(new OperationRequest
         {
             Kind = FontOperationKind.Quarantine,
             Status = OperationRequestStatus.Complete,

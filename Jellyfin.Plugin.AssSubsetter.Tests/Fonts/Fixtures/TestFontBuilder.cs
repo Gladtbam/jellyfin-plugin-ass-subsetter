@@ -12,7 +12,7 @@ internal sealed class TestFontBuilder
 
     public TestFontBuilder WithHead(uint checksumAdjustment)
     {
-        byte[] data = new byte[54];
+        var data = new byte[54];
         BinaryPrimitives.WriteUInt32BigEndian(data.AsSpan(8, 4), checksumAdjustment);
         BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(18, 2), 1000);
         _tables["head"] = data;
@@ -27,15 +27,15 @@ internal sealed class TestFontBuilder
     public TestFontBuilder WithNames(params (ushort NameId, string Value)[] names)
     {
         byte[][] encoded = [.. names.Select(name => Encoding.BigEndianUnicode.GetBytes(name.Value))];
-        int recordsLength = checked(names.Length * 12);
-        int stringOffset = checked(6 + recordsLength);
-        byte[] data = new byte[checked(stringOffset + encoded.Sum(value => value.Length))];
+        var recordsLength = checked(names.Length * 12);
+        var stringOffset = checked(6 + recordsLength);
+        var data = new byte[checked(stringOffset + encoded.Sum(value => value.Length))];
         BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(2, 2), checked((ushort)names.Length));
         BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(4, 2), checked((ushort)stringOffset));
-        int relativeOffset = 0;
-        for (int index = 0; index < names.Length; index++)
+        var relativeOffset = 0;
+        for (var index = 0; index < names.Length; index++)
         {
-            int recordOffset = 6 + (index * 12);
+            var recordOffset = 6 + (index * 12);
             BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(recordOffset, 2), 3);
             BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(recordOffset + 2, 2), 1);
             BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(recordOffset + 4, 2), 0x0409);
@@ -52,13 +52,13 @@ internal sealed class TestFontBuilder
 
     public TestFontBuilder WithStyleMetadata(int weight, int width, bool italic, bool fixedPitch)
     {
-        byte[] os2 = new byte[64];
+        var os2 = new byte[64];
         BinaryPrimitives.WriteUInt16BigEndian(os2.AsSpan(4, 2), checked((ushort)weight));
         BinaryPrimitives.WriteUInt16BigEndian(os2.AsSpan(6, 2), checked((ushort)width));
         "TEST"u8.CopyTo(os2.AsSpan(58, 4));
         BinaryPrimitives.WriteUInt16BigEndian(os2.AsSpan(62, 2), italic ? (ushort)1 : (ushort)0);
         _tables["OS/2"] = os2;
-        byte[] post = new byte[16];
+        var post = new byte[16];
         BinaryPrimitives.WriteUInt32BigEndian(post.AsSpan(12, 4), fixedPitch ? 1U : 0U);
         _tables["post"] = post;
         return this;
@@ -66,7 +66,7 @@ internal sealed class TestFontBuilder
 
     public TestFontBuilder WithCmapFormat12(uint startCodePoint, uint endCodePoint)
     {
-        byte[] cmap = new byte[40];
+        var cmap = new byte[40];
         BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(2, 2), 1);
         BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(4, 2), 3);
         BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(6, 2), 10);
@@ -83,7 +83,7 @@ internal sealed class TestFontBuilder
 
     public TestFontBuilder WithCmapFormat4(ushort startCodePoint, ushort endCodePoint)
     {
-        byte[] cmap = new byte[44];
+        var cmap = new byte[44];
         BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(2, 2), 1);
         BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(4, 2), 3);
         BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(6, 2), 1);
@@ -107,7 +107,7 @@ internal sealed class TestFontBuilder
 
     public TestFontBuilder WithCmapFormat12And14(uint startCodePoint, uint endCodePoint, uint variationSelector)
     {
-        byte[] cmap = new byte[69];
+        var cmap = new byte[69];
         BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(2, 2), 2);
         BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(4, 2), 3);
         BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(6, 2), 10);
@@ -135,7 +135,7 @@ internal sealed class TestFontBuilder
 
     public TestFontBuilder WithSingleVariationAxis(string tag, float minimum, float defaultValue, float maximum)
     {
-        byte[] fvar = new byte[36];
+        var fvar = new byte[36];
         BinaryPrimitives.WriteUInt16BigEndian(fvar.AsSpan(0, 2), 1);
         BinaryPrimitives.WriteUInt16BigEndian(fvar.AsSpan(4, 2), 16);
         BinaryPrimitives.WriteUInt16BigEndian(fvar.AsSpan(8, 2), 1);
@@ -166,20 +166,20 @@ internal sealed class TestFontBuilder
 
     public byte[] Build()
     {
-        int directoryLength = checked(12 + (_tables.Count * 16));
-        int dataOffset = Align4(checked(directoryLength + _tablePadding));
-        int length = dataOffset;
-        foreach (byte[] table in _tables.Values)
+        var directoryLength = checked(12 + (_tables.Count * 16));
+        var dataOffset = Align4(checked(directoryLength + _tablePadding));
+        var length = dataOffset;
+        foreach (var table in _tables.Values)
         {
             length = checked(Align4(checked(length + table.Length)));
         }
 
-        byte[] result = new byte[length];
+        var result = new byte[length];
         BinaryPrimitives.WriteUInt32BigEndian(result.AsSpan(0, 4), 0x00010000);
         BinaryPrimitives.WriteUInt16BigEndian(result.AsSpan(4, 2), checked((ushort)_tables.Count));
-        int recordOffset = 12;
-        int tableOffset = dataOffset;
-        foreach ((string tag, byte[] data) in _tables)
+        var recordOffset = 12;
+        var tableOffset = dataOffset;
+        foreach ((var tag, var data) in _tables)
         {
             Encoding.ASCII.GetBytes(tag, result.AsSpan(recordOffset, 4));
             BinaryPrimitives.WriteUInt32BigEndian(result.AsSpan(recordOffset + 8, 4), checked((uint)tableOffset));
@@ -194,8 +194,8 @@ internal sealed class TestFontBuilder
 
     public byte[] BuildWithOutOfBoundsTable(string tag)
     {
-        byte[] result = Build();
-        int recordOffset = FindTableRecord(result, tag);
+        var result = Build();
+        var recordOffset = FindTableRecord(result, tag);
         BinaryPrimitives.WriteUInt32BigEndian(result.AsSpan(recordOffset + 8, 4), checked((uint)(result.Length - 1)));
         BinaryPrimitives.WriteUInt32BigEndian(result.AsSpan(recordOffset + 12, 4), 32);
         return result;
@@ -203,19 +203,19 @@ internal sealed class TestFontBuilder
 
     public static byte[] Collection(params byte[][] fonts)
     {
-        int headerLength = checked(12 + (fonts.Length * 4));
-        int length = Align4(headerLength);
-        foreach (byte[] font in fonts)
+        var headerLength = checked(12 + (fonts.Length * 4));
+        var length = Align4(headerLength);
+        foreach (var font in fonts)
         {
             length = checked(Align4(checked(length + font.Length)));
         }
 
-        byte[] result = new byte[length];
+        var result = new byte[length];
         Encoding.ASCII.GetBytes("ttcf", result.AsSpan(0, 4));
         BinaryPrimitives.WriteUInt32BigEndian(result.AsSpan(4, 4), 0x00010000);
         BinaryPrimitives.WriteUInt32BigEndian(result.AsSpan(8, 4), checked((uint)fonts.Length));
-        int fontOffset = Align4(headerLength);
-        for (int index = 0; index < fonts.Length; index++)
+        var fontOffset = Align4(headerLength);
+        for (var index = 0; index < fonts.Length; index++)
         {
             BinaryPrimitives.WriteUInt32BigEndian(result.AsSpan(12 + (index * 4), 4), checked((uint)fontOffset));
             fonts[index].CopyTo(result, fontOffset);
@@ -228,21 +228,21 @@ internal sealed class TestFontBuilder
 
     private static void PatchTableOffsets(Span<byte> sfnt, int baseOffset)
     {
-        ushort tableCount = BinaryPrimitives.ReadUInt16BigEndian(sfnt.Slice(4, 2));
-        for (int index = 0; index < tableCount; index++)
+        var tableCount = BinaryPrimitives.ReadUInt16BigEndian(sfnt.Slice(4, 2));
+        for (var index = 0; index < tableCount; index++)
         {
-            int recordOffset = 12 + (index * 16);
-            uint relative = BinaryPrimitives.ReadUInt32BigEndian(sfnt.Slice(recordOffset + 8, 4));
+            var recordOffset = 12 + (index * 16);
+            var relative = BinaryPrimitives.ReadUInt32BigEndian(sfnt.Slice(recordOffset + 8, 4));
             BinaryPrimitives.WriteUInt32BigEndian(sfnt.Slice(recordOffset + 8, 4), checked(relative + (uint)baseOffset));
         }
     }
 
     private static int FindTableRecord(byte[] sfnt, string tag)
     {
-        ushort tableCount = BinaryPrimitives.ReadUInt16BigEndian(sfnt.AsSpan(4, 2));
-        for (int index = 0; index < tableCount; index++)
+        var tableCount = BinaryPrimitives.ReadUInt16BigEndian(sfnt.AsSpan(4, 2));
+        for (var index = 0; index < tableCount; index++)
         {
-            int offset = 12 + (index * 16);
+            var offset = 12 + (index * 16);
             if (Encoding.ASCII.GetString(sfnt, offset, 4) == tag)
             {
                 return offset;

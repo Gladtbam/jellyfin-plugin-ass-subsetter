@@ -11,7 +11,7 @@ public sealed class FontRelationshipClassifierTests
 
     public static TheoryData<FontFaceEvidence, FontFaceEvidence, FontRelationshipKind> RelationshipCases()
     {
-        FontFaceEvidence basis = Face();
+        var basis = Face();
         return new TheoryData<FontFaceEvidence, FontFaceEvidence, FontRelationshipKind>
         {
             { basis, basis with { PhysicalFileId = "right.ttf" }, FontRelationshipKind.IdenticalFileHash },
@@ -38,7 +38,7 @@ public sealed class FontRelationshipClassifierTests
         FontFaceEvidence right,
         FontRelationshipKind expected)
     {
-        FontRelationshipResult result = _classifier.Classify(left, right);
+        var result = _classifier.Classify(left, right);
 
         Assert.Equal(expected, result.Kind);
         Assert.NotEmpty(result.EvidenceKeys);
@@ -47,10 +47,10 @@ public sealed class FontRelationshipClassifierTests
     [Fact]
     public void Classify_ShouldNotMatchDifferentFacesInsideSameIdenticalContainer()
     {
-        FontFaceEvidence left = Face();
-        FontFaceEvidence right = left with { PhysicalFileId = "right.ttc", FaceIndex = 1 };
+        var left = Face();
+        var right = left with { PhysicalFileId = "right.ttc", FaceIndex = 1 };
 
-        FontRelationshipResult result = _classifier.Classify(left, right);
+        var result = _classifier.Classify(left, right);
 
         Assert.NotEqual(FontRelationshipKind.IdenticalFileHash, result.Kind);
     }
@@ -58,9 +58,9 @@ public sealed class FontRelationshipClassifierTests
     [Fact]
     public void Classify_ShouldReturnUnclassifiableBeforeHashEvidence()
     {
-        FontFaceEvidence left = Face() with { IsClassifiable = false, ClassificationError = "Malformed cmap." };
+        var left = Face() with { IsClassifiable = false, ClassificationError = "Malformed cmap." };
 
-        FontRelationshipResult result = _classifier.Classify(left, Face(marker: "right"));
+        var result = _classifier.Classify(left, Face(marker: "right"));
 
         Assert.Equal(FontRelationshipKind.Unclassifiable, result.Kind);
         Assert.False(result.LeftCanReplaceRight);
@@ -70,12 +70,12 @@ public sealed class FontRelationshipClassifierTests
     [Fact]
     public void Classify_ShouldReturnUnclassifiableWhenDeepGlyphEvidenceIsIncomplete()
     {
-        FontFaceEvidence right = DistinctContainer(Face(marker: "right")) with
+        var right = DistinctContainer(Face(marker: "right")) with
         {
             CharacterFingerprints = new Dictionary<uint, ReadOnlyMemory<byte>>()
         };
 
-        FontRelationshipResult result = _classifier.Classify(Face(), right);
+        var result = _classifier.Classify(Face(), right);
 
         Assert.Equal(FontRelationshipKind.Unclassifiable, result.Kind);
         Assert.Contains("glyphs.incomplete", result.EvidenceKeys);
@@ -84,7 +84,7 @@ public sealed class FontRelationshipClassifierTests
     [Fact]
     public void Classify_ShouldApplyEarlierHashAndStrictMatchesBeforeSemanticMatches()
     {
-        FontFaceEvidence left = Face();
+        var left = Face();
 
         Assert.Equal(
             FontRelationshipKind.IdenticalFileHash,
@@ -97,13 +97,13 @@ public sealed class FontRelationshipClassifierTests
     [Fact]
     public void Classify_ShouldNotTreatFunctionalStyleFieldsAsMetadata()
     {
-        FontFaceEvidence left = Face();
-        FontFaceEvidence right = MetadataVariant(left) with
+        var left = Face();
+        var right = MetadataVariant(left) with
         {
             Identity = MetadataVariant(left).Identity with { Weight = 700 }
         };
 
-        FontRelationshipResult result = _classifier.Classify(left, right);
+        var result = _classifier.Classify(left, right);
 
         Assert.NotEqual(FontRelationshipKind.MetadataOnlyDifference, result.Kind);
     }
@@ -113,7 +113,7 @@ public sealed class FontRelationshipClassifierTests
     [InlineData(94, FontRelationshipKind.SameIdentityContentConflict)]
     public void Classify_ShouldEnforceCoverageVariantIntersectionThreshold(int intersection, FontRelationshipKind expected)
     {
-        FontRelationshipResult result = _classifier.Classify(
+        var result = _classifier.Classify(
             Face(coverage: VariantLeft()),
             DistinctContainer(Face(coverage: VariantRight(intersection), marker: "right")));
 
@@ -125,10 +125,10 @@ public sealed class FontRelationshipClassifierTests
     [InlineData(17, FontRelationshipKind.SameIdentityContentConflict)]
     public void Classify_ShouldEnforceBothSmallGlyphDifferenceLimits(int differences, FontRelationshipKind expected)
     {
-        FontFaceEvidence left = Face(coverage: Range(0, 1599));
-        FontFaceEvidence right = GlyphVariant(Face(coverage: Range(0, 1599), marker: "right"), differences);
+        var left = Face(coverage: Range(0, 1599));
+        var right = GlyphVariant(Face(coverage: Range(0, 1599), marker: "right"), differences);
 
-        FontRelationshipResult result = _classifier.Classify(left, right);
+        var result = _classifier.Classify(left, right);
 
         Assert.Equal(expected, result.Kind);
         if (expected == FontRelationshipKind.SmallGlyphDifference)
@@ -140,12 +140,12 @@ public sealed class FontRelationshipClassifierTests
     [Fact]
     public void Classify_ShouldNotCallLayoutAndHintingChangesEitherOnlyDifference()
     {
-        FontFaceEvidence right = SemanticVariant(
+        var right = SemanticVariant(
             SemanticVariant(Face(marker: "right"), FontSemanticGroup.Layout, "layout-b"),
             FontSemanticGroup.Hinting,
             "hint-b");
 
-        FontRelationshipResult result = _classifier.Classify(Face(), right);
+        var result = _classifier.Classify(Face(), right);
 
         Assert.Equal(FontRelationshipKind.SameIdentityContentConflict, result.Kind);
     }
@@ -153,9 +153,9 @@ public sealed class FontRelationshipClassifierTests
     [Fact]
     public void Classify_ShouldUseVersionConflictOnlyWhenBothVersionsAreReliable()
     {
-        FontFaceEvidence left = VersionedConflict(Face(), 1m);
-        FontFaceEvidence reliable = VersionedConflict(Face(marker: "right"), 2m);
-        FontFaceEvidence unreliable = reliable with
+        var left = VersionedConflict(Face(), 1m);
+        var reliable = VersionedConflict(Face(marker: "right"), 2m);
+        var unreliable = reliable with
         {
             Identity = reliable.Identity with { Version = new FontVersionEvidence(null, false, ["name.5"]) }
         };
@@ -167,12 +167,12 @@ public sealed class FontRelationshipClassifierTests
     [Fact]
     public void Classify_ShouldPreferSameIdentityConflictOverPostScriptCollision()
     {
-        FontFaceEvidence right = SemanticVariant(
+        var right = SemanticVariant(
             SemanticVariant(Face(marker: "right"), FontSemanticGroup.Layout, "layout-b"),
             FontSemanticGroup.Hinting,
             "hint-b");
 
-        FontRelationshipResult result = _classifier.Classify(Face(), right);
+        var result = _classifier.Classify(Face(), right);
 
         Assert.Equal(FontRelationshipKind.SameIdentityContentConflict, result.Kind);
     }
@@ -180,11 +180,11 @@ public sealed class FontRelationshipClassifierTests
     [Fact]
     public void Classify_ShouldKeepDistinctStylesInSameFamilyIndependent()
     {
-        FontFaceEvidence bold = Face() with
+        var bold = Face() with
         {
             Identity = Identity("APARAJITA-BOLD", "APARAJITA", "BOLD") with { Weight = 700 }
         };
-        FontFaceEvidence boldItalic = SemanticVariant(Face(marker: "italic") with
+        var boldItalic = SemanticVariant(Face(marker: "italic") with
         {
             Identity = Identity("APARAJITA-BOLDITALIC", "APARAJITA", "BOLD ITALIC") with
             {
@@ -193,7 +193,7 @@ public sealed class FontRelationshipClassifierTests
             }
         }, FontSemanticGroup.OutlinesAndMetrics, "italic-outline", "italic");
 
-        FontRelationshipResult result = _classifier.Classify(bold, boldItalic);
+        var result = _classifier.Classify(bold, boldItalic);
 
         Assert.Equal(FontRelationshipKind.Independent, result.Kind);
         Assert.False(result.LeftCanReplaceRight);
@@ -203,14 +203,14 @@ public sealed class FontRelationshipClassifierTests
     [Fact]
     public void Classify_ShouldNotTreatSharedSubfamilyAsCrossNameConflict()
     {
-        FontFaceEvidence first = Face() with
+        var first = Face() with
         {
             Identity = Identity("FIRST-BOLD", "FIRST", "BOLD") with
             {
                 AllNames = new HashSet<string> { "FIRST", "BOLD", "FIRST BOLD", "FIRST-BOLD" }
             }
         };
-        FontFaceEvidence second = SemanticVariant(Face(marker: "second") with
+        var second = SemanticVariant(Face(marker: "second") with
         {
             Identity = Identity("SECOND-BOLD", "SECOND", "BOLD") with
             {
@@ -224,11 +224,11 @@ public sealed class FontRelationshipClassifierTests
     [Fact]
     public void Classify_ShouldKeepFaceSpecificAliasCollisionAsCrossNameConflict()
     {
-        FontFaceEvidence bold = Face() with
+        var bold = Face() with
         {
             Identity = Identity("APARAJITA-BOLD", "APARAJITA", "BOLD")
         };
-        FontFaceEvidence boldItalic = SemanticVariant(Face(marker: "italic") with
+        var boldItalic = SemanticVariant(Face(marker: "italic") with
         {
             Identity = Identity("APARAJITA-BOLDITALIC", "APARAJITA", "BOLD ITALIC") with
             {
@@ -245,13 +245,13 @@ public sealed class FontRelationshipClassifierTests
     [Fact]
     public void Classify_ShouldKeepStylesSharingLegacyFamilyIndependent()
     {
-        FontFaceEvidence italic = Face() with
+        var italic = Face() with
         {
             Identity = ResolvedIdentity(900, 1,
                 (1, "Segoe UI Black"), (2, "Italic"), (4, "Segoe UI Black Italic"),
                 (6, "SegoeUIBlack-Italic"), (16, "Segoe UI"), (17, "Black Italic"))
         };
-        FontFaceEvidence upright = SemanticVariant(Face(marker: "upright") with
+        var upright = SemanticVariant(Face(marker: "upright") with
         {
             Identity = ResolvedIdentity(900, 0,
                 (1, "Segoe UI Black"), (2, "Regular"), (4, "Segoe UI Black"),
@@ -264,13 +264,13 @@ public sealed class FontRelationshipClassifierTests
     [Fact]
     public void Classify_ShouldIgnoreSharedLegacyStyleWhenPreferredStylesDiffer()
     {
-        FontFaceEvidence semilight = Face() with
+        var semilight = Face() with
         {
             Identity = ResolvedIdentity(350, 0,
                 (1, "Leelawadee UI Semilight"), (2, "Regular"), (4, "Leelawadee UI Semilight"),
                 (6, "LeelawadeeUI-Semilight"), (16, "Leelawadee UI"), (17, "Semilight"))
         };
-        FontFaceEvidence regular = SemanticVariant(Face(marker: "regular") with
+        var regular = SemanticVariant(Face(marker: "regular") with
         {
             Identity = ResolvedIdentity(400, 0,
                 (1, "Leelawadee UI"), (2, "Regular"), (4, "Leelawadee UI"),
@@ -283,10 +283,10 @@ public sealed class FontRelationshipClassifierTests
     [Fact]
     public void Classify_ShouldRefuseEquivalenceWhenUnknownFunctionalEvidenceDiffers()
     {
-        FontFaceEvidence left = SemanticVariant(Face(), FontSemanticGroup.OtherFunctional, "unknown-a");
-        FontFaceEvidence right = SemanticVariant(Face(marker: "right"), FontSemanticGroup.OtherFunctional, "unknown-b");
+        var left = SemanticVariant(Face(), FontSemanticGroup.OtherFunctional, "unknown-a");
+        var right = SemanticVariant(Face(marker: "right"), FontSemanticGroup.OtherFunctional, "unknown-b");
 
-        FontRelationshipResult result = _classifier.Classify(left, right);
+        var result = _classifier.Classify(left, right);
 
         Assert.Equal(FontRelationshipKind.SameIdentityContentConflict, result.Kind);
     }
@@ -294,8 +294,8 @@ public sealed class FontRelationshipClassifierTests
     [Fact]
     public void Classify_ShouldSetDirectionalReplacementFlags()
     {
-        FontRelationshipResult identical = _classifier.Classify(Face(), Face(marker: "right"));
-        FontRelationshipResult superset = _classifier.Classify(
+        var identical = _classifier.Classify(Face(), Face(marker: "right"));
+        var superset = _classifier.Classify(
             Face(coverage: Range(0, 100)),
             DistinctContainer(Face(coverage: Range(0, 99), marker: "right")));
 
@@ -308,8 +308,8 @@ public sealed class FontRelationshipClassifierTests
     [Fact]
     public void Classify_CoverageSupersetShouldNotReplaceMissingLookupAlias()
     {
-        FontFaceEvidence larger = Face(coverage: Range(0, 100));
-        FontFaceEvidence smaller = DistinctContainer(Face(coverage: Range(0, 99), marker: "right"));
+        var larger = Face(coverage: Range(0, 100));
+        var smaller = DistinctContainer(Face(coverage: Range(0, 99), marker: "right"));
         smaller = smaller with
         {
             Identity = smaller.Identity with
@@ -318,7 +318,7 @@ public sealed class FontRelationshipClassifierTests
             }
         };
 
-        FontRelationshipResult result = _classifier.Classify(larger, smaller);
+        var result = _classifier.Classify(larger, smaller);
 
         Assert.Equal(FontRelationshipKind.CoverageSuperset, result.Kind);
         Assert.False(result.LeftCanReplaceRight);
@@ -328,11 +328,11 @@ public sealed class FontRelationshipClassifierTests
     [Fact]
     public void Classify_AdditionalVariationSelectorShouldBeCoverageSuperset()
     {
-        FontFaceEvidence smaller = DistinctContainer(Face(marker: "right")) with
+        var smaller = DistinctContainer(Face(marker: "right")) with
         {
             VariationSelectors = new HashSet<uint>()
         };
-        FontFaceEvidence larger = SemanticVariant(Face(), FontSemanticGroup.Mapping, "extra-variation") with
+        var larger = SemanticVariant(Face(), FontSemanticGroup.Mapping, "extra-variation") with
         {
             VariationFingerprints = new Dictionary<ulong, ReadOnlyMemory<byte>>
             {
@@ -340,7 +340,7 @@ public sealed class FontRelationshipClassifierTests
             }
         };
 
-        FontRelationshipResult result = _classifier.Classify(larger, smaller);
+        var result = _classifier.Classify(larger, smaller);
 
         Assert.Equal(FontRelationshipKind.CoverageSuperset, result.Kind);
         Assert.True(result.LeftCanReplaceRight);
@@ -350,16 +350,16 @@ public sealed class FontRelationshipClassifierTests
     [Fact]
     public void Classify_AdditionalVariationMappingWithSameSelectorShouldBeCoverageSuperset()
     {
-        ulong existingMapping = ((ulong)0xfe0f << 21) | 65;
-        ulong addedMapping = ((ulong)0xfe0f << 21) | 66;
-        FontFaceEvidence smaller = DistinctContainer(Face(marker: "right")) with
+        var existingMapping = ((ulong)0xfe0f << 21) | 65;
+        var addedMapping = ((ulong)0xfe0f << 21) | 66;
+        var smaller = DistinctContainer(Face(marker: "right")) with
         {
             VariationFingerprints = new Dictionary<ulong, ReadOnlyMemory<byte>>
             {
                 [existingMapping] = Bytes("variation-A")
             }
         };
-        FontFaceEvidence larger = SemanticVariant(Face(), FontSemanticGroup.Mapping, "extra-variation") with
+        var larger = SemanticVariant(Face(), FontSemanticGroup.Mapping, "extra-variation") with
         {
             VariationFingerprints = new Dictionary<ulong, ReadOnlyMemory<byte>>
             {
@@ -368,7 +368,7 @@ public sealed class FontRelationshipClassifierTests
             }
         };
 
-        FontRelationshipResult result = _classifier.Classify(larger, smaller);
+        var result = _classifier.Classify(larger, smaller);
 
         Assert.Equal(FontRelationshipKind.CoverageSuperset, result.Kind);
         Assert.True(result.LeftCanReplaceRight);
@@ -378,13 +378,13 @@ public sealed class FontRelationshipClassifierTests
     [Fact]
     public void Classify_ShouldBoundAllocationsForManyDifferingGlyphs()
     {
-        FontFaceEvidence left = Face(coverage: Range(0, 19_999));
-        FontFaceEvidence right = GlyphVariant(Face(coverage: Range(0, 19_999), marker: "right"), 20_000);
-        long before = GC.GetAllocatedBytesForCurrentThread();
+        var left = Face(coverage: Range(0, 19_999));
+        var right = GlyphVariant(Face(coverage: Range(0, 19_999), marker: "right"), 20_000);
+        var before = GC.GetAllocatedBytesForCurrentThread();
 
-        FontRelationshipResult result = _classifier.Classify(left, right);
+        var result = _classifier.Classify(left, right);
 
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.Equal(FontRelationshipKind.SameIdentityContentConflict, result.Kind);
         Assert.Empty(result.DifferingCodePoints);
         Assert.False(result.LeftCanReplaceRight);
@@ -395,11 +395,11 @@ public sealed class FontRelationshipClassifierTests
     [Fact]
     public void Classify_ShouldSortSmallGlyphDifferencesRegardlessOfEvidenceOrder()
     {
-        FontFaceEvidence left = Face(coverage: Range(0, 1_599));
+        var left = Face(coverage: Range(0, 1_599));
         left = left with { CharacterFingerprints = left.CharacterFingerprints.Reverse().ToDictionary(pair => pair.Key, pair => pair.Value) };
-        FontFaceEvidence right = GlyphVariant(Face(coverage: Range(0, 1_599), marker: "right"), 16);
+        var right = GlyphVariant(Face(coverage: Range(0, 1_599), marker: "right"), 16);
 
-        FontRelationshipResult result = _classifier.Classify(left, right);
+        var result = _classifier.Classify(left, right);
 
         Assert.Equal(FontRelationshipKind.SmallGlyphDifference, result.Kind);
         Assert.Equal<uint>([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], result.DifferingCodePoints);
@@ -408,13 +408,13 @@ public sealed class FontRelationshipClassifierTests
     [Fact]
     public void Classify_ShouldVerifyGlyphsEvenWhenSemanticFingerprintsMatch()
     {
-        FontFaceEvidence left = Face();
-        FontFaceEvidence right = GlyphVariant(Face(marker: "right"), 20) with
+        var left = Face();
+        var right = GlyphVariant(Face(marker: "right"), 20) with
         {
             SemanticFingerprints = left.SemanticFingerprints
         };
 
-        FontRelationshipResult result = _classifier.Classify(left, right);
+        var result = _classifier.Classify(left, right);
 
         Assert.Equal(FontRelationshipKind.SameIdentityContentConflict, result.Kind);
         Assert.False(result.LeftCanReplaceRight);
@@ -424,8 +424,8 @@ public sealed class FontRelationshipClassifierTests
     [Fact]
     public void Classify_ShouldRejectIncompleteEvidenceBeforeSemanticConflicts()
     {
-        FontFaceEvidence left = Face();
-        FontFaceEvidence right = SemanticVariant(Face(marker: "right"), FontSemanticGroup.Layout, "changed-layout") with
+        var left = Face();
+        var right = SemanticVariant(Face(marker: "right"), FontSemanticGroup.Layout, "changed-layout") with
         {
             CharacterFingerprints = new Dictionary<uint, ReadOnlyMemory<byte>>()
         };
@@ -435,7 +435,7 @@ public sealed class FontRelationshipClassifierTests
 
     private static FontFaceEvidence Face(IReadOnlyList<UnicodeRange>? coverage = null, string marker = "left")
     {
-        IReadOnlyList<UnicodeRange> actualCoverage = coverage ?? Range(0, 99);
+        var actualCoverage = coverage ?? Range(0, 99);
         return new FontFaceEvidence
         {
             IsClassifiable = true,
@@ -494,7 +494,7 @@ public sealed class FontRelationshipClassifierTests
 
     private static FontFaceEvidence MetadataVariant(FontFaceEvidence face)
     {
-        FontIdentityEvidence identity = face.Identity with
+        var identity = face.Identity with
         {
             AllNames = new HashSet<string>(face.Identity.AllNames) { "EXAMPLE ALIAS" }
         };
@@ -542,7 +542,7 @@ public sealed class FontRelationshipClassifierTests
 
     private static FontFaceEvidence VersionedConflict(FontFaceEvidence face, decimal version, string marker = "version")
     {
-        FontFaceEvidence changed = SemanticVariant(face, FontSemanticGroup.Layout, marker + "-layout-" + version, marker);
+        var changed = SemanticVariant(face, FontSemanticGroup.Layout, marker + "-layout-" + version, marker);
         changed = SemanticVariant(changed, FontSemanticGroup.Hinting, marker + "-hint-" + version, marker);
         return changed with
         {
@@ -555,7 +555,7 @@ public sealed class FontRelationshipClassifierTests
 
     private static FontFaceEvidence ConflictingIdentity(FontFaceEvidence face, bool samePostScript, bool crossName = false)
     {
-        string postScript = samePostScript ? "EXAMPLE-REGULAR" : "OTHER-REGULAR";
+        var postScript = samePostScript ? "EXAMPLE-REGULAR" : "OTHER-REGULAR";
         HashSet<string> names = crossName
             ? [postScript, "EXAMPLE"]
             : [postScript, "OTHER"];
@@ -575,9 +575,9 @@ public sealed class FontRelationshipClassifierTests
     private static Dictionary<uint, ReadOnlyMemory<byte>> Glyphs(IEnumerable<UnicodeRange> coverage)
     {
         var result = new Dictionary<uint, ReadOnlyMemory<byte>>();
-        foreach (UnicodeRange range in coverage)
+        foreach (var range in coverage)
         {
-            for (uint value = range.Start; value <= range.End; value++)
+            for (var value = range.Start; value <= range.End; value++)
             {
                 result[value] = Bytes("glyph-" + value);
             }

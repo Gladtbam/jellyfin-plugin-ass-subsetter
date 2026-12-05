@@ -92,7 +92,7 @@ public sealed class FontDatabase : IAsyncDisposable
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "The DbContext owns the connection on success. If construction fails, the catch block disposes the connection.")]
     internal async Task<FontDbContext> OpenContextAsync(CancellationToken cancellationToken)
     {
-        SqliteConnection connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             return new FontDbContext(connection, ownsConnection: true);
@@ -111,7 +111,7 @@ public sealed class FontDatabase : IAsyncDisposable
         await _writerGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            SqliteConnection connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
             await using var connectionScope = connection.ConfigureAwait(false);
             return await action(connection, cancellationToken).ConfigureAwait(false);
         }
@@ -136,7 +136,7 @@ public sealed class FontDatabase : IAsyncDisposable
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "Callers pass only hard-coded SQLite PRAGMA statements.")]
     private static async Task ExecutePragmaAsync(SqliteConnection connection, string text, CancellationToken cancellationToken)
     {
-        SqliteCommand command = connection.CreateCommand();
+        var command = connection.CreateCommand();
         await using var commandScope = command.ConfigureAwait(false);
         command.CommandText = text;
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
@@ -144,7 +144,7 @@ public sealed class FontDatabase : IAsyncDisposable
 
     private async Task InitializeCoreAsync(CancellationToken cancellationToken)
     {
-        SqliteConnection connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var connectionScope = connection.ConfigureAwait(false);
         await ExecutePragmaAsync(connection, "PRAGMA journal_mode = WAL;", cancellationToken).ConfigureAwait(false);
         await ExecutePragmaAsync(connection, "PRAGMA synchronous = NORMAL;", cancellationToken).ConfigureAwait(false);
@@ -154,15 +154,15 @@ public sealed class FontDatabase : IAsyncDisposable
     private void PreserveCorruptDatabase()
     {
         SqliteConnection.ClearAllPools();
-        string suffix = ".corrupt-" + _timeProvider.GetUtcNow().ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture);
-        foreach (string sourcePath in new[] { _paths.DatabasePath, _paths.DatabasePath + "-wal", _paths.DatabasePath + "-shm" })
+        var suffix = ".corrupt-" + _timeProvider.GetUtcNow().ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture);
+        foreach (var sourcePath in new[] { _paths.DatabasePath, _paths.DatabasePath + "-wal", _paths.DatabasePath + "-shm" })
         {
             if (!File.Exists(sourcePath))
             {
                 continue;
             }
 
-            string preservedPath = sourcePath + suffix;
+            var preservedPath = sourcePath + suffix;
             File.Move(sourcePath, preservedPath);
             if (string.Equals(sourcePath, _paths.DatabasePath, StringComparison.Ordinal))
             {

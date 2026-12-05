@@ -25,7 +25,7 @@ public sealed partial class FontMaintenanceTaskTests
     public async Task CancellationDuringPreparationKeepsOldSet()
     {
         var repository = new InMemoryFontRepository();
-        long old = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var old = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         var previous = await repository.PublishAnalysisAsync(Analysis(old), CancellationToken.None);
         using var cancellation = new CancellationTokenSource();
         using var executor = CreateExecutor(repository,
@@ -46,11 +46,11 @@ public sealed partial class FontMaintenanceTaskTests
     public async Task UnchangedScanKeepsIdsAndRepairsMissingCandidates()
     {
         var repository = new InMemoryFontRepository();
-        long generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         var current = await repository.PublishAnalysisAsync(Analysis(generation) with { EvidenceVersion = FontDuplicateAnalyzer.CurrentEvidenceVersion }, CancellationToken.None);
         var rules = new FontNamingRules(FontNamingRules.DefaultFileNameTemplate, "", false);
         var requirements = new FontRenameCandidateReadRequirements(rules.GetFingerprint(), "", "", FontDuplicateAnalyzer.CurrentEvidenceVersion, FontRenamePlanner.CurrentCandidateVersion);
-        int repairs = 0;
+        var repairs = 0;
         using var executor = CreateExecutor(repository,
             refresh: (_, _, _) => Task.FromResult(new FontInventoryScanResult(generation, false, FontAnalysisInputSnapshot.Empty, [])),
             analyze: (_, _) => throw new InvalidOperationException("No new analysis expected."),
@@ -63,7 +63,7 @@ public sealed partial class FontMaintenanceTaskTests
                 await repository.SetRenameCandidateStateAsync(state, requirements, token);
                 await repository.SaveRenameCandidatesAsync(new(state with { Status = FontRenameCandidateGenerationStatus.Ready }, []), requirements, id, token);
             });
-        for (int i = 0; i < 2; i++)
+        for (var i = 0; i < 2; i++)
         {
             var result = await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Analyze, 0, new InlineProgress(_ => { }), CancellationToken.None);
             Assert.Equal(current.Id, result.BatchId);
@@ -119,14 +119,14 @@ public sealed partial class FontMaintenanceTaskTests
     public async Task UnchangedAnalysisRequest_ShouldReuseBatchWithoutAnalysisOrPublication()
     {
         var repository = new InMemoryFontRepository { ThrowOnFullAnalysisReads = true };
-        long generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
-        AnalysisBatch current = await repository.PublishAnalysisAsync(Analysis(generation) with { EvidenceVersion = FontDuplicateAnalyzer.CurrentEvidenceVersion }, CancellationToken.None);
+        var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var current = await repository.PublishAnalysisAsync(Analysis(generation) with { EvidenceVersion = FontDuplicateAnalyzer.CurrentEvidenceVersion }, CancellationToken.None);
 
         using var executor = CreateExecutor(repository,
             refresh: (_, _, _) => Task.FromResult(new FontInventoryScanResult(generation, false, FontAnalysisInputSnapshot.Empty, [])),
             analyze: (_, _) => throw new InvalidOperationException("Unchanged scan must not analyze"),
             publish: (_, _) => throw new InvalidOperationException("Unchanged scan must not publish"));
-        FontTaskExecutionResult result = await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Analyze, 0, new InlineProgress(_ => { }), CancellationToken.None);
+        var result = await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Analyze, 0, new InlineProgress(_ => { }), CancellationToken.None);
         Assert.Equal(FontTaskOutcome.NoChanges, result.Outcome);
         Assert.Equal(current.Id, result.BatchId);
         Assert.Equal(OperationRequestStatus.Complete, Assert.Single(repository.OperationRequests).Status);
@@ -139,11 +139,11 @@ public sealed partial class FontMaintenanceTaskTests
     [InlineData("superseded")]
     public async Task UnchangedAnalysisRequestRejectsDriftBeforeReportingReuse(string drift)
     {
-        string root = Path.Combine(Path.GetTempPath(), "reuse-drift-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "reuse-drift-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
-            string path = Path.Combine(root, "font.ttf");
+            var path = Path.Combine(root, "font.ttf");
             await System.IO.File.WriteAllBytesAsync(path, [1, 2, 3, 4], TestContext.Current.CancellationToken);
             var repository = new InMemoryFontRepository();
             string? protectedRoot = null;
@@ -151,7 +151,7 @@ public sealed partial class FontMaintenanceTaskTests
             using var scanner = new FontInventoryScanner(repository, () => new FontDirectoryPolicyResolver(root, protectedRoot, null, false), new PathPhysicalFileIdentityProvider(), NullLogger<FontInventoryScanner>.Instance);
             var initial = await scanner.StageAsync(cancellationToken: CancellationToken.None);
             await repository.PublishAnalysisAsync(Analysis(initial.GenerationId) with { EvidenceVersion = FontDuplicateAnalyzer.CurrentEvidenceVersion }, CancellationToken.None);
-            long expectedGeneration = initial.GenerationId;
+            var expectedGeneration = initial.GenerationId;
             using var executor = CreateExecutor(repository,
                 refresh: async (progress, force, token) =>
                 {
@@ -160,7 +160,7 @@ public sealed partial class FontMaintenanceTaskTests
                     if (drift == "policy") protectedRoot = root;
                     if (drift == "content")
                     {
-                        DateTime modified = System.IO.File.GetLastWriteTimeUtc(path);
+                        var modified = System.IO.File.GetLastWriteTimeUtc(path);
                         await System.IO.File.WriteAllBytesAsync(path, [4, 3, 2, 1], CancellationToken.None);
                         System.IO.File.SetLastWriteTimeUtc(path, modified);
                     }
@@ -198,7 +198,7 @@ public sealed partial class FontMaintenanceTaskTests
         services.AddSingleton<Func<PluginConfiguration>>(() => new());
         services.AddSingleton(Mock.Of<ITaskManager>());
         services.AddLogging();
-        using ServiceProvider provider = services.BuildServiceProvider();
+        using var provider = services.BuildServiceProvider();
 
         var executor = provider.GetRequiredService<IFontMaintenanceTaskExecutor>();
         var scheduler = provider.GetRequiredService<FontOperationRequestScheduler>();
@@ -216,9 +216,9 @@ public sealed partial class FontMaintenanceTaskTests
         services.AddSingleton<IFontRepository>(repository);
         services.AddSingleton<Func<Jellyfin.Plugin.AssSubsetter.Configuration.PluginConfiguration>>(() => new());
         services.AddLogging();
-        using ServiceProvider provider = services.BuildServiceProvider();
+        using var provider = services.BuildServiceProvider();
 
-        FontCacheManager manager = provider.GetRequiredService<FontCacheManager>();
+        var manager = provider.GetRequiredService<FontCacheManager>();
 
         Assert.Same(manager, provider.GetRequiredService<FontCacheManager>());
         Assert.Null(await FontCacheManagerFixture.LookupAsync(manager, new Jellyfin.Plugin.AssSubsetter.Models.FontDescriptor("Cold Font", null, false, false)));
@@ -235,7 +235,7 @@ public sealed partial class FontMaintenanceTaskTests
         services.AddSingleton(FontStoragePaths.Create(Path.GetTempPath()));
         services.AddSingleton<Func<Jellyfin.Plugin.AssSubsetter.Configuration.PluginConfiguration>>(() => new());
         services.AddLogging();
-        using ServiceProvider provider = services.BuildServiceProvider();
+        using var provider = services.BuildServiceProvider();
 
         using var startup = ActivatorUtilities.CreateInstance<FontRuntimeSnapshotStartupService>(provider);
 
@@ -288,7 +288,7 @@ public sealed partial class FontMaintenanceTaskTests
                 return Task.FromResult(generationId with { Id = generationId.Id == 0 ? 1 : generationId.Id });
             });
 
-        FontTaskExecutionResult result = await executor.RunScheduledMaintenanceAsync(
+        var result = await executor.RunScheduledMaintenanceAsync(
             FontMaintenanceStages.Analyze,
             0,
             new InlineProgress(_ => { }),
@@ -339,12 +339,12 @@ public sealed partial class FontMaintenanceTaskTests
                 return Analysis(generationId, 91);
             });
 
-        Task<FontTaskExecutionResult> operation = executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Analyze, 0, new InlineProgress(_ => { }), CancellationToken.None);
+        var operation = executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Analyze, 0, new InlineProgress(_ => { }), CancellationToken.None);
         await entered.Task;
         executor.Dispose();
         release.SetResult();
 
-        FontTaskExecutionResult result = await operation;
+        var result = await operation;
         Assert.Equal(91, result.BatchId);
     }
 
@@ -352,7 +352,7 @@ public sealed partial class FontMaintenanceTaskTests
     public async Task ScheduledAnalysis_RecoverHistoricalIdsBeforeAllocatingTaskRequest()
     {
         var repository = new InMemoryFontRepository();
-        bool recovered = false;
+        var recovered = false;
         var normalizer = new RecordingFilenameNormalizer
         {
             Recovery = () =>
@@ -374,16 +374,16 @@ public sealed partial class FontMaintenanceTaskTests
     public async Task PendingAnalysisClaimsAndCompletesAnExplicitRequest()
     {
         var repository = new InMemoryFontRepository();
-        OperationRequest request = await CreateTaskRequestAsync(repository, FontOperationKind.Analyze, "explicit-analyze");
+        var request = await CreateTaskRequestAsync(repository, FontOperationKind.Analyze, "explicit-analyze");
         using var executor = CreateExecutor(
             repository,
             refresh: (_, _, _) => Task.FromResult(new FontInventoryScanResult(7, true, FontAnalysisInputSnapshot.Empty, [])),
             analyze: (generationId, _) => Task.FromResult(Analysis(generationId, 91)));
 
-        FontTaskExecutionResult result = await executor.ExecutePendingOperationAsync(FontOperationKind.Analyze, new InlineProgress(_ => { }),
+        var result = await executor.ExecutePendingOperationAsync(FontOperationKind.Analyze, new InlineProgress(_ => { }),
             CancellationToken.None);
 
-        OperationRequest persisted = Assert.Single(repository.OperationRequests);
+        var persisted = Assert.Single(repository.OperationRequests);
         Assert.Equal(request.Id, result.OperationRequestId);
         Assert.Equal(91, result.BatchId);
         Assert.Equal(OperationRequestStatus.Complete, persisted.Status);
@@ -395,12 +395,12 @@ public sealed partial class FontMaintenanceTaskTests
     public async Task PendingAnalysisProcessesRebuildDerivedDataRequests()
     {
         var repository = new InMemoryFontRepository();
-        OperationRequest request = await CreateTaskRequestAsync(repository, FontOperationKind.RebuildDerivedData, "rebuild-request");
+        var request = await CreateTaskRequestAsync(repository, FontOperationKind.RebuildDerivedData, "rebuild-request");
         using var executor = CreateExecutor(repository, refresh: (_, _, _) => Task.FromResult(new FontInventoryScanResult(1L, true, FontAnalysisInputSnapshot.Empty, [])));
 
-        FontTaskExecutionResult result = await executor.ExecutePendingOperationAsync(FontOperationKind.RebuildDerivedData, new InlineProgress(_ => { }), CancellationToken.None);
+        var result = await executor.ExecutePendingOperationAsync(FontOperationKind.RebuildDerivedData, new InlineProgress(_ => { }), CancellationToken.None);
 
-        OperationRequest persisted = Assert.Single(repository.OperationRequests);
+        var persisted = Assert.Single(repository.OperationRequests);
         Assert.Equal(request.Id, result.OperationRequestId);
         Assert.Equal(OperationRequestStatus.Complete, persisted.Status);
     }
@@ -414,13 +414,13 @@ public sealed partial class FontMaintenanceTaskTests
             refresh: (_, _, _) => Task.FromResult(new FontInventoryScanResult(7, true, FontAnalysisInputSnapshot.Empty, [])),
             analyze: (generationId, _) => Task.FromResult(Analysis(generationId, 91)));
 
-        FontTaskExecutionResult result = await executor.RunScheduledMaintenanceAsync(
+        var result = await executor.RunScheduledMaintenanceAsync(
             FontMaintenanceStages.Analyze,
             0,
             new InlineProgress(_ => { }),
             CancellationToken.None);
 
-        OperationRequest persisted = Assert.Single(repository.OperationRequests);
+        var persisted = Assert.Single(repository.OperationRequests);
         Assert.Equal(FontOperationKind.Analyze, persisted.Kind);
         Assert.Equal(persisted.Id, result.OperationRequestId);
         Assert.Equal(OperationRequestStatus.Complete, persisted.Status);
@@ -439,7 +439,7 @@ public sealed partial class FontMaintenanceTaskTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => executor.ExecutePendingOperationAsync(FontOperationKind.Analyze, new InlineProgress(_ => { }),
             CancellationToken.None));
 
-        OperationRequest persisted = Assert.Single(repository.OperationRequests);
+        var persisted = Assert.Single(repository.OperationRequests);
         Assert.Equal(OperationRequestStatus.Failed, persisted.Status);
         Assert.Equal("analysis failure", persisted.Error);
     }
@@ -448,7 +448,7 @@ public sealed partial class FontMaintenanceTaskTests
     public async Task PendingAnalysisMarksTheClaimedRequestCancelledAndRetainsItsIdentifier()
     {
         var repository = new InMemoryFontRepository();
-        OperationRequest request = await CreateTaskRequestAsync(repository, FontOperationKind.Analyze, "cancelled-analyze");
+        var request = await CreateTaskRequestAsync(repository, FontOperationKind.Analyze, "cancelled-analyze");
         using var cancellation = new CancellationTokenSource();
         using var executor = CreateExecutor(repository, refresh: async (_, _, _) =>
         {
@@ -456,10 +456,10 @@ public sealed partial class FontMaintenanceTaskTests
             return await Task.FromCanceled<FontInventoryScanResult>(cancellation.Token);
         });
 
-        OperationCanceledException exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(
+        var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => executor.ExecutePendingOperationAsync(FontOperationKind.Analyze, new InlineProgress(_ => { }), cancellation.Token));
 
-        OperationRequest persisted = Assert.Single(repository.OperationRequests);
+        var persisted = Assert.Single(repository.OperationRequests);
         Assert.Equal(request.Id, Assert.IsType<long>(exception.Data[FontScheduledTaskExecution.OperationRequestIdDataKey]));
         Assert.Equal(OperationRequestStatus.Cancelled, persisted.Status);
     }
@@ -474,7 +474,7 @@ public sealed partial class FontMaintenanceTaskTests
             refresh: (_, _, _) => Task.FromResult(new FontInventoryScanResult(7, true, FontAnalysisInputSnapshot.Empty, [])),
             analyze: (generationId, _) => Task.FromResult(Analysis(generationId, 91) with { Status = AnalysisBatchStatus.Stale }));
 
-        FontTaskExecutionResult result = await executor.ExecutePendingOperationAsync(FontOperationKind.Analyze, new InlineProgress(_ => { }),
+        var result = await executor.ExecutePendingOperationAsync(FontOperationKind.Analyze, new InlineProgress(_ => { }),
             CancellationToken.None);
 
         Assert.Equal(FontTaskOutcome.Stale, result.Outcome);
@@ -485,7 +485,7 @@ public sealed partial class FontMaintenanceTaskTests
     public async Task ScheduledQuarantine_SkipWhenAnalysisIsMissingOrStale()
     {
         var repository = new InMemoryFontRepository();
-        int quarantineCalls = 0;
+        var quarantineCalls = 0;
         using var executor = CreateExecutor(
             repository,
             quarantine: (_, _, _) =>
@@ -494,14 +494,14 @@ public sealed partial class FontMaintenanceTaskTests
                 return Task.FromResult(Maintenance(1));
             });
 
-        FontTaskExecutionResult missing = await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Quarantine, 0, new InlineProgress(_ => { }), CancellationToken.None);
+        var missing = await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Quarantine, 0, new InlineProgress(_ => { }), CancellationToken.None);
 
-        long generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await repository.WriteInventoryAsync(generationId, [File(10, generationId)], CancellationToken.None);
 
         await repository.PublishAnalysisAsync(Analysis(generationId), CancellationToken.None);
         await repository.MarkAnalysisStaleAsync(generationId, CancellationToken.None);
-        FontTaskExecutionResult stale = await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Quarantine, 0, new InlineProgress(_ => { }), CancellationToken.None);
+        var stale = await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Quarantine, 0, new InlineProgress(_ => { }), CancellationToken.None);
 
         Assert.Equal(FontTaskOutcome.AnalysisMissing, missing.Outcome);
         Assert.Equal(FontTaskOutcome.AnalysisMissing, stale.Outcome);
@@ -512,9 +512,9 @@ public sealed partial class FontMaintenanceTaskTests
     public async Task ScheduledQuarantine_SynthesizeAndExecuteOneCurrentRequest()
     {
         var repository = new InMemoryFontRepository();
-        long generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await repository.WriteInventoryAsync(generationId, [File(10, generationId)], CancellationToken.None);
-        AnalysisBatch analysis = await repository.PublishAnalysisAsync(
+        var analysis = await repository.PublishAnalysisAsync(
             Analysis(generationId) with
             {
                 Groups =
@@ -556,7 +556,7 @@ public sealed partial class FontMaintenanceTaskTests
                 return Task.FromResult(Maintenance(44, request.Id));
             });
 
-        FontTaskExecutionResult result = await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Quarantine, 0, new InlineProgress(_ => { }), CancellationToken.None);
+        var result = await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Quarantine, 0, new InlineProgress(_ => { }), CancellationToken.None);
 
         Assert.NotNull(observed);
         Assert.Equal(analysis.Id, observed.AnalysisBatchId);
@@ -570,8 +570,8 @@ public sealed partial class FontMaintenanceTaskTests
     {
         var repository = new InMemoryFontRepository();
         var requestStore = new FontOperationRequestStore(repository, TimeProvider.System);
-        int restoreCalls = 0;
-        int normalizeCalls = 0;
+        var restoreCalls = 0;
+        var normalizeCalls = 0;
         var normalizer = new RecordingFilenameNormalizer(request =>
         {
             normalizeCalls++;
@@ -607,17 +607,17 @@ public sealed partial class FontMaintenanceTaskTests
     public async Task PendingPurgeClaimsAndCompletesAnExplicitRequest()
     {
         var repository = new InMemoryFontRepository();
-        OperationRequest request = await CreateTaskRequestAsync(repository, FontOperationKind.Purge, "explicit-purge");
-        int calls = 0;
+        var request = await CreateTaskRequestAsync(repository, FontOperationKind.Purge, "explicit-purge");
+        var calls = 0;
         using var executor = CreateExecutor(repository, purge: _ =>
         {
             calls++;
             return Task.FromResult(3);
         });
 
-        FontTaskExecutionResult result = await executor.ExecutePendingOperationAsync(FontOperationKind.Purge, new InlineProgress(_ => { }), CancellationToken.None);
+        var result = await executor.ExecutePendingOperationAsync(FontOperationKind.Purge, new InlineProgress(_ => { }), CancellationToken.None);
 
-        OperationRequest persisted = Assert.Single(repository.OperationRequests);
+        var persisted = Assert.Single(repository.OperationRequests);
         Assert.Equal(1, calls);
         Assert.Equal(request.Id, result.OperationRequestId);
         Assert.Null(result.BatchId);
@@ -628,19 +628,19 @@ public sealed partial class FontMaintenanceTaskTests
     public async Task ScheduledQuarantineStageCreatesAndCompletesAPurgeRequest()
     {
         var repository = new InMemoryFontRepository();
-        long generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await repository.WriteInventoryAsync(generation, [File(1, generation)], CancellationToken.None);
         await repository.PublishAnalysisAsync(Analysis(generation), CancellationToken.None);
-        int calls = 0;
+        var calls = 0;
         using var executor = CreateExecutor(repository, purge: _ =>
         {
             calls++;
             return Task.FromResult(3);
         });
 
-        FontTaskExecutionResult result = await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Quarantine, 0, new InlineProgress(_ => { }), CancellationToken.None);
+        var result = await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Quarantine, 0, new InlineProgress(_ => { }), CancellationToken.None);
 
-        OperationRequest persisted = Assert.Single(repository.OperationRequests);
+        var persisted = Assert.Single(repository.OperationRequests);
         Assert.Equal(1, calls);
         Assert.Equal(FontOperationKind.Purge, persisted.Kind);
         Assert.Equal(FontTaskOutcome.NoCandidates, result.Outcome);
@@ -661,7 +661,7 @@ public sealed partial class FontMaintenanceTaskTests
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => executor.ExecutePendingOperationAsync(FontOperationKind.Purge, new InlineProgress(_ => { }), cancellation.Token));
 
-        OperationRequest persisted = Assert.Single(repository.OperationRequests);
+        var persisted = Assert.Single(repository.OperationRequests);
         Assert.Equal(OperationRequestStatus.Cancelled, persisted.Status);
     }
 
@@ -669,15 +669,15 @@ public sealed partial class FontMaintenanceTaskTests
     public async Task PendingPurgeFailsTheClaimedRequestAndRetainsItsIdentifier()
     {
         var repository = new InMemoryFontRepository();
-        OperationRequest request = await CreateTaskRequestAsync(repository, FontOperationKind.Purge, "failing-purge");
+        var request = await CreateTaskRequestAsync(repository, FontOperationKind.Purge, "failing-purge");
         using var executor = CreateExecutor(
             repository,
             purge: _ => Task.FromException<int>(new InvalidOperationException("purge failure")));
 
-        InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
             () => executor.ExecutePendingOperationAsync(FontOperationKind.Purge, new InlineProgress(_ => { }), CancellationToken.None));
 
-        OperationRequest persisted = Assert.Single(repository.OperationRequests);
+        var persisted = Assert.Single(repository.OperationRequests);
         Assert.Equal(request.Id, Assert.IsType<long>(exception.Data[FontScheduledTaskExecution.OperationRequestIdDataKey]));
         Assert.Equal(OperationRequestStatus.Failed, persisted.Status);
         Assert.Equal("purge failure", persisted.Error);
@@ -687,18 +687,18 @@ public sealed partial class FontMaintenanceTaskTests
     public async Task PendingQuarantineFailsTheClaimedRequestWhenItsAnalysisIsNotCurrent()
     {
         var repository = new InMemoryFontRepository();
-        OperationRequest request = await CreateQuarantineRequestAsync(repository, "stale-quarantine", analysisBatchId: 999);
-        bool quarantined = false;
+        var request = await CreateQuarantineRequestAsync(repository, "stale-quarantine", analysisBatchId: 999);
+        var quarantined = false;
         using var executor = CreateExecutor(repository, quarantine: (claimed, _, _) =>
         {
             quarantined = true;
             return Task.FromResult(Maintenance(1, claimed.Id));
         });
 
-        InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
             () => executor.ExecutePendingOperationAsync(FontOperationKind.Quarantine, new InlineProgress(_ => { }), CancellationToken.None));
 
-        OperationRequest persisted = Assert.Single(repository.OperationRequests);
+        var persisted = Assert.Single(repository.OperationRequests);
         Assert.False(quarantined);
         Assert.Equal(request.Id, Assert.IsType<long>(exception.Data[FontScheduledTaskExecution.OperationRequestIdDataKey]));
         Assert.Equal(999, Assert.IsType<long>(exception.Data[FontScheduledTaskExecution.BatchIdDataKey]));
@@ -717,7 +717,7 @@ public sealed partial class FontMaintenanceTaskTests
         await Assert.ThrowsAsync<InvalidOperationException>(
             () => executor.ExecutePendingOperationAsync(FontOperationKind.Quarantine, new InlineProgress(_ => { }), CancellationToken.None));
 
-        OperationRequest persisted = Assert.Single(repository.OperationRequests);
+        var persisted = Assert.Single(repository.OperationRequests);
         Assert.Equal(OperationRequestStatus.Failed, persisted.Status);
         Assert.Equal("Full analysis report loaded during reuse.", persisted.Error);
     }
@@ -726,7 +726,7 @@ public sealed partial class FontMaintenanceTaskTests
     public async Task ScheduledRename_CreateClaimAndExecuteTheLatestValidPlanRequest()
     {
         var repository = new InMemoryFontRepository();
-        int normalizeCalls = 0;
+        var normalizeCalls = 0;
         var normalizer = new RecordingFilenameNormalizer(
             execute: request =>
             {
@@ -746,9 +746,9 @@ public sealed partial class FontMaintenanceTaskTests
                     cancellationToken));
         using var executor = CreateExecutor(repository, filenameNormalizer: normalizer);
 
-        FontTaskExecutionResult result = await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Rename, 0, new InlineProgress(_ => { }), CancellationToken.None);
+        var result = await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Rename, 0, new InlineProgress(_ => { }), CancellationToken.None);
 
-        OperationRequest persisted = Assert.Single(repository.OperationRequests);
+        var persisted = Assert.Single(repository.OperationRequests);
         Assert.Equal(1, normalizer.LatestPlanRequestCalls);
         Assert.Equal(1, normalizeCalls);
         Assert.Equal(persisted.Id, result.OperationRequestId);
@@ -763,7 +763,7 @@ public sealed partial class FontMaintenanceTaskTests
         var normalizer = new RecordingFilenameNormalizer(createLatestPlanRequest: _ => Task.FromResult<OperationRequest?>(null));
         using var executor = CreateExecutor(repository, filenameNormalizer: normalizer);
 
-        FontTaskExecutionResult result = await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Rename, 0, new InlineProgress(_ => { }), CancellationToken.None);
+        var result = await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Rename, 0, new InlineProgress(_ => { }), CancellationToken.None);
 
         Assert.Equal(FontTaskOutcome.RenameCandidatesEmpty, result.Outcome);
         Assert.Equal(1, normalizer.LatestPlanRequestCalls);
@@ -774,7 +774,7 @@ public sealed partial class FontMaintenanceTaskTests
     public async Task ScheduledRename_ConsumeRollbackBeforeSynthesizingAPlan()
     {
         var repository = new InMemoryFontRepository();
-        OperationRequest request = await CreateTaskRequestAsync(repository, FontOperationKind.RollbackNames, "rollback-pending");
+        var request = await CreateTaskRequestAsync(repository, FontOperationKind.RollbackNames, "rollback-pending");
         var normalizer = new RecordingFilenameNormalizer();
         using var executor = CreateExecutor(repository, filenameNormalizer: normalizer);
         await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Rename, 0, new InlineProgress(_ => { }), CancellationToken.None);
@@ -787,7 +787,7 @@ public sealed partial class FontMaintenanceTaskTests
     {
         var repository = new InMemoryFontRepository();
         await CreateTaskRequestAsync(repository, FontOperationKind.NormalizeNames, "rename-with-followup");
-        int signals = 0;
+        var signals = 0;
         FontMaintenanceTaskExecutor? executor = null;
         executor = CreateExecutor(repository, signalPendingRequests: () =>
         {
@@ -927,7 +927,7 @@ public sealed partial class FontMaintenanceTaskTests
 
     private static void AssertSingleton<TService>(IEnumerable<ServiceDescriptor> services)
     {
-        ServiceDescriptor descriptor = Assert.Single(services, item => item.ServiceType == typeof(TService));
+        var descriptor = Assert.Single(services, item => item.ServiceType == typeof(TService));
         Assert.Equal(ServiceLifetime.Singleton, descriptor.Lifetime);
     }
 }

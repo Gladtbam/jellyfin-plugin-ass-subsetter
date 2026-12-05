@@ -13,10 +13,10 @@ public static partial class FilenameSanitizer
     public static string Sanitize(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        string cleaned = InvalidFilenameCharactersRegex().Replace(value.Normalize(NormalizationForm.FormC), "-");
+        var cleaned = InvalidFilenameCharactersRegex().Replace(value.Normalize(NormalizationForm.FormC), "-");
         cleaned = FilenameSeparatorsRegex().Replace(cleaned, "-").Trim(' ', '.', '-');
         cleaned = FilenameWhitespaceRegex().Replace(cleaned, " ");
-        string stem = cleaned.Split('.')[0];
+        var stem = cleaned.Split('.')[0];
         if (ReservedDeviceNameRegex().IsMatch(stem))
         {
             cleaned = "_" + cleaned;
@@ -35,15 +35,15 @@ public static partial class FilenameSanitizer
     {
         ArgumentNullException.ThrowIfNull(stem);
         ArgumentNullException.ThrowIfNull(extension);
-        int available = Math.Min(240, maximumLength) - Encoding.UTF8.GetByteCount(extension + suffix);
+        var available = Math.Min(240, maximumLength) - Encoding.UTF8.GetByteCount(extension + suffix);
         if (available < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(maximumLength), "The parent path leaves no room for a safe filename.");
         }
 
         var bounded = new StringBuilder();
-        int byteCount = 0;
-        foreach (Rune rune in stem.EnumerateRunes())
+        var byteCount = 0;
+        foreach (var rune in stem.EnumerateRunes())
         {
             if (byteCount + rune.Utf8SequenceLength > available)
             {

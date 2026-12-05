@@ -24,7 +24,7 @@ public sealed partial class FontMaintenanceTaskExecutor
 
         var first = group[0];
         var payload = SqliteFontRepository.ParseRenameRefresh(first.RequestJson);
-        long rootId = payload.CalculationRequestId ?? first.Id;
+        var rootId = payload.CalculationRequestId ?? first.Id;
         try
         {
             var requirements = _candidateRequirements?.Invoke() ?? throw new InvalidOperationException("Candidate calculator is unavailable.");

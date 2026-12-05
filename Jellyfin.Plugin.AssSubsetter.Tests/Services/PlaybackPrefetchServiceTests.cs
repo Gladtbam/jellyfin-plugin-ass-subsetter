@@ -329,11 +329,11 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
         var currentEpisode = CreateEpisode(indexNumber: 1, runtimeTicks: 1000);
 
         // Create next episode with both normal and subsetted ASS files
-        string nextVideoName = "EP02";
-        string nextVideoPath = Path.Join(_tempDataPath, nextVideoName + ".mkv");
+        var nextVideoName = "EP02";
+        var nextVideoPath = Path.Join(_tempDataPath, nextVideoName + ".mkv");
         await File.WriteAllTextAsync(nextVideoPath, "video", TestContext.Current.CancellationToken);
-        string normalPath = Path.Join(_tempDataPath, nextVideoName + ".ass");
-        string subsettedPath = Path.Join(_tempDataPath, nextVideoName + ".subsetted.ass");
+        var normalPath = Path.Join(_tempDataPath, nextVideoName + ".ass");
+        var subsettedPath = Path.Join(_tempDataPath, nextVideoName + ".subsetted.ass");
         await File.WriteAllTextAsync(normalPath, "normal sub", TestContext.Current.CancellationToken);
         await File.WriteAllTextAsync(subsettedPath, "subsetted sub", TestContext.Current.CancellationToken);
 
@@ -400,12 +400,12 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
     [Fact]
     public async Task OnPlaybackProgress_ShouldPrefetchTheNextSeasonWithTheSubtitlesJellyfinRecorded()
     {
-        CancellationToken token = TestContext.Current.CancellationToken;
-        Episode finale = CreateEpisode(indexNumber: 12, runtimeTicks: 1000);
-        string seasonTwoFolder = Path.Join(_tempDataPath, "Season 2");
+        var token = TestContext.Current.CancellationToken;
+        var finale = CreateEpisode(indexNumber: 12, runtimeTicks: 1000);
+        var seasonTwoFolder = Path.Join(_tempDataPath, "Season 2");
         Directory.CreateDirectory(Path.Join(seasonTwoFolder, "Subs"));
-        string videoPath = Path.Join(seasonTwoFolder, "Show S02E01.mkv");
-        string subtitlePath = Path.Join(seasonTwoFolder, "Subs", "Show S02E01.zh.ASS");
+        var videoPath = Path.Join(seasonTwoFolder, "Show S02E01.mkv");
+        var subtitlePath = Path.Join(seasonTwoFolder, "Subs", "Show S02E01.zh.ASS");
         await File.WriteAllTextAsync(videoPath, "video", token);
         await File.WriteAllTextAsync(subtitlePath, "ass", token);
         var premiere = new Episode
@@ -441,10 +441,10 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
     [Fact]
     public void SelectNextEpisode_ShouldContinueIntoTheNextSeason()
     {
-        Episode current = SeriesEpisode(1, 12);
-        Episode premiere = SeriesEpisode(2, 1);
+        var current = SeriesEpisode(1, 12);
+        var premiere = SeriesEpisode(2, 1);
 
-        Episode? next = PlaybackPrefetchService.SelectNextEpisode(current, [SeriesEpisode(1, 11), current, SeriesEpisode(2, 2), premiere]);
+        var next = PlaybackPrefetchService.SelectNextEpisode(current, [SeriesEpisode(1, 11), current, SeriesEpisode(2, 2), premiere]);
 
         Assert.Same(premiere, next);
     }
@@ -453,10 +453,10 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
     public void SelectNextEpisode_ShouldStayInTheSeason_WhenSeasonsShareEpisodeNumbers()
     {
         // Without season folders every season's episodes share one folder, so S02E04 used to be a candidate for S01E03.
-        Episode current = SeriesEpisode(1, 3);
-        Episode sameSeason = SeriesEpisode(1, 4);
+        var current = SeriesEpisode(1, 3);
+        var sameSeason = SeriesEpisode(1, 4);
 
-        Episode? next = PlaybackPrefetchService.SelectNextEpisode(current, [SeriesEpisode(2, 4), current, sameSeason]);
+        var next = PlaybackPrefetchService.SelectNextEpisode(current, [SeriesEpisode(2, 4), current, sameSeason]);
 
         Assert.Same(sameSeason, next);
     }
@@ -464,13 +464,13 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
     [Fact]
     public void SelectNextEpisode_ShouldSkipMissingEpisodes()
     {
-        Episode current = SeriesEpisode(1, 1);
-        Episode missing = SeriesEpisode(1, 2);
+        var current = SeriesEpisode(1, 1);
+        var missing = SeriesEpisode(1, 2);
         missing.IsVirtualItem = true;
         missing.Path = null;
-        Episode available = SeriesEpisode(1, 3);
+        var available = SeriesEpisode(1, 3);
 
-        Episode? next = PlaybackPrefetchService.SelectNextEpisode(current, [current, missing, available]);
+        var next = PlaybackPrefetchService.SelectNextEpisode(current, [current, missing, available]);
 
         Assert.Same(available, next);
     }
@@ -478,11 +478,11 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
     [Fact]
     public void SelectNextEpisode_ShouldFollowTheLastEpisodeOfAMultiEpisodeFile()
     {
-        Episode current = SeriesEpisode(1, 1);
+        var current = SeriesEpisode(1, 1);
         current.IndexNumberEnd = 2;
-        Episode third = SeriesEpisode(1, 3);
+        var third = SeriesEpisode(1, 3);
 
-        Episode? next = PlaybackPrefetchService.SelectNextEpisode(current, [current, SeriesEpisode(1, 2), third]);
+        var next = PlaybackPrefetchService.SelectNextEpisode(current, [current, SeriesEpisode(1, 2), third]);
 
         Assert.Same(third, next);
     }
@@ -490,13 +490,13 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
     [Fact]
     public void SelectNextEpisode_ShouldPreferTheSeriesBeingPlayed()
     {
-        Episode current = SeriesEpisode(1, 1);
-        Episode otherLibrary = SeriesEpisode(1, 2);
+        var current = SeriesEpisode(1, 1);
+        var otherLibrary = SeriesEpisode(1, 2);
         otherLibrary.SeriesId = Guid.NewGuid();
         otherLibrary.Path = Path.Join(_tempDataPath, "A other library", "EP02.mkv");
-        Episode sameSeries = SeriesEpisode(1, 2);
+        var sameSeries = SeriesEpisode(1, 2);
 
-        Episode? next = PlaybackPrefetchService.SelectNextEpisode(current, [otherLibrary, sameSeries]);
+        var next = PlaybackPrefetchService.SelectNextEpisode(current, [otherLibrary, sameSeries]);
 
         Assert.Same(sameSeries, next);
     }
@@ -504,9 +504,9 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
     [Fact]
     public void SelectNextEpisode_ShouldOrderEpisodesWithoutASeasonAmongThemselves()
     {
-        Episode current = SeriesEpisode(null, 5);
-        Episode following = SeriesEpisode(null, 6);
-        Episode seasoned = SeriesEpisode(1, 13);
+        var current = SeriesEpisode(null, 5);
+        var following = SeriesEpisode(null, 6);
+        var seasoned = SeriesEpisode(1, 13);
 
         Assert.Same(following, PlaybackPrefetchService.SelectNextEpisode(current, [SeriesEpisode(1, 1), following, seasoned]));
         Assert.Null(PlaybackPrefetchService.SelectNextEpisode(SeriesEpisode(1, 12), [following]));
@@ -553,9 +553,9 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
 
     private Episode CreateEpisodeWithSubtitle(int indexNumber)
     {
-        string videoName = $"EP{indexNumber:D2}";
-        string videoPath = Path.Join(_tempDataPath, videoName + ".mkv");
-        string assPath = Path.Join(_tempDataPath, videoName + ".ass");
+        var videoName = $"EP{indexNumber:D2}";
+        var videoPath = Path.Join(_tempDataPath, videoName + ".mkv");
+        var assPath = Path.Join(_tempDataPath, videoName + ".ass");
         File.WriteAllText(videoPath, "video data");
         File.WriteAllText(assPath, "ass data");
 
@@ -575,13 +575,13 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
 
     private Episode CreateEpisodeWithMultipleSubtitles(int indexNumber, int subtitleCount)
     {
-        string videoName = $"EP{indexNumber:D2}";
-        string videoPath = Path.Join(_tempDataPath, videoName + ".mkv");
+        var videoName = $"EP{indexNumber:D2}";
+        var videoPath = Path.Join(_tempDataPath, videoName + ".mkv");
         File.WriteAllText(videoPath, "video data");
 
         string[] langs = ["chs", "cht", "jpn", "eng", "kor"];
         string[] assPaths = [.. langs.Take(subtitleCount).Select(lang => Path.Join(_tempDataPath, $"{videoName}.{lang}.ass"))];
-        foreach (string assPath in assPaths)
+        foreach (var assPath in assPaths)
         {
             File.WriteAllText(assPath, "ass data");
         }

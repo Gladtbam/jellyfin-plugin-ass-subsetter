@@ -28,7 +28,7 @@ public static class FontInventoryInputComparer
             PathAliases = [.. file.PathAliases.OrderBy(path => path, FontPathComparison.Comparer)],
             Faces = [.. file.Faces.OrderBy(face => face.FaceIndex).Select(face => face with { Id = 0, RetentionScore = 0, IsRuntimePreferred = false })]
         });
-        (string policyFingerprint, string evidenceFingerprint) = CaptureSettings(policy, evidenceKey);
+        (var policyFingerprint, var evidenceFingerprint) = CaptureSettings(policy, evidenceKey);
         return new(Hash(JsonSerializer.Serialize(stable)), policyFingerprint, evidenceFingerprint);
     }
 

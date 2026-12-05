@@ -22,8 +22,8 @@ public sealed class SubtitleCacheFingerprintTests : IDisposable
     [Fact]
     public void Create_ShouldReturnStableFileNameSafeFingerprint()
     {
-        string first = SubtitleCacheFingerprint.Create(_subtitlePath, SubtitleProcessingMode.Subsetting);
-        string second = SubtitleCacheFingerprint.Create(_subtitlePath, SubtitleProcessingMode.Subsetting);
+        var first = SubtitleCacheFingerprint.Create(_subtitlePath, SubtitleProcessingMode.Subsetting);
+        var second = SubtitleCacheFingerprint.Create(_subtitlePath, SubtitleProcessingMode.Subsetting);
 
         Assert.Equal(first, second);
         Assert.Matches("^[A-Za-z0-9_-]{16}$", first);
@@ -32,10 +32,10 @@ public sealed class SubtitleCacheFingerprintTests : IDisposable
     [Fact]
     public void Create_ShouldChangeWhenSourceMetadataChanges()
     {
-        string first = SubtitleCacheFingerprint.Create(_subtitlePath, SubtitleProcessingMode.Subsetting);
+        var first = SubtitleCacheFingerprint.Create(_subtitlePath, SubtitleProcessingMode.Subsetting);
 
         File.AppendAllText(_subtitlePath, " and a longer second version");
-        string second = SubtitleCacheFingerprint.Create(_subtitlePath, SubtitleProcessingMode.Subsetting);
+        var second = SubtitleCacheFingerprint.Create(_subtitlePath, SubtitleProcessingMode.Subsetting);
 
         Assert.NotEqual(first, second);
     }
@@ -43,31 +43,31 @@ public sealed class SubtitleCacheFingerprintTests : IDisposable
     [Fact]
     public void Create_ShouldChangeForSupRenderingParametersOnlyInSupMode()
     {
-        string sup = SubtitleCacheFingerprint.Create(
+        var sup = SubtitleCacheFingerprint.Create(
             _subtitlePath,
             SubtitleProcessingMode.ConvertToSup,
             width: 1920,
             height: 1080,
             frameRate: 24);
-        string differentWidth = SubtitleCacheFingerprint.Create(
+        var differentWidth = SubtitleCacheFingerprint.Create(
             _subtitlePath,
             SubtitleProcessingMode.ConvertToSup,
             width: 1280,
             height: 1080,
             frameRate: 24);
-        string differentFrameRate = SubtitleCacheFingerprint.Create(
+        var differentFrameRate = SubtitleCacheFingerprint.Create(
             _subtitlePath,
             SubtitleProcessingMode.ConvertToSup,
             width: 1920,
             height: 1080,
             frameRate: 30);
-        string assWithParameters = SubtitleCacheFingerprint.Create(
+        var assWithParameters = SubtitleCacheFingerprint.Create(
             _subtitlePath,
             SubtitleProcessingMode.Subsetting,
             width: 1280,
             height: 720,
             frameRate: 60);
-        string assWithoutParameters = SubtitleCacheFingerprint.Create(
+        var assWithoutParameters = SubtitleCacheFingerprint.Create(
             _subtitlePath,
             SubtitleProcessingMode.Subsetting);
 

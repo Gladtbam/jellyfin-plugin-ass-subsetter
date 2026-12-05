@@ -12,9 +12,9 @@ internal static class SyntheticInventory
     internal static RuntimeFontFace[] CreateFaces()
     {
         var faces = new RuntimeFontFace[FileCount];
-        for (int index = 0; index < faces.Length; index++)
+        for (var index = 0; index < faces.Length; index++)
         {
-            string family = $"Synthetic Family {index:D5}";
+            var family = $"Synthetic Family {index:D5}";
             faces[index] = new RuntimeFontFace(index + 1, $"/synthetic/fonts/{index:D5}.ttf", 0, family, "Regular", [family, $"SyntheticAlias{index:D5}", $"Synthetic Alias {index:D5}", $"S{index:D5}"], 400, 5, 0, false, false, "TrueType", 100, true);
         }
 
@@ -24,13 +24,13 @@ internal static class SyntheticInventory
     internal static FontFaceEvidence[] CreateEvidence()
     {
         var faces = new FontFaceEvidence[FileCount];
-        for (int index = 0; index < faces.Length; index++)
+        for (var index = 0; index < faces.Length; index++)
         {
-            bool controlled = index >= FileCount - 100;
-            int bucket = controlled ? (index - (FileCount - 100)) / 10 : index;
-            string family = controlled ? $"Controlled Family {bucket:D2}" : $"Unrelated Family {index:D5}";
-            string strict = controlled ? $"controlled-strict-{bucket:D2}" : $"unrelated-strict-{index:D5}";
-            uint scalar = checked((uint)(0x1000 + index));
+            var controlled = index >= FileCount - 100;
+            var bucket = controlled ? (index - (FileCount - 100)) / 10 : index;
+            var family = controlled ? $"Controlled Family {bucket:D2}" : $"Unrelated Family {index:D5}";
+            var strict = controlled ? $"controlled-strict-{bucket:D2}" : $"unrelated-strict-{index:D5}";
+            var scalar = checked((uint)(0x1000 + index));
             faces[index] = new FontFaceEvidence
             {
                 FaceId = index + 1,

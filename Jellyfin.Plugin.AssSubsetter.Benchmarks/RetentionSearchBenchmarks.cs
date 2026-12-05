@@ -41,11 +41,11 @@ public class RetentionSearchBenchmarks
             })
         ];
         var relations = new List<FontRelationRecord>();
-        for (int left = 0; left < files.Length; left++)
+        for (var left = 0; left < files.Length; left++)
         {
-            for (int right = left + 1; right < files.Length; right++)
+            for (var right = left + 1; right < files.Length; right++)
             {
-                for (int face = 0; face < 2; face++)
+                for (var face = 0; face < 2; face++)
                 {
                     relations.Add(new FontRelationRecord
                     {

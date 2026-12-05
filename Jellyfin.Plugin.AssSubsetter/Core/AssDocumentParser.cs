@@ -34,16 +34,16 @@ public class AssDocumentParser
         var usedChars = new Dictionary<FontDescriptor, HashSet<uint>>();
         var styles = new Dictionary<string, FontDescriptor>(StringComparer.OrdinalIgnoreCase);
 
-        bool inStyles = false;
-        bool inEvents = false;
+        var inStyles = false;
+        var inEvents = false;
 
-        int styleNameIndex = -1;
-        int styleFontIndex = -1;
-        int styleBoldIndex = -1;
-        int styleItalicIndex = -1;
+        var styleNameIndex = -1;
+        var styleFontIndex = -1;
+        var styleBoldIndex = -1;
+        var styleItalicIndex = -1;
 
-        int eventStyleIndex = 3;
-        int eventTextIndex = 9;
+        var eventStyleIndex = 3;
+        var eventTextIndex = 9;
 
         while (reader.ReadLine() is { } line)
         {
@@ -80,25 +80,25 @@ public class AssDocumentParser
                     if (styleNameIndex >= 0 && styleNameIndex < parts.Length &&
                         styleFontIndex >= 0 && styleFontIndex < parts.Length)
                     {
-                        string name = NormalizeStyleName(parts[styleNameIndex].Trim());
-                        string fontName = parts[styleFontIndex].Trim();
+                        var name = NormalizeStyleName(parts[styleNameIndex].Trim());
+                        var fontName = parts[styleFontIndex].Trim();
                         if (fontName.StartsWith('@'))
                         {
                             fontName = fontName[1..]; // Ignore @ vertical font prefix
                         }
 
                         int? weight = null;
-                        bool isBoldReq = false;
-                        bool isItalic = false;
+                        var isBoldReq = false;
+                        var isItalic = false;
 
                         if (styleBoldIndex >= 0 && styleBoldIndex < parts.Length)
                         {
-                            string bStr = parts[styleBoldIndex].Trim();
+                            var bStr = parts[styleBoldIndex].Trim();
                             if (bStr == "-1")
                             {
                                 isBoldReq = true;
                             }
-                            else if (int.TryParse(bStr, out int w))
+                            else if (int.TryParse(bStr, out var w))
                             {
                                 if (w == 1)
                                 {
@@ -113,7 +113,7 @@ public class AssDocumentParser
 
                         if (styleItalicIndex >= 0 && styleItalicIndex < parts.Length)
                         {
-                            string iStr = parts[styleItalicIndex].Trim();
+                            var iStr = parts[styleItalicIndex].Trim();
                             isItalic = iStr == "-1" || iStr == "1";
                         }
 
@@ -143,12 +143,12 @@ public class AssDocumentParser
                     if (eventStyleIndex >= 0 && eventStyleIndex < parts.Length &&
                         eventTextIndex >= 0 && eventTextIndex < parts.Length)
                     {
-                        string styleName = NormalizeStyleName(parts[eventStyleIndex].Trim());
+                        var styleName = NormalizeStyleName(parts[eventStyleIndex].Trim());
 
-                        string text = parts[eventTextIndex];
+                        var text = parts[eventTextIndex];
 
-                        FontDescriptor currentFont = styles.TryGetValue(styleName, out var f) ? f : new FontDescriptor("Arial", null, false, false);
-                        FontDescriptor defaultFont = currentFont;
+                        var currentFont = styles.TryGetValue(styleName, out var f) ? f : new FontDescriptor("Arial", null, false, false);
+                        var defaultFont = currentFont;
 
                         if (!usedChars.ContainsKey(currentFont))
                         {
@@ -177,20 +177,20 @@ public class AssDocumentParser
 
     private static void ParseTextLine(string text, FontDescriptor currentFont, FontDescriptor defaultFont, Dictionary<string, FontDescriptor> styles, Dictionary<FontDescriptor, HashSet<uint>> usedChars)
     {
-        bool inDrawingMode = false;
+        var inDrawingMode = false;
 
-        for (int i = 0; i < text.Length; i++)
+        for (var i = 0; i < text.Length; i++)
         {
-            char c = text[i];
+            var c = text[i];
             if (c == '{')
             {
-                int endTag = text.IndexOf('}', i);
+                var endTag = text.IndexOf('}', i);
                 if (endTag == -1)
                 {
                     endTag = text.Length;
                 }
 
-                string tagContent = text.Substring(i + 1, endTag - i - 1);
+                var tagContent = text.Substring(i + 1, endTag - i - 1);
 
                 ApplyOverrideTags(tagContent, ref currentFont, defaultFont, styles, ref inDrawingMode);
                 if (!usedChars.ContainsKey(currentFont))
@@ -209,7 +209,7 @@ public class AssDocumentParser
 
                 if (char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
                 {
-                    uint codepoint = (uint)char.ConvertToUtf32(c, text[i + 1]);
+                    var codepoint = (uint)char.ConvertToUtf32(c, text[i + 1]);
                     usedChars[currentFont].Add(codepoint);
                     i++;
                 }
@@ -217,7 +217,7 @@ public class AssDocumentParser
                 {
                     if (c == '\\' && i + 1 < text.Length)
                     {
-                        char next = text[i + 1];
+                        var next = text[i + 1];
                         if (next == 'N' || next == 'n' || next == 'h')
                         {
                             i++;
@@ -238,17 +238,17 @@ public class AssDocumentParser
         Dictionary<string, FontDescriptor> styles,
         ref bool inDrawingMode)
     {
-        int position = 0;
+        var position = 0;
         while (position < content.Length)
         {
-            int slash = content.IndexOf('\\', position);
+            var slash = content.IndexOf('\\', position);
             if (slash < 0)
             {
                 break;
             }
 
-            int start = slash + 1;
-            int nameEnd = start;
+            var start = slash + 1;
+            var nameEnd = start;
             // Font and reset names are free-form strings, including letters and parentheses.
             if (content.AsSpan(start).StartsWith("fn", StringComparison.OrdinalIgnoreCase))
             {
@@ -266,13 +266,13 @@ public class AssDocumentParser
                 }
             }
 
-            string name = content[start..nameEnd].ToLowerInvariant();
-            int end = nameEnd;
-            int depth = 0;
-            bool stringArgument = name is "fn" or "r";
+            var name = content[start..nameEnd].ToLowerInvariant();
+            var end = nameEnd;
+            var depth = 0;
+            var stringArgument = name is "fn" or "r";
             while (end < content.Length)
             {
-                char c = content[end];
+                var c = content[end];
                 if (c == '\\' && (stringArgument || depth == 0))
                 {
                     break;
@@ -295,7 +295,7 @@ public class AssDocumentParser
 
             // Parenthesized tags (notably nested transforms) are consumed as a unit.
             // Their children must not leak into the static font/drawing state.
-            string value = content[nameEnd..end].Trim();
+            var value = content[nameEnd..end].Trim();
             position = end;
             switch (name)
             {
@@ -308,7 +308,7 @@ public class AssDocumentParser
                     currentFont = currentFont with { FontName = value.Length == 0 ? defaultFont.FontName : value };
                     break;
                 case "b":
-                    if (int.TryParse(value, out int weight))
+                    if (int.TryParse(value, out var weight))
                     {
                         currentFont = currentFont with
                         {
@@ -330,7 +330,7 @@ public class AssDocumentParser
                     inDrawingMode = false;
                     break;
                 case "p":
-                    if (int.TryParse(value, out int drawingScale))
+                    if (int.TryParse(value, out var drawingScale))
                     {
                         inDrawingMode = drawingScale > 0;
                     }

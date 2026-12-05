@@ -25,13 +25,13 @@ internal sealed class SubtitleFontDependencyValidation : IDisposable
 
     internal void Observe(FontDescriptor descriptor, IReadOnlyCollection<uint> characters, FontFileLease? lease, byte[]? bytes)
     {
-        string key = SubtitleFontDependencies.RequestKey(descriptor, characters);
-        string identity = lease is null
+        var key = SubtitleFontDependencies.RequestKey(descriptor, characters);
+        var identity = lease is null
             ? "missing"
             : bytes is null
                 ? "unreadable"
                 : SubtitleFontDependencies.FaceIdentity(Convert.ToHexString(SHA256.HashData(bytes)), lease.FaceIndex);
-        if (!_expected.Selections.TryGetValue(key, out string? expected) || !StringComparer.Ordinal.Equals(identity, expected))
+        if (!_expected.Selections.TryGetValue(key, out var expected) || !StringComparer.Ordinal.Equals(identity, expected))
         {
             _valid = false;
             throw new IOException("Font selection or content changed during subtitle conversion.");

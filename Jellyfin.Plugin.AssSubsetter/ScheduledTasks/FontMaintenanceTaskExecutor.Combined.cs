@@ -52,13 +52,13 @@ public sealed partial class FontMaintenanceTaskExecutor
 
         async Task<FontTaskExecutionResult> RunStagesAsync()
         {
-            int totalSteps = steps.Count + 1;
-            for (int index = 0; index < steps.Count; index++)
+            var totalSteps = steps.Count + 1;
+            for (var index = 0; index < steps.Count; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var (stage, execute) = steps[index];
-                double start = 100d * index / totalSteps;
-                double end = 100d * (index + 1) / totalSteps;
+                var start = 100d * index / totalSteps;
+                var end = 100d * (index + 1) / totalSteps;
                 result = await execute(new ScaledProgress(progress, start, end), cancellationToken).ConfigureAwait(false);
                 if (_logger.IsEnabled(LogLevel.Information))
                 {
@@ -96,7 +96,7 @@ public sealed partial class FontMaintenanceTaskExecutor
 
     private async Task<FontTaskExecutionResult> RunAnalysisAndPruneCoreAsync(int retentionCount, IProgress<double> progress, CancellationToken cancellationToken)
     {
-        FontTaskExecutionResult result = await RunAnalysisCoreAsync(new ScaledProgress(progress, 0, 90), true, cancellationToken).ConfigureAwait(false);
+        var result = await RunAnalysisCoreAsync(new ScaledProgress(progress, 0, 90), true, cancellationToken).ConfigureAwait(false);
         if (result.Outcome is FontTaskOutcome.Analyzed or FontTaskOutcome.NoChanges)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -112,15 +112,15 @@ public sealed partial class FontMaintenanceTaskExecutor
 
     private async Task<FontTaskExecutionResult> RunQuarantineAndPurgeCoreAsync(IProgress<double> progress, CancellationToken cancellationToken)
     {
-        FontTaskExecutionResult result = await RunQuarantineCoreAsync(new ScaledProgress(progress, 0, 90), true, cancellationToken).ConfigureAwait(false);
-        bool completedEarlier = result.Outcome == FontTaskOutcome.RequestAlreadyProcessed
+        var result = await RunQuarantineCoreAsync(new ScaledProgress(progress, 0, 90), true, cancellationToken).ConfigureAwait(false);
+        var completedEarlier = result.Outcome == FontTaskOutcome.RequestAlreadyProcessed
             && result.OperationRequestId is long requestId
             && (await _repository.GetOperationRequestAsync(requestId, cancellationToken).ConfigureAwait(false))?.Status == OperationRequestStatus.Complete
             && (await _repository.GetMaintenanceBatchByOperationRequestAsync(requestId, cancellationToken).ConfigureAwait(false))?.Status == MaintenanceBatchStatus.Complete;
         if (result.Outcome is FontTaskOutcome.Complete or FontTaskOutcome.NoCandidates || completedEarlier)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            FontTaskExecutionResult cleanup = await RunPurgeCoreAsync(new ScaledProgress(progress, 90, 99), true, cancellationToken).ConfigureAwait(false);
+            var cleanup = await RunPurgeCoreAsync(new ScaledProgress(progress, 90, 99), true, cancellationToken).ConfigureAwait(false);
             if (_logger.IsEnabled(LogLevel.Information))
             {
                 _logger.LogInformation("[AssSubsetter] Quarantine cleanup completed. QuarantineRequestId: {QuarantineRequestId}; PurgeRequestId: {PurgeRequestId}; Outcome: {Outcome}.", result.OperationRequestId, cleanup.OperationRequestId, cleanup.Outcome);

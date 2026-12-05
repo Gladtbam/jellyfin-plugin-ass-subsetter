@@ -62,17 +62,17 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
     {
         // Arrange
         var itemId = Guid.NewGuid();
-        string originalAssPath = Path.Join(_tempDataPath, "test_subtitle.ass");
+        var originalAssPath = Path.Join(_tempDataPath, "test_subtitle.ass");
         await File.WriteAllTextAsync(originalAssPath, "mock source data", TestContext.Current.CancellationToken);
 
         // Pre-create the expected SUP cache file
-        string fingerprint = SubtitleCacheFingerprint.Create(
+        var fingerprint = SubtitleCacheFingerprint.Create(
             originalAssPath,
             SubtitleProcessingMode.ConvertToSup,
             width: 1920,
             height: 1080,
             frameRate: _config.AssToSupFrameRate);
-        string expectedSupPath = Path.Join(_customCachePath, $"{itemId:N}_{fingerprint}.sup");
+        var expectedSupPath = Path.Join(_customCachePath, $"{itemId:N}_{fingerprint}.sup");
         await File.WriteAllTextAsync(expectedSupPath, "mock sup data", TestContext.Current.CancellationToken);
 
         // Act
@@ -89,15 +89,15 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
     public async Task GetOrGenerateSubtitleAsync_ShouldNotReuseSupCache_WhenRenderingParametersChange()
     {
         var itemId = Guid.NewGuid();
-        string originalAssPath = Path.Join(_tempDataPath, "rendering_parameters.ass");
+        var originalAssPath = Path.Join(_tempDataPath, "rendering_parameters.ass");
         await File.WriteAllTextAsync(originalAssPath, "mock source data", TestContext.Current.CancellationToken);
-        string fingerprint = SubtitleCacheFingerprint.Create(
+        var fingerprint = SubtitleCacheFingerprint.Create(
             originalAssPath,
             SubtitleProcessingMode.ConvertToSup,
             width: 1920,
             height: 1080,
             frameRate: 24);
-        string cachedSupPath = Path.Join(_customCachePath, $"{itemId:N}_{fingerprint}.sup");
+        var cachedSupPath = Path.Join(_customCachePath, $"{itemId:N}_{fingerprint}.sup");
         await File.WriteAllTextAsync(cachedSupPath, "mock sup data", TestContext.Current.CancellationToken);
 
         var widthChanged = await _cacheService.GetOrGenerateSubtitleAsync(
@@ -126,7 +126,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
     {
         // Arrange — no SUP file exists
         var itemId = Guid.NewGuid();
-        string originalAssPath = Path.Join(_tempDataPath, "no_cache.ass");
+        var originalAssPath = Path.Join(_tempDataPath, "no_cache.ass");
 
         // Act
         var result = await _cacheService.GetOrGenerateSubtitleAsync(
@@ -143,7 +143,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
     {
         // Arrange
         var itemId = Guid.NewGuid();
-        string originalAssPath = Path.Join(_tempDataPath, "null_converter.ass");
+        var originalAssPath = Path.Join(_tempDataPath, "null_converter.ass");
 
         // Act & Assert — should not throw, returns fallback
         var result = await _cacheService.GetOrGenerateSubtitleAsync(
@@ -173,7 +173,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
         mockCacheService.CallBase = true;
 
         var itemId = Guid.NewGuid();
-        string originalAssPath = Path.Join(_tempDataPath, "dedup_test.ass");
+        var originalAssPath = Path.Join(_tempDataPath, "dedup_test.ass");
 
         using var cts = new CancellationTokenSource();
 
@@ -215,7 +215,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
         mockCacheService.CallBase = true;
 
         var itemId = Guid.NewGuid();
-        string originalAssPath = Path.Join(_tempDataPath, "retrigger_test.ass");
+        var originalAssPath = Path.Join(_tempDataPath, "retrigger_test.ass");
 
         using var cts = new CancellationTokenSource();
 
@@ -255,7 +255,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
                 return string.Empty;
             });
-        string source = Path.Join(_tempDataPath, "lifecycle.ass");
+        var source = Path.Join(_tempDataPath, "lifecycle.ass");
         await File.WriteAllTextAsync(source, "source", TestContext.Current.CancellationToken);
 
         await mockCacheService.Object.StartAsync(TestContext.Current.CancellationToken);
@@ -277,7 +277,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
     public async Task GetOrGenerateSubtitleAsync_ShouldConvertDifferentVersionsOfSameItemConcurrently()
     {
         var bothStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        int startedCount = 0;
+        var startedCount = 0;
         var mockCacheService = new Mock<SubtitleCacheService>(
             (Func<PluginConfiguration>)(() => _config), null!, null!, _customCachePath, new NullLogger<SubtitleCacheService>())
         {
@@ -301,9 +301,9 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
                 return string.Empty;
             });
-        Guid itemId = Guid.NewGuid();
-        string firstSource = Path.Join(_tempDataPath, "first-version.ass");
-        string secondSource = Path.Join(_tempDataPath, "second-version.ass");
+        var itemId = Guid.NewGuid();
+        var firstSource = Path.Join(_tempDataPath, "first-version.ass");
+        var secondSource = Path.Join(_tempDataPath, "second-version.ass");
         await File.WriteAllTextAsync(firstSource, "first", TestContext.Current.CancellationToken);
         await File.WriteAllTextAsync(secondSource, "second", TestContext.Current.CancellationToken);
 
@@ -321,7 +321,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
     [Fact]
     public async Task BackgroundQueueLimitsRunningConversionsAndCancelsPendingWork()
     {
-        int startedCount = 0;
+        var startedCount = 0;
         var twoStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var service = new Mock<SubtitleCacheService>(
             (Func<PluginConfiguration>)(() => _config), null!, null!, _customCachePath, NullLogger<SubtitleCacheService>.Instance)
@@ -346,9 +346,9 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
                 await Task.Delay(Timeout.Infinite, token);
                 return string.Empty;
             });
-        string source = Path.Join(_tempDataPath, "bounded.ass");
+        var source = Path.Join(_tempDataPath, "bounded.ass");
         await File.WriteAllTextAsync(source, "plain", TestContext.Current.CancellationToken);
-        for (int index = 0; index < 3; index++)
+        for (var index = 0; index < 3; index++)
         {
             var result = await lifetime.GetOrGenerateSubtitleAsync(Guid.NewGuid(), source, cancellationToken: TestContext.Current.CancellationToken);
             Assert.False(result.IsReady);
@@ -366,9 +366,9 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
     public async Task GetOrGenerateSubtitleAsync_ShouldWaitForSup_WhenWaitIsEnabled()
     {
         _config.WaitForSupConversion = true;
-        string source = Path.Join(_tempDataPath, "wait_for_sup.ass");
+        var source = Path.Join(_tempDataPath, "wait_for_sup.ass");
         await File.WriteAllTextAsync(source, "plain", TestContext.Current.CancellationToken);
-        string supPath = Path.Join(_customCachePath, "generated.sup");
+        var supPath = Path.Join(_customCachePath, "generated.sup");
         var service = new Mock<SubtitleCacheService>(
             (Func<PluginConfiguration>)(() => _config), null!, null!, _customCachePath, NullLogger<SubtitleCacheService>.Instance)
         {
@@ -399,7 +399,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
     {
         _config.WaitForSupConversion = true;
         _config.FallbackToOriginalOnError = fallbackEnabled;
-        string source = Path.Join(_tempDataPath, "waited_failure.ass");
+        var source = Path.Join(_tempDataPath, "waited_failure.ass");
         await File.WriteAllTextAsync(source, "plain", TestContext.Current.CancellationToken);
 
         // The fixture service has no converter, so the waited conversion fails.
@@ -415,7 +415,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
     {
         // Unlike the fixture's missing converter, a converter without an ASS processor runs and then fails to render.
         _config.WaitForSupConversion = true;
-        string source = Path.Join(_tempDataPath, "waited_render_failure.ass");
+        var source = Path.Join(_tempDataPath, "waited_render_failure.ass");
         await File.WriteAllTextAsync(source, "plain", TestContext.Current.CancellationToken);
         using var converter = new AssToSupConverter(() => _config, NullLogger<AssToSupConverter>.Instance);
         using var service = new SubtitleCacheService(() => _config, null!, converter, _customCachePath, NullLogger<SubtitleCacheService>.Instance);
@@ -450,7 +450,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
                 await Task.Delay(Timeout.Infinite, token);
                 return string.Empty;
             });
-        string source = Path.Join(_tempDataPath, "miss_without_fallback.ass");
+        var source = Path.Join(_tempDataPath, "miss_without_fallback.ass");
         await File.WriteAllTextAsync(source, "plain", TestContext.Current.CancellationToken);
 
         var result = await lifetime.GetOrGenerateSubtitleAsync(Guid.NewGuid(), source, 1920, 1080, TestContext.Current.CancellationToken);
@@ -483,11 +483,11 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
                 await Task.Delay(Timeout.Infinite, token);
                 return string.Empty;
             });
-        string source = Path.Join(_tempDataPath, "queue_full.ass");
+        var source = Path.Join(_tempDataPath, "queue_full.ass");
         await File.WriteAllTextAsync(source, "plain", TestContext.Current.CancellationToken);
 
         // Two running jobs plus 32 pending slots accept at most 34 distinct conversions.
-        for (int index = 0; index < 35; index++)
+        for (var index = 0; index < 35; index++)
         {
             var result = await lifetime.GetOrGenerateSubtitleAsync(Guid.NewGuid(), source, cancellationToken: TestContext.Current.CancellationToken);
             Assert.Equal(source, result.Path);

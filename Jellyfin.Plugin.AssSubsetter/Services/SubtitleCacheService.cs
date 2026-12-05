@@ -159,14 +159,14 @@ public class SubtitleCacheService : IHostedService, IDisposable
 
     private async Task<SubtitleResult> GetOrGenerateSubtitleCoreAsync(Guid itemId, string originalAssPath, int videoWidth, int videoHeight, CancellationToken cancellationToken)
     {
-        SubtitleCacheFormat format = Config.SubtitleMode switch
+        var format = Config.SubtitleMode switch
         {
             SubtitleProcessingMode.ConvertToSup => _sup,
             SubtitleProcessingMode.GenerateMks => _mks,
             _ => _subsetting
         };
         var request = new CacheRequest(itemId, originalAssPath, format, videoWidth > 0 ? videoWidth : 1920, videoHeight > 0 ? videoHeight : 1080);
-        string cachePath = CaptureCacheIdentity(request).Path;
+        var cachePath = CaptureCacheIdentity(request).Path;
         if (TryUseCachedFile(request, cachePath))
         {
             return new SubtitleResult(cachePath, format.ContentType, true);
@@ -178,11 +178,11 @@ public class SubtitleCacheService : IHostedService, IDisposable
             if (Config.WaitForSupConversion)
             {
                 // Only a failed conversion falls back to the original, as configured.
-                string supPath = await GetOrGenerateSupAsync(itemId, originalAssPath, request.Width, request.Height, cancellationToken).ConfigureAwait(false);
+                var supPath = await GetOrGenerateSupAsync(itemId, originalAssPath, request.Width, request.Height, cancellationToken).ConfigureAwait(false);
                 return string.IsNullOrEmpty(supPath) ? CreateFallback(originalAssPath) : new SubtitleResult(supPath, format.ContentType, true);
             }
 
-            bool scheduled = _scheduler.TryEnqueue(
+            var scheduled = _scheduler.TryEnqueue(
                 cachePath,
                 async token => { await GetOrGenerateSupAsync(itemId, originalAssPath, request.Width, request.Height, token).ConfigureAwait(false); });
             if (!scheduled)
@@ -193,7 +193,7 @@ public class SubtitleCacheService : IHostedService, IDisposable
             return new SubtitleResult(originalAssPath, "text/x-ssa", false);
         }
 
-        string? generatedPath = await GenerateMissingCacheFileAsync(request, cachePath, cancellationToken).ConfigureAwait(false);
+        var generatedPath = await GenerateMissingCacheFileAsync(request, cachePath, cancellationToken).ConfigureAwait(false);
         return generatedPath is null ? CreateFallback(originalAssPath) : new SubtitleResult(generatedPath, format.ContentType, true);
     }
 
@@ -207,7 +207,7 @@ public class SubtitleCacheService : IHostedService, IDisposable
     protected virtual async Task<string> GetOrGenerateSupAsync(Guid itemId, string originalAssPath, int videoWidth, int videoHeight, CancellationToken cancellationToken = default)
     {
         var request = new CacheRequest(itemId, originalAssPath, _sup, videoWidth, videoHeight);
-        string cachePath = CaptureCacheIdentity(request).Path;
+        var cachePath = CaptureCacheIdentity(request).Path;
         if (TryUseCachedFile(request, cachePath))
         {
             return cachePath;
@@ -220,7 +220,7 @@ public class SubtitleCacheService : IHostedService, IDisposable
     private (string Path, SubtitleFontDependencies? Dependencies) CaptureCacheIdentity(CacheRequest request)
     {
         var dependencies = _fontCacheManager?.GetSubtitleDependencies(request.SourcePath);
-        string fingerprint = SubtitleCacheFingerprint.Create(
+        var fingerprint = SubtitleCacheFingerprint.Create(
             request.SourcePath,
             request.Format.Mode,
             request.Width,
@@ -262,11 +262,11 @@ public class SubtitleCacheService : IHostedService, IDisposable
             }
 
             using var validation = dependencies is null ? null : _fontCacheManager?.BeginDependencyValidation(dependencies);
-            bool success = await AtomicCacheFile.WriteAsync(
+            var success = await AtomicCacheFile.WriteAsync(
                 cachePath,
                 async (temporaryPath, token) =>
                 {
-                    bool generated = await request.Format.GenerateAsync(request.SourcePath, request.Width, request.Height, temporaryPath, EnsureCapacity, token).ConfigureAwait(false);
+                    var generated = await request.Format.GenerateAsync(request.SourcePath, request.Width, request.Height, temporaryPath, EnsureCapacity, token).ConfigureAwait(false);
                     return generated && (validation?.IsComplete ?? true)
                         && request.Format.IsReady(temporaryPath)
                         && StringComparer.Ordinal.Equals(cachePath, CaptureCacheIdentity(request).Path);

@@ -34,7 +34,7 @@ internal static class FontOperationRequestPayloadCodec
     {
         try
         {
-            SelectionPayload? payload = JsonSerializer.Deserialize<SelectionPayload>(requestJson, _jsonOptions);
+            var payload = JsonSerializer.Deserialize<SelectionPayload>(requestJson, _jsonOptions);
             return payload is not null
                 && payload.BatchId == batchId
                 && payload.SelectedFileIds is not null
@@ -75,7 +75,7 @@ internal static class FontOperationRequestPayloadCodec
 
     public static FontRenameExecutionPayload ParseRenameExecution(string requestJson)
     {
-        FontRenameExecutionPayload payload = JsonSerializer.Deserialize<FontRenameExecutionPayload>(requestJson, _jsonOptions)
+        var payload = JsonSerializer.Deserialize<FontRenameExecutionPayload>(requestJson, _jsonOptions)
             ?? throw new ArgumentException("Invalid filename execution payload.", nameof(requestJson));
         _ = CreateRenameExecutionJson(payload);
         return payload;

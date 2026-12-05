@@ -59,7 +59,7 @@ internal sealed class SubtitleCacheQuota(string directory, ILogger logger, TimeP
             files = ScanDirectory();
         }
 
-        long sizeChange = newBytes - GetReplacedBytes(files, outputPath);
+        var sizeChange = newBytes - GetReplacedBytes(files, outputPath);
         if (_currentBytes + sizeChange > limit)
         {
             // Refresh file sizes and access times before deleting entries.
@@ -81,7 +81,7 @@ internal sealed class SubtitleCacheQuota(string directory, ILogger logger, TimeP
     private FileInfo[] ScanDirectory()
     {
         _lastScanTimestamp = null;
-        long started = timeProvider.GetTimestamp();
+        var started = timeProvider.GetTimestamp();
         FileInfo[] files = [.. new DirectoryInfo(directory).EnumerateFiles().Where(IsManagedCacheFile)];
         _currentBytes = files.Sum(file => file.Length);
         _lastScanTimestamp = timeProvider.GetTimestamp();
@@ -104,7 +104,7 @@ internal sealed class SubtitleCacheQuota(string directory, ILogger logger, TimeP
             logger.LogInformation("[AssSubsetter] Cache folder quota exceeded. CurrentBytes: {CurrentBytes}; LimitBytes: {LimitBytes}. Running LRU eviction.", _currentBytes, limit);
         }
 
-        foreach (FileInfo file in files.OrderBy(file => file.LastAccessTimeUtc))
+        foreach (var file in files.OrderBy(file => file.LastAccessTimeUtc))
         {
             if (_currentBytes + sizeChange <= limit)
             {
@@ -118,7 +118,7 @@ internal sealed class SubtitleCacheQuota(string directory, ILogger logger, TimeP
 
             try
             {
-                long fileSize = file.Length;
+                var fileSize = file.Length;
                 file.Delete();
                 _currentBytes -= fileSize;
                 if (logger.IsEnabled(LogLevel.Debug))
@@ -138,8 +138,8 @@ internal sealed class SubtitleCacheQuota(string directory, ILogger logger, TimeP
 
     private static bool IsManagedCacheFile(FileInfo file)
     {
-        ReadOnlySpan<char> name = file.Name.AsSpan();
-        ReadOnlySpan<char> extension = Path.GetExtension(name);
+        var name = file.Name.AsSpan();
+        var extension = Path.GetExtension(name);
         return (extension.Equals(".ass", StringComparison.OrdinalIgnoreCase)
                 || extension.Equals(".sup", StringComparison.OrdinalIgnoreCase)
                 || extension.Equals(".mks", StringComparison.OrdinalIgnoreCase))

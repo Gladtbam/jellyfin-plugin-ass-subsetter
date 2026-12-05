@@ -39,13 +39,13 @@ public class LeasedSubsettingPathBenchmarks : IAsyncDisposable
         _root = Path.Combine(Path.GetTempPath(), "ass-subsetter-path-bench-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_root);
         _fontPath = Path.Combine(_root, "fixture.ttf");
-        byte[] bytes = DeterministicSubsetFont.Create();
+        var bytes = DeterministicSubsetFont.Create();
         await File.WriteAllBytesAsync(_fontPath, bytes).ConfigureAwait(false);
         var paths = new FontStoragePaths(_root, Path.Combine(_root, "ass-subsetter.db"), Path.Combine(_root, "quarantine"), Path.Combine(_root, "manifests"));
         _database = new FontDatabase(paths);
         var repository = new SqliteFontRepository(_database);
         await repository.InitializeAsync(CancellationToken.None).ConfigureAwait(false);
-        RuntimeFontFace face = SyntheticInventory.CreateFaces()[12345];
+        var face = SyntheticInventory.CreateFaces()[12345];
         _request = new FontDescriptor(face.FamilyName, null, false, false);
         _codepoints = [32, 33, 34, 35];
         var policy = new FontDirectoryPolicyResolver(_root, null, null, false);
@@ -74,8 +74,8 @@ public class LeasedSubsettingPathBenchmarks : IAsyncDisposable
             }]
         };
         // This synthetic catalog exercises lookup and leases without running deep analysis.
-        FontAnalysisInputSnapshot input = FontInventoryInputComparer.Capture([file], policy, "leased-subsetting-fixture-v1");
-        long generationId = await repository.BeginGenerationAsync(input, ["benchmark-fixture"], CancellationToken.None).ConfigureAwait(false);
+        var input = FontInventoryInputComparer.Capture([file], policy, "leased-subsetting-fixture-v1");
+        var generationId = await repository.BeginGenerationAsync(input, ["benchmark-fixture"], CancellationToken.None).ConfigureAwait(false);
         await repository.WriteInventoryAsync(generationId, [file with { GenerationId = generationId }], CancellationToken.None).ConfigureAwait(false);
         await repository.PublishAnalysisAsync(new AnalysisBatch
         {
@@ -91,7 +91,7 @@ public class LeasedSubsettingPathBenchmarks : IAsyncDisposable
         await _manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, CancellationToken.None).ConfigureAwait(false);
 
         _assPath = Path.Combine(_root, "fixture.ass");
-        string ass = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default," + face.FamilyName
+        var ass = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default," + face.FamilyName
             + ",20\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Default,!";
         await File.WriteAllTextAsync(_assPath, ass).ConfigureAwait(false);
         var configuration = new PluginConfiguration();
@@ -109,15 +109,15 @@ public class LeasedSubsettingPathBenchmarks : IAsyncDisposable
             parser,
             NullLogger<AssProcessor>.Instance);
 
-        byte[] direct = await DirectFileReadAndSubsetAsync().ConfigureAwait(false);
-        byte[] catalog = await CatalogLeaseReadAndSubsetAsync().ConfigureAwait(false);
+        var direct = await DirectFileReadAndSubsetAsync().ConfigureAwait(false);
+        var catalog = await CatalogLeaseReadAndSubsetAsync().ConfigureAwait(false);
         if (direct.Length == 0 || !direct.AsSpan().SequenceEqual(catalog))
         {
             throw new InvalidOperationException("Direct and leased font subsetting must produce identical nonempty bytes.");
         }
 
-        SubsetArtifact? directArtifact = await DirectAssProcessorArtifactAsync().ConfigureAwait(false);
-        SubsetArtifact? catalogArtifact = await CatalogAssProcessorArtifactAsync().ConfigureAwait(false);
+        var directArtifact = await DirectAssProcessorArtifactAsync().ConfigureAwait(false);
+        var catalogArtifact = await CatalogAssProcessorArtifactAsync().ConfigureAwait(false);
         if (directArtifact is null || catalogArtifact is null
             || directArtifact.AssContent != catalogArtifact.AssContent
             || directArtifact.Fonts.Count != 1 || catalogArtifact.Fonts.Count != 1
@@ -137,7 +137,7 @@ public class LeasedSubsettingPathBenchmarks : IAsyncDisposable
     [Benchmark]
     public async Task<byte[]> CatalogLeaseReadAndSubsetAsync()
     {
-        FontFileLease lease = await _manager.AcquireFontAsync(_request, Array.Empty<uint>(), CancellationToken.None).ConfigureAwait(false)
+        var lease = await _manager.AcquireFontAsync(_request, Array.Empty<uint>(), CancellationToken.None).ConfigureAwait(false)
             ?? throw new InvalidOperationException("The warm runtime index did not resolve the fixture font.");
         await using var leaseScope = lease.ConfigureAwait(false);
         return await SubsetAsync(lease.Path, lease.FaceIndex).ConfigureAwait(false);
@@ -185,8 +185,8 @@ public class LeasedSubsettingPathBenchmarks : IAsyncDisposable
 
     private async Task<byte[]> SubsetAsync(string path, int faceIndex)
     {
-        byte[] bytes = await File.ReadAllBytesAsync(path).ConfigureAwait(false);
-        byte[]? subset = HarfBuzzSubsetNative.SubsetFont(bytes, checked((uint)faceIndex), _codepoints, NullLogger.Instance);
+        var bytes = await File.ReadAllBytesAsync(path).ConfigureAwait(false);
+        var subset = HarfBuzzSubsetNative.SubsetFont(bytes, checked((uint)faceIndex), _codepoints, NullLogger.Instance);
         return subset is { Length: > 0 } ? subset : throw new InvalidOperationException("Native font subsetting returned no bytes.");
     }
 }

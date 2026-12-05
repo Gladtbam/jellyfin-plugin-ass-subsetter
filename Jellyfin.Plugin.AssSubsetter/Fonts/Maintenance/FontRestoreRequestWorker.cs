@@ -58,7 +58,7 @@ public sealed class FontRestoreRequestWorker : BackgroundService, IFontRestoreRe
         {
             try
             {
-                FontTaskExecutionResult result = await _executor.RestoreQuarantinedFontsAsync(stoppingToken).ConfigureAwait(false);
+                var result = await _executor.RestoreQuarantinedFontsAsync(stoppingToken).ConfigureAwait(false);
                 if (result.Outcome == FontTaskOutcome.RequestMissing)
                 {
                     await _signal.WaitAsync(stoppingToken).ConfigureAwait(false);

@@ -27,7 +27,7 @@ internal static class LibassFontVerifier
             return FontVerificationStatus.Failed;
         }
 
-        uint scalar = inspected.UnicodeMappings.Keys
+        var scalar = inspected.UnicodeMappings.Keys
             .Where(IsPrintable)
             .DefaultIfEmpty(0U)
             .Min();
@@ -36,9 +36,9 @@ internal static class LibassFontVerifier
             return FontVerificationStatus.Unknown;
         }
 
-        nint library = nint.Zero;
-        nint renderer = nint.Zero;
-        nint track = nint.Zero;
+        var library = nint.Zero;
+        var renderer = nint.Zero;
+        var track = nint.Zero;
         try
         {
             library = LibassNative.AssLibraryInit();
@@ -61,7 +61,7 @@ internal static class LibassFontVerifier
 
             LibassNative.AssSetFrameSize(renderer, 640, 360);
             LibassNative.AssSetFonts(renderer, null, inspected.FamilyName, 0, null, 0);
-            byte[] script = Encoding.UTF8.GetBytes(BuildScript(inspected.FamilyName, scalar));
+            var script = Encoding.UTF8.GetBytes(BuildScript(inspected.FamilyName, scalar));
             fixed (byte* scriptData = script)
             {
                 track = LibassNative.AssReadMemory(library, scriptData, checked((nuint)script.Length), "UTF-8");
@@ -99,7 +99,7 @@ internal static class LibassFontVerifier
         try
         {
             LibassNative.RegisterResolver();
-            nint library = LibassNative.AssLibraryInit();
+            var library = LibassNative.AssLibraryInit();
             if (library == nint.Zero)
             {
                 return false;
@@ -121,7 +121,7 @@ internal static class LibassFontVerifier
             return false;
         }
 
-        UnicodeCategory category = Rune.GetUnicodeCategory(new Rune(checked((int)scalar)));
+        var category = Rune.GetUnicodeCategory(new Rune(checked((int)scalar)));
         return category is not UnicodeCategory.Control and not UnicodeCategory.Format
             and not UnicodeCategory.SpaceSeparator and not UnicodeCategory.LineSeparator
             and not UnicodeCategory.ParagraphSeparator and not UnicodeCategory.NonSpacingMark

@@ -27,8 +27,8 @@ public class ConfigPageTests
     [Fact]
     public void ConfigPage_ShouldTranslateEveryRetentionReasonCodeInBothLanguages()
     {
-        string script = ReadResource("Jellyfin.Plugin.AssSubsetter.Configuration.configPage.js");
-        MatchCollection tables = Regex.Matches(script, @"retentionReasons:\s*\{(?<entries>.*?)\n\s*\}", RegexOptions.Singleline);
+        var script = ReadResource("Jellyfin.Plugin.AssSubsetter.Configuration.configPage.js");
+        var tables = Regex.Matches(script, @"retentionReasons:\s*\{(?<entries>.*?)\n\s*\}", RegexOptions.Singleline);
 
         Assert.Equal(2, tables.Count);
         Assert.All(tables, table =>
@@ -93,7 +93,7 @@ public class ConfigPageTests
             "NormalizeSelectedButton", "RollbackSelectedButton"
         ];
 
-        foreach (string buttonId in buttonIds)
+        foreach (var buttonId in buttonIds)
         {
             Assert.Contains($"id=\"{buttonId}\" type=\"button\" is=\"emby-button\" class=\"raised emby-button\"", html, StringComparison.Ordinal);
         }
@@ -124,7 +124,7 @@ public class ConfigPageTests
             "WaitForSupConversion"
         ];
 
-        foreach (string settingName in settingNames)
+        foreach (var settingName in settingNames)
         {
             Assert.Contains($"id=\"{settingName}\"", html, StringComparison.Ordinal);
             Assert.Contains($"config.{settingName}", html, StringComparison.Ordinal);
@@ -134,17 +134,17 @@ public class ConfigPageTests
     [Fact]
     public void EmbeddedConfigPage_DefaultsShouldMatchPluginConfigurationAndBeUsedOnLoadAndSave()
     {
-        string script = ReadResource("Jellyfin.Plugin.AssSubsetter.Configuration.configPage.js");
-        Match block = Regex.Match(script, @"defaults:\s*\{(?<body>[^}]*)\}");
+        var script = ReadResource("Jellyfin.Plugin.AssSubsetter.Configuration.configPage.js");
+        var block = Regex.Match(script, @"defaults:\s*\{(?<body>[^}]*)\}");
         Assert.True(block.Success, "configPage.js must declare AssSubsetterConfig.defaults.");
-        MatchCollection entries = Regex.Matches(block.Groups["body"].Value, @"(?<name>\w+):\s*(?<value>\d+)");
+        var entries = Regex.Matches(block.Groups["body"].Value, @"(?<name>\w+):\s*(?<value>\d+)");
         Assert.NotEmpty(entries);
         var configuration = new PluginConfiguration();
 
         foreach (Match entry in entries)
         {
-            string name = entry.Groups["name"].Value;
-            PropertyInfo? property = typeof(PluginConfiguration).GetProperty(name);
+            var name = entry.Groups["name"].Value;
+            var property = typeof(PluginConfiguration).GetProperty(name);
             Assert.NotNull(property);
             Assert.Equal(Convert.ToString(property.GetValue(configuration), CultureInfo.InvariantCulture), entry.Groups["value"].Value);
             Assert.Equal(2, Regex.Matches(script, $@"AssSubsetterConfig\.defaults\.{name}\b").Count);
@@ -189,7 +189,7 @@ public class ConfigPageTests
             "operations/rebuild-derived-data"
         ];
 
-        foreach (string operationRoute in operationRoutes)
+        foreach (var operationRoute in operationRoutes)
         {
             Assert.Contains(operationRoute, html, StringComparison.Ordinal);
         }
@@ -231,7 +231,7 @@ public class ConfigPageTests
     public void EmbeddedConfigPage_ShouldBindAllVerifiedConfirmationBodyToItsRoute()
     {
         var html = GetConfigPageAssets();
-        string call = GetOperationCall(html, "operations/quarantine/all-verified");
+        var call = GetOperationCall(html, "operations/quarantine/all-verified");
 
         Assert.Contains("batchId: batchId", call, StringComparison.Ordinal);
         Assert.Contains("confirmAllVerified: true", call, StringComparison.Ordinal);
@@ -245,7 +245,7 @@ public class ConfigPageTests
     public void EmbeddedConfigPage_ShouldBindMaintenanceSelectionBodyToItsRoute(string route)
     {
         var html = GetConfigPageAssets();
-        string call = GetOperationCall(html, route);
+        var call = GetOperationCall(html, route);
 
         if (route == "operations/normalize-names")
         {
@@ -289,7 +289,7 @@ public class ConfigPageTests
     [Fact]
     public void EmbeddedConfigPage_ShouldDistinguishUnavailableProofFromAbsentOptionalFeatures()
     {
-        string html = GetConfigPageAssets();
+        var html = GetConfigPageAssets();
 
         Assert.Contains("['Unknown', 'Passed', 'Failed', 'NotApplicable']", html, StringComparison.Ordinal);
         Assert.Contains("无法验证", html, StringComparison.Ordinal);
@@ -299,7 +299,7 @@ public class ConfigPageTests
     [Fact]
     public void EmbeddedConfigPage_ShouldRenderCompleteRelationshipExplanation()
     {
-        string html = GetConfigPageAssets();
+        var html = GetConfigPageAssets();
 
         Assert.All(_relationshipExplanationFields,
             value => Assert.Contains(value, html, StringComparison.Ordinal));
@@ -313,7 +313,7 @@ public class ConfigPageTests
     [Fact]
     public void EmbeddedConfigPage_ShouldRenderDuplicateGroupAsFileCardsAndExpandablePairProof()
     {
-        string html = GetConfigPageAssets();
+        var html = GetConfigPageAssets();
 
         Assert.Contains("function renderGroupDetail(detail, target)", html, StringComparison.Ordinal);
         Assert.Contains("fontGroupFileGrid", html, StringComparison.Ordinal);
@@ -328,7 +328,7 @@ public class ConfigPageTests
     [Fact]
     public void EmbeddedConfigPage_ShouldUseSourceSelectionsAndServerStatusPaging()
     {
-        string html = GetConfigPageAssets();
+        var html = GetConfigPageAssets();
 
         Assert.Contains("id=\"RenameItemsPreviousPage\"", html, StringComparison.Ordinal);
         Assert.Contains("id=\"RenameItemsNextPage\"", html, StringComparison.Ordinal);
@@ -343,7 +343,7 @@ public class ConfigPageTests
     [Fact]
     public void NamingHelpUsesServerCatalogAndOnlyTextFormatting()
     {
-        string assets = GetConfigPageAssets();
+        var assets = GetConfigPageAssets();
         Assert.Contains("fontManagementState.namingFields", assets, StringComparison.Ordinal);
         Assert.Contains("formatVersion: 2", assets, StringComparison.Ordinal);
         Assert.Contains("{upper(family)}", assets, StringComparison.Ordinal);
@@ -373,17 +373,17 @@ public class ConfigPageTests
 
     private static string GetOperationCall(string html, string route)
     {
-        string marker = $"queueOperation('{route}', {{";
-        int start = html.IndexOf(marker, StringComparison.Ordinal);
+        var marker = $"queueOperation('{route}', {{";
+        var start = html.IndexOf(marker, StringComparison.Ordinal);
         Assert.True(start >= 0, $"Operation call for route '{route}' was not found.");
-        int bodyEnd = html.IndexOf('}', start + marker.Length);
+        var bodyEnd = html.IndexOf('}', start + marker.Length);
         Assert.True(bodyEnd > start, $"Operation body for route '{route}' was not closed.");
         return html[start..(bodyEnd + 1)];
     }
     [Fact]
     public void RenamePageUsesCurrentStatusPagingInsteadOfPlanPublication()
     {
-        string assets = GetConfigPageAssets();
+        var assets = GetConfigPageAssets();
         Assert.DoesNotContain("RenameBatchSelect", assets, StringComparison.Ordinal);
         Assert.Contains("rename/items", assets, StringComparison.Ordinal);
         Assert.Contains("operations/normalize-names", assets, StringComparison.Ordinal);

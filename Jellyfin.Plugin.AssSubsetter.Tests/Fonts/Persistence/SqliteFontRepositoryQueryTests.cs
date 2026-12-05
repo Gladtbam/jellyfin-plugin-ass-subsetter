@@ -15,14 +15,14 @@ public sealed partial class SqliteFontRepositoryTests
     public async Task PublishedAnalysisReuse_ShouldReadOneProjectionAndRebuildInvalidFaceScores()
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        CancellationToken token = TestContext.Current.CancellationToken;
-        string fontRoot = Path.Join(fixture.RootPath, "fonts");
+        var token = TestContext.Current.CancellationToken;
+        var fontRoot = Path.Join(fixture.RootPath, "fonts");
         Directory.CreateDirectory(fontRoot);
         using var scanner = new FontInventoryScanner(fixture.Repository,
             () => new FontDirectoryPolicyResolver(fontRoot, null, null, false),
             new PathPhysicalFileIdentityProvider(), NullLogger<FontInventoryScanner>.Instance);
-        FontInventoryScanResult initial = await scanner.StageAsync(cancellationToken: token);
-        AnalysisBatch published = await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch
+        var initial = await scanner.StageAsync(cancellationToken: token);
+        var published = await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch
         {
             GenerationId = initial.GenerationId,
             Status = AnalysisBatchStatus.Complete,
@@ -52,7 +52,7 @@ public sealed partial class SqliteFontRepositoryTests
             await command.ExecuteNonQueryAsync(token);
         }
 
-        FontInventoryScanResult repair = await scanner.StageAsync(cancellationToken: token);
+        var repair = await scanner.StageAsync(cancellationToken: token);
         Assert.True(repair.HasChanges);
         Assert.NotEqual(initial.GenerationId, repair.GenerationId);
         Assert.Equal("analysis-missing", Assert.Single(repair.ChangeReasons));
@@ -65,7 +65,7 @@ public sealed partial class SqliteFontRepositoryTests
     public async Task OperationLookup_ShouldNormalizeIdempotencyKey(string key)
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        OperationRequest saved = await fixture.Repository.CreateOperationRequestAsync(new OperationRequest
+        var saved = await fixture.Repository.CreateOperationRequestAsync(new OperationRequest
         {
             Kind = FontOperationKind.Analyze,
             Status = OperationRequestStatus.Pending,
@@ -74,7 +74,7 @@ public sealed partial class SqliteFontRepositoryTests
             CreatedUtc = DateTimeOffset.UnixEpoch
         }, CancellationToken.None);
 
-        OperationRequest? loaded = await fixture.Repository.GetOperationRequestByIdempotencyKeyAsync(key, CancellationToken.None);
+        var loaded = await fixture.Repository.GetOperationRequestByIdempotencyKeyAsync(key, CancellationToken.None);
 
         Assert.NotNull(loaded);
         Assert.Equal(saved.Id, loaded.Id);
@@ -87,7 +87,7 @@ public sealed partial class SqliteFontRepositoryTests
     public async Task InventoryQueries_ShouldRemainBoundedAndPreserveAllFaceEvidence(int fileCount)
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        long generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         FontFileRecord[] files =
         [
             .. Enumerable.Range(0, fileCount).Select(index => CreateFile($"file-{index:D3}.ttf", $"Family {index}") with { PathAliases = [$"alias-{index}.ttf"], Faces = [CreateFile("", $"Family {index}").Faces[0] with { UnicodeCoverage = [new UnicodeRange(0x20, 0x7e)] }, CreateFile("", $"Other {index}").Faces[0] with { FaceIndex = 1 }] })
@@ -96,7 +96,7 @@ public sealed partial class SqliteFontRepositoryTests
         await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, CancellationToken.None);
 
         using var queries = new EfQueryListener(fixture.Database.DatabasePath);
-        IReadOnlyList<FontFileRecord> actual = await fixture.Repository.LoadPublishedInventoryForReuseAsync(CancellationToken.None);
+        var actual = await fixture.Repository.LoadPublishedInventoryForReuseAsync(CancellationToken.None);
         Assert.Equal(fileCount, actual.Count);
         Assert.Equal(fileCount * 2, actual.Sum(file => file.Faces.Count));
         Assert.All(actual, file =>
@@ -113,12 +113,12 @@ public sealed partial class SqliteFontRepositoryTests
     public async Task PublishedFileEvidenceQuery_ShouldSeekRequestedPathsInThePublishedGeneration()
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        CancellationToken token = TestContext.Current.CancellationToken;
-        string exactPath = Path.GetFullPath("exact.ttf");
-        string mixedCasePath = Path.GetFullPath("Épreuve.ttf");
-        string aliasPath = Path.GetFullPath("alias.ttf");
-        string stagedOnlyPath = Path.GetFullPath("staged-only.ttf");
-        long published = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+        var token = TestContext.Current.CancellationToken;
+        var exactPath = Path.GetFullPath("exact.ttf");
+        var mixedCasePath = Path.GetFullPath("Épreuve.ttf");
+        var aliasPath = Path.GetFullPath("alias.ttf");
+        var stagedOnlyPath = Path.GetFullPath("staged-only.ttf");
+        var published = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
         await fixture.Repository.WriteInventoryAsync(published,
         [
             FileAt(exactPath, "published") with { PathAliases = [aliasPath] },
@@ -126,7 +126,7 @@ public sealed partial class SqliteFontRepositoryTests
             FileAt(Path.GetFullPath("unrelated.ttf"), "unrelated")
         ], token);
         await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = published, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, token);
-        long staged = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+        var staged = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
         await fixture.Repository.WriteInventoryAsync(staged, [FileAt(exactPath, "staged"), FileAt(stagedOnlyPath, "staged-only")], token);
 
         string? sql = null;
@@ -153,7 +153,7 @@ public sealed partial class SqliteFontRepositoryTests
         Assert.Equal(1, queries.Count);
         Assert.NotNull(sql);
         Assert.DoesNotContain("font_face", sql, StringComparison.OrdinalIgnoreCase);
-        IReadOnlyList<string> plans = await ExplainAsync(fixture, sql, parameters, token);
+        var plans = await ExplainAsync(fixture, sql, parameters, token);
         Assert.Contains(plans, plan => plan.Contains("generation_id=? AND normalized_path=?", StringComparison.OrdinalIgnoreCase));
 
         static FontFileRecord FileAt(string path, string identity) => CreateFile(path, identity) with
@@ -170,7 +170,7 @@ public sealed partial class SqliteFontRepositoryTests
     public async Task RuntimeQueries_ShouldJoinFaceEvidenceAndRemainBounded(int fileCount)
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        long generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         FontFileRecord[] files =
         [
             .. Enumerable.Range(0, fileCount).Select(index => CreateFile($"file-{index:D3}.ttf", $"Family {index}") with { Faces = [CreateFile("", $"Family {index}").Faces[0] with { NameRecords = [new OpenTypeNameRecord(3, 1, 0x409, 1, $"Family {index}")], UnicodeCoverage = [new UnicodeRange(0x20, 0x7e)] }, CreateFile("", $"Other {index}").Faces[0] with { FaceIndex = 1 }] })
@@ -179,10 +179,10 @@ public sealed partial class SqliteFontRepositoryTests
         await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, CancellationToken.None);
         using var queries = new EfQueryListener(fixture.Database.DatabasePath);
 
-        IReadOnlyList<RuntimeFontFace> faces = await fixture.Repository.LoadPublishedRuntimeFacesAsync(CancellationToken.None);
+        var faces = await fixture.Repository.LoadPublishedRuntimeFacesAsync(CancellationToken.None);
 
         Assert.Equal(fileCount * 2, faces.Count);
-        for (int index = 0; index < fileCount; index++)
+        for (var index = 0; index < fileCount; index++)
         {
             Assert.Equal($"Family {index}", Assert.Single(faces[index * 2].Names));
             Assert.Equal($"Family {index}", Assert.Single(faces[index * 2].NameRecords).Value);
@@ -201,8 +201,8 @@ public sealed partial class SqliteFontRepositoryTests
     public async Task InventoryReadSnapshot_ShouldSurviveConcurrentPublicationAndPruning(bool runtime)
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        long oldGeneration = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
-        FontFileRecord original = CreateFile("old.ttf", "Old") with
+        var oldGeneration = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var original = CreateFile("old.ttf", "Old") with
         {
             PathAliases = ["old-alias.ttf"],
             Faces = [CreateFile("", "Old").Faces[0] with
@@ -213,7 +213,7 @@ public sealed partial class SqliteFontRepositoryTests
         };
         await fixture.Repository.WriteInventoryAsync(oldGeneration, [original], CancellationToken.None);
         await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = oldGeneration, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, CancellationToken.None);
-        long newGeneration = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var newGeneration = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await fixture.Repository.WriteInventoryAsync(newGeneration, [CreateFile("new.ttf", "New")], CancellationToken.None);
         using var queries = new EfQueryListener(fixture.Database.DatabasePath, () =>
         {
@@ -223,7 +223,7 @@ public sealed partial class SqliteFontRepositoryTests
         });
         if (runtime)
         {
-            RuntimeFontFace face = Assert.Single(await fixture.Repository.LoadPublishedRuntimeFacesAsync(CancellationToken.None));
+            var face = Assert.Single(await fixture.Repository.LoadPublishedRuntimeFacesAsync(CancellationToken.None));
             Assert.Equal("old.ttf", face.Path);
             Assert.Equal("Old", Assert.Single(face.Names));
             Assert.Equal("Old", Assert.Single(face.NameRecords).Value);
@@ -231,10 +231,10 @@ public sealed partial class SqliteFontRepositoryTests
         }
         else
         {
-            FontFileRecord file = Assert.Single(await fixture.Repository.LoadPublishedInventoryForReuseAsync(CancellationToken.None));
+            var file = Assert.Single(await fixture.Repository.LoadPublishedInventoryForReuseAsync(CancellationToken.None));
             Assert.Equal(oldGeneration, file.GenerationId);
             Assert.Equal("old-alias.ttf", Assert.Single(file.PathAliases));
-            FontFaceRecord face = Assert.Single(file.Faces);
+            var face = Assert.Single(file.Faces);
             Assert.Equal("Old", Assert.Single(face.Names));
             Assert.Equal("Old", Assert.Single(face.NameRecords).Value);
             Assert.Single(face.UnicodeCoverage);
@@ -248,7 +248,7 @@ public sealed partial class SqliteFontRepositoryTests
     public async Task HistoryPages_ShouldAcceptOffsetsBeyondInt32WithoutWrapping()
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        long generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, CancellationToken.None);
         var page = await fixture.Repository.LoadAnalysisBatchPageAsync((long)int.MaxValue + 1, 10, CancellationToken.None);
         Assert.Equal(1, page.TotalCount);
@@ -265,15 +265,15 @@ public sealed partial class SqliteFontRepositoryTests
     public async Task Overview_ShouldCountPublishedInventoryAndDistinctCandidatesWithoutLoadingEvidence()
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        CancellationToken token = TestContext.Current.CancellationToken;
+        var token = TestContext.Current.CancellationToken;
         var query = new FontManagementQuery(fixture.Repository);
         var empty = await query.GetOverviewAsync(token);
         Assert.Equal(0, empty.PublishedFileCount);
         Assert.Equal(0, empty.PublishedFaceCount);
 
-        long published = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
-        FontFileRecord collection = CreateFile("collection.ttc", "Collection");
-        FontFileRecord copy = CreateFile("copy.ttc", "Collection");
+        var published = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+        var collection = CreateFile("collection.ttc", "Collection");
+        var copy = CreateFile("copy.ttc", "Collection");
         await fixture.Repository.WriteInventoryAsync(published,
         [
             collection with { Faces = [collection.Faces[0], collection.Faces[0] with { FaceIndex = 1 }] },
@@ -303,7 +303,7 @@ public sealed partial class SqliteFontRepositoryTests
                 })
             ]
         }, token);
-        long staged = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+        var staged = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
         await fixture.Repository.WriteInventoryAsync(staged, [CreateFile("staged.ttf", "Staged")], token);
 
         var commands = new List<string>();
@@ -330,12 +330,12 @@ public sealed partial class SqliteFontRepositoryTests
     public async Task AnalysisHistory_ShouldReadCurrentStateOnceWithoutReloadingLatestReport(bool checkPolicy)
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        CancellationToken token = TestContext.Current.CancellationToken;
+        var token = TestContext.Current.CancellationToken;
         var policy = new FontDirectoryPolicyResolver(fixture.RootPath, null, null, false);
         var input = FontInventoryInputComparer.Capture([], policy, PhysicalFontAnalysisEvidenceSource.AnalysisCompatibilityKey);
-        for (int index = 0; index < 3; index++)
+        for (var index = 0; index < 3; index++)
         {
-            long generation = await fixture.Repository.BeginGenerationAsync(input, [], token);
+            var generation = await fixture.Repository.BeginGenerationAsync(input, [], token);
             await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch
             {
                 GenerationId = generation,
@@ -368,9 +368,9 @@ public sealed partial class SqliteFontRepositoryTests
     public async Task DuplicateGroupReads_ShouldPageBeforeLoadingMembersAndScopeDetailToItsOwnGroup()
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        CancellationToken token = TestContext.Current.CancellationToken;
-        long generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
-        FontFileRecord collection = CreateFile("collection.ttc", "Collection");
+        var token = TestContext.Current.CancellationToken;
+        var generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+        var collection = CreateFile("collection.ttc", "Collection");
         await fixture.Repository.WriteInventoryAsync(generation,
         [
             collection with { Faces = [collection.Faces[0], collection.Faces[0] with { FaceIndex = 1 }] },
@@ -449,15 +449,15 @@ public sealed partial class SqliteFontRepositoryTests
     public async Task AnalysisPage_ShouldFindGroupMembersByIndexWithoutScanningHistory()
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        CancellationToken token = TestContext.Current.CancellationToken;
+        var token = TestContext.Current.CancellationToken;
         var publishedBatches = new List<long>();
-        for (int index = 0; index < 2; index++)
+        for (var index = 0; index < 2; index++)
         {
-            long generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+            var generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
             await fixture.Repository.WriteInventoryAsync(generation,
                 [CreateFile($"font-{index}-a.ttf", "Family A"), CreateFile($"font-{index}-b.ttf", "Family B")], token);
-            IReadOnlyList<FontFileRecord> files = await fixture.Repository.LoadInventoryAsync(generation, token);
-            AnalysisBatch batch = await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch
+            var files = await fixture.Repository.LoadInventoryAsync(generation, token);
+            var batch = await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch
             {
                 GenerationId = generation,
                 Status = AnalysisBatchStatus.Complete,
@@ -489,13 +489,13 @@ public sealed partial class SqliteFontRepositoryTests
 
         var page = await fixture.Repository.LoadAnalysisBatchPageAsync(0, 1, token);
         Assert.Equal(2, page.TotalCount);
-        AnalysisBatch newest = Assert.Single(page.Items);
+        var newest = Assert.Single(page.Items);
         Assert.Equal(publishedBatches[1], newest.Id);
         Assert.Collection(newest.Groups,
             group => Assert.Equal("font-1-a.ttf", Assert.Single(group.Members).Reason),
             group => Assert.Equal("font-1-b.ttf", Assert.Single(group.Members).Reason));
         Assert.NotNull(memberSql);
-        IReadOnlyList<string> plans = await ExplainAsync(fixture, memberSql, parameters, token);
+        var plans = await ExplainAsync(fixture, memberSql, parameters, token);
         Assert.DoesNotContain(plans, plan => plan.Contains("CORRELATED", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(plans, plan => plan.StartsWith("SEARCH ", StringComparison.Ordinal)
             && plan.Contains("(duplicate_group_id=?)", StringComparison.Ordinal));
@@ -505,14 +505,14 @@ public sealed partial class SqliteFontRepositoryTests
     public async Task MaintenanceHistory_ShouldCountItemsWithoutLoadingEvidence()
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        CancellationToken token = TestContext.Current.CancellationToken;
-        MaintenanceBatch quarantine = await CreateBatchAsync(FontOperationKind.Quarantine, DateTimeOffset.UnixEpoch.AddDays(2));
-        string source = Path.Join(fixture.RootPath, "source.ttf");
+        var token = TestContext.Current.CancellationToken;
+        var quarantine = await CreateBatchAsync(FontOperationKind.Quarantine, DateTimeOffset.UnixEpoch.AddDays(2));
+        var source = Path.Join(fixture.RootPath, "source.ttf");
         await fixture.Repository.UpdateMaintenanceBatchAsync(quarantine with
         {
             Items = [new QuarantineItemRecord { FileId = 1, SourcePath = source, StagingPath = source + ".staged", QuarantinePath = source + ".quarantined", Sha256 = new byte[] { 1 } }]
         }, token);
-        MaintenanceBatch rollback = await CreateBatchAsync(FontOperationKind.RollbackNames, DateTimeOffset.UnixEpoch.AddDays(1));
+        var rollback = await CreateBatchAsync(FontOperationKind.RollbackNames, DateTimeOffset.UnixEpoch.AddDays(1));
         await fixture.Repository.UpdateMaintenanceBatchAsync(rollback with
         {
             RenameItems =
@@ -557,12 +557,12 @@ public sealed partial class SqliteFontRepositoryTests
     public async Task QuarantinePageCount_ShouldRankHistoryWithoutCorrelatedScans()
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        OperationRequest request = await fixture.Repository.CreateOperationRequestAsync(new OperationRequest
+        var request = await fixture.Repository.CreateOperationRequestAsync(new OperationRequest
         {
             Kind = FontOperationKind.Quarantine, Status = OperationRequestStatus.Complete,
             IdempotencyKey = "quarantine-count-plan", RequestJson = "{}", CreatedUtc = DateTimeOffset.UnixEpoch
         }, CancellationToken.None);
-        MaintenanceBatch batch = await fixture.Repository.SaveMaintenanceBatchAsync(new MaintenanceBatch
+        var batch = await fixture.Repository.SaveMaintenanceBatchAsync(new MaintenanceBatch
         {
             OperationRequestId = request.Id, Kind = FontOperationKind.Quarantine,
             Status = MaintenanceBatchStatus.Complete, StartedUtc = DateTimeOffset.UnixEpoch, SummaryJson = "{}"
@@ -597,7 +597,7 @@ public sealed partial class SqliteFontRepositoryTests
         Assert.Equal(40, page.TotalCount);
         Assert.Equal(10, page.Items.Count);
         Assert.NotNull(countSql);
-        IReadOnlyList<string> plans = await ExplainAsync(fixture, countSql, parameters, TestContext.Current.CancellationToken);
+        var plans = await ExplainAsync(fixture, countSql, parameters, TestContext.Current.CancellationToken);
         Assert.DoesNotContain(plans, plan => plan.Contains("CORRELATED", StringComparison.OrdinalIgnoreCase));
     }
 
@@ -629,9 +629,9 @@ public sealed partial class SqliteFontRepositoryTests
     public async Task RuntimeScoreUpdate_ShouldCheckOneFileWithoutMaterializingTheWholeGeneration()
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        long generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await fixture.Repository.WriteInventoryAsync(generation, [CreateFile("one.ttf", "One"), CreateFile("two.ttf", "Two")], CancellationToken.None);
-        FontFileRecord file = (await fixture.Repository.LoadInventoryAsync(generation, CancellationToken.None))[0];
+        var file = (await fixture.Repository.LoadInventoryAsync(generation, CancellationToken.None))[0];
         await using var connection = await fixture.Database.OpenConnectionAsync(CancellationToken.None);
         await using var command = connection.CreateCommand();
         command.CommandText = "EXPLAIN QUERY PLAN " + Jellyfin.Plugin.AssSubsetter.Fonts.Persistence.SqliteFontRepository.RuntimeScoreUpdateSql;
@@ -697,7 +697,7 @@ public sealed partial class SqliteFontRepositoryTests
 
         public void Dispose()
         {
-            foreach (IDisposable subscription in _subscriptions)
+            foreach (var subscription in _subscriptions)
             {
                 subscription.Dispose();
             }

@@ -13,7 +13,7 @@ public class LocalizationHelperTests
         LocalizationHelper.Initialize(uiCulture);
 
         Assert.Equal(name, LocalizationHelper.GetString("FontMaintenanceTask_Name"));
-        string description = LocalizationHelper.GetString("FontMaintenanceTask_Description");
+        var description = LocalizationHelper.GetString("FontMaintenanceTask_Description");
         Assert.Contains(renamingDescription, description, StringComparison.Ordinal);
         Assert.Contains(databaseDescription, description, StringComparison.Ordinal);
     }

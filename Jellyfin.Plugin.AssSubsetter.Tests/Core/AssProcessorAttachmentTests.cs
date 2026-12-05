@@ -12,15 +12,15 @@ public sealed class AssProcessorAttachmentTests
     [Fact]
     public async Task GenerateSubsetArtifactAsync_ShouldGiveEachStyleUniqueAttachmentNameAndKeepSharedFamily()
     {
-        string root = Path.Join(Path.GetTempPath(), "AssProcessorAttachmentTests_" + Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), "AssProcessorAttachmentTests_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
-            string fontPath = Path.Join(root, "source.ttf");
-            using SKStreamAsset stream = SKTypeface.Default.OpenStream();
-            using SKData data = SKData.Create(stream);
+            var fontPath = Path.Join(root, "source.ttf");
+            using var stream = SKTypeface.Default.OpenStream();
+            using var data = SKData.Create(stream);
             await File.WriteAllBytesAsync(fontPath, data.ToArray(), TestContext.Current.CancellationToken);
-            string input = Path.Join(root, "input.ass");
+            var input = Path.Join(root, "input.ass");
             const string Content = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, Bold, Italic\nStyle: Regular,Example,20,0,0\nStyle: Bold,Example,20,-1,0\nStyle: Italic,Example,20,0,-1\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Regular,A\nDialogue: 0,0:00:00.00,0:00:01.00,Bold,B\nDialogue: 0,0:00:00.00,0:00:01.00,Italic,C";
             await File.WriteAllTextAsync(input, Content, TestContext.Current.CancellationToken);
             var processor = new AssProcessor(
@@ -30,17 +30,17 @@ public sealed class AssProcessorAttachmentTests
                 new AssDocumentParser(),
                 NullLogger<AssProcessor>.Instance);
 
-            SubsetArtifact? artifact = await processor.GenerateSubsetArtifactAsync(input, TestContext.Current.CancellationToken);
+            var artifact = await processor.GenerateSubsetArtifactAsync(input, TestContext.Current.CancellationToken);
 
             Assert.NotNull(artifact);
             Assert.Equal(3, artifact.Fonts.Count);
             Assert.Equal(3, artifact.Fonts.Select(font => font.FileName).Distinct(StringComparer.OrdinalIgnoreCase).Count());
-            foreach (SubsetFontAttachment font in artifact.Fonts)
+            foreach (var font in artifact.Fonts)
             {
                 Assert.EndsWith(".ttf", font.FileName, StringComparison.Ordinal);
                 Assert.Equal("font/ttf", font.MimeType);
-                using SKData subset = SKData.CreateCopy(font.Data);
-                using SKTypeface typeface = SKTypeface.FromData(subset);
+                using var subset = SKData.CreateCopy(font.Data);
+                using var typeface = SKTypeface.FromData(subset);
                 Assert.NotNull(typeface);
                 Assert.Equal("SHAREDFAMILY", typeface.FamilyName);
             }

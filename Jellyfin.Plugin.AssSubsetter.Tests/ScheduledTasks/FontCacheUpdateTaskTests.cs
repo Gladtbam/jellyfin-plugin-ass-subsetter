@@ -37,7 +37,7 @@ public sealed class FontCacheUpdateTaskTests
     {
         var task = CreateTask(Mock.Of<IFontMaintenanceTaskExecutor>(), new PluginConfiguration());
 
-        TaskTriggerInfo trigger = Assert.Single(task.GetDefaultTriggers());
+        var trigger = Assert.Single(task.GetDefaultTriggers());
 
         Assert.Equal(TaskTriggerInfoType.IntervalTrigger, trigger.Type);
         Assert.Equal(TimeSpan.FromHours(24).Ticks, trigger.IntervalTicks);
@@ -58,7 +58,7 @@ public sealed class FontCacheUpdateTaskTests
     {
         var executor = new Mock<IFontMaintenanceTaskExecutor>(MockBehavior.Strict);
         using var cancellation = new CancellationTokenSource();
-        CancellationToken token = cancellation.Token;
+        var token = cancellation.Token;
         executor.Setup(item => item.RunScheduledMaintenanceAsync(expectedStages, It.IsAny<int>(), It.IsAny<IProgress<double>>(), token))
             .ReturnsAsync(new FontTaskExecutionResult(null, FontTaskOutcome.Complete));
         var task = CreateTask(executor.Object, configuration);

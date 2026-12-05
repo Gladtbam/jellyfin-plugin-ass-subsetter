@@ -73,8 +73,8 @@ public sealed class SubtitleInterceptorMiddlewareTests : IDisposable
     [Fact]
     public async Task InvokeAsync_DoesNotUseNativeFallbackWhenCacheReturnsEmptyPath()
     {
-        Guid itemId = Guid.NewGuid();
-        string source = Path.Join(_tempDataPath, "source.ass");
+        var itemId = Guid.NewGuid();
+        var source = Path.Join(_tempDataPath, "source.ass");
         await File.WriteAllTextAsync(source, "source", TestContext.Current.CancellationToken);
         var video = new Video { Id = itemId };
         _mockLibraryManager.Setup(m => m.GetItemById<Video>(itemId, It.IsAny<Guid>())).Returns(video);
@@ -105,9 +105,9 @@ public sealed class SubtitleInterceptorMiddlewareTests : IDisposable
         var itemId = Guid.NewGuid();
         const string MediaSourceId = "requested-source";
         const int RequestedIndex = 3;
-        string requestedPath = Path.Join(_tempDataPath, "requested.ass");
-        string otherPath = Path.Join(_tempDataPath, "other.ass");
-        string cachedPath = Path.Join(_tempDataPath, "cached.ass");
+        var requestedPath = Path.Join(_tempDataPath, "requested.ass");
+        var otherPath = Path.Join(_tempDataPath, "other.ass");
+        var cachedPath = Path.Join(_tempDataPath, "cached.ass");
         await File.WriteAllTextAsync(requestedPath, "requested", TestContext.Current.CancellationToken);
         await File.WriteAllTextAsync(otherPath, "other", TestContext.Current.CancellationToken);
         await File.WriteAllTextAsync(cachedPath, "cached", TestContext.Current.CancellationToken);
@@ -162,7 +162,7 @@ public sealed class SubtitleInterceptorMiddlewareTests : IDisposable
         var middleware = CreateMiddleware();
         var itemId = Guid.NewGuid();
         const string MediaSourceId = "source";
-        string subtitlePath = Path.Join(_tempDataPath, "subtitle" + extension);
+        var subtitlePath = Path.Join(_tempDataPath, "subtitle" + extension);
         if (createFile)
         {
             await File.WriteAllTextAsync(subtitlePath, "subtitle", TestContext.Current.CancellationToken);
@@ -213,9 +213,9 @@ public sealed class SubtitleInterceptorMiddlewareTests : IDisposable
         const string MediaSourceId = "stream";
         context.Request.Path = $"/Videos/{itemId:N}/{MediaSourceId}/Subtitles/2/Stream.ass";
 
-        string videoPath = Path.Join(_tempDataPath, "movie.mkv");
-        string originalAssPath = Path.Join(_tempDataPath, "movie.ass");
-        string cachedAssPath = Path.Join(_tempDataPath, "movie_cached" + extension);
+        var videoPath = Path.Join(_tempDataPath, "movie.mkv");
+        var originalAssPath = Path.Join(_tempDataPath, "movie.ass");
+        var cachedAssPath = Path.Join(_tempDataPath, "movie_cached" + extension);
 
         await File.WriteAllTextAsync(videoPath, "dummy video", TestContext.Current.CancellationToken);
         await File.WriteAllTextAsync(originalAssPath, "dummy original sub", TestContext.Current.CancellationToken);
@@ -275,7 +275,7 @@ public sealed class SubtitleInterceptorMiddlewareTests : IDisposable
         authentication.Setup(x => x.AuthenticateAsync(It.IsAny<HttpContext>(), "Jellyfin-Test"))
             .ReturnsAsync((HttpContext request, string _) =>
             {
-                bool apiKey = request.Request.Query["ApiKey"] == "redacted";
+                var apiKey = request.Request.Query["ApiKey"] == "redacted";
                 if (!apiKey && request.Request.Headers.Authorization != "valid-user")
                 {
                     return string.IsNullOrEmpty(request.Request.Headers.Authorization)
@@ -398,7 +398,7 @@ public sealed class SubtitleInterceptorMiddlewareTests : IDisposable
         context.Request.Headers.Remove("Authorization");
         context.Request.Method = method;
         var itemId = Guid.NewGuid();
-        string ticks = action == "GetSubtitleWithTicks" ? "/0" : string.Empty;
+        var ticks = action == "GetSubtitleWithTicks" ? "/0" : string.Empty;
         context.Request.Path = $"/Videos/{itemId:N}/source/Subtitles/0{ticks}/Stream.ass/";
         if (useSelectedRoute)
         {

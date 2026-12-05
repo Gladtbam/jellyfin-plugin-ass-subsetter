@@ -20,25 +20,25 @@ public sealed class FontDuplicateAnalyzerTests
             new FontRetentionSelector(),
             new FixedTimeProvider(DateTimeOffset.Parse("2026-08-02T12:00:00Z", System.Globalization.CultureInfo.InvariantCulture)));
 
-        AnalysisBatch result = await analyzer.AnalyzeAsync(42, null, CancellationToken.None);
+        var result = await analyzer.AnalyzeAsync(42, null, CancellationToken.None);
 
         Assert.Equal(0, result.Id);
         Assert.Equal(AnalysisBatchStatus.Complete, result.Status);
         Assert.Equal(42, result.GenerationId);
         Assert.True(result.CandidateCount > 0);
         Assert.Equal(1, result.ComparisonCount);
-        FontRelationRecord relation = Assert.Single(result.Relations);
+        var relation = Assert.Single(result.Relations);
         Assert.Equal(FontRelationshipKind.IdenticalFileHash, relation.RelationshipKind);
         Assert.Equal(FontReplacementDirection.Both, relation.ReplacementDirection);
-        DuplicateGroupRecord group = Assert.Single(result.Groups);
+        var group = Assert.Single(result.Groups);
         Assert.Equal(200, group.ReclaimableBytes);
         Assert.Contains(group.Members, member => member.Decision == DuplicateGroupMemberDecision.QuarantineCandidate);
         Assert.Equal(200, result.ReclaimableBytes);
 
-        using JsonDocument summary = JsonDocument.Parse(result.SummaryJson);
+        using var summary = JsonDocument.Parse(result.SummaryJson);
         Assert.Equal(1, summary.RootElement.GetProperty("comparisonCount").GetInt64());
         Assert.Equal(1, summary.RootElement.GetProperty("classCounts").GetProperty("IdenticalFileHash").GetInt32());
-        AnalysisBatch? persisted = await repository.GetAnalysisBatchAsync(result.Id, CancellationToken.None);
+        var persisted = await repository.GetAnalysisBatchAsync(result.Id, CancellationToken.None);
         Assert.Null(persisted);
         Assert.Null(await repository.GetLatestCompleteAnalysisAsync(CancellationToken.None));
     }
@@ -47,7 +47,7 @@ public sealed class FontDuplicateAnalyzerTests
     public async Task AnalyzeAsync_ShouldPersistSmallGlyphDifferenceTypesAndAffectedCodePoints()
     {
         var characters = Enumerable.Range(0x41, 100).ToDictionary(value => (uint)value, _ => Bytes("glyph"));
-        FontFaceEvidence left = Evidence(1, 10, "left.ttf", 100) with
+        var left = Evidence(1, 10, "left.ttf", 100) with
         {
             FileHash = Bytes("left-file"),
             StrictFingerprint = Bytes("left-face"),
@@ -59,7 +59,7 @@ public sealed class FontDuplicateAnalyzerTests
             }
         };
         var changedCharacters = new Dictionary<uint, ReadOnlyMemory<byte>>(characters) { [0x42] = Bytes("changed-glyph") };
-        FontFaceEvidence right = left with
+        var right = left with
         {
             FaceId = 2,
             FileId = 20,
@@ -82,26 +82,26 @@ public sealed class FontDuplicateAnalyzerTests
         var analyzer = new FontDuplicateAnalyzer(
             source, new FontRelationshipClassifier(), new FontRetentionSelector(), TimeProvider.System);
 
-        AnalysisBatch result = await analyzer.AnalyzeAsync(42, null, CancellationToken.None);
-        AnalysisBatch persisted = result;
+        var result = await analyzer.AnalyzeAsync(42, null, CancellationToken.None);
+        var persisted = result;
 
-        FontRelationRecord relation = Assert.Single(persisted.Relations);
+        var relation = Assert.Single(persisted.Relations);
         Assert.Equal(FontRelationshipKind.SmallGlyphDifference, relation.RelationshipKind);
         Assert.Equal(FontReplacementDirection.None, relation.ReplacementDirection);
-        using JsonDocument evidence = JsonDocument.Parse(relation.EvidenceJson);
+        using var evidence = JsonDocument.Parse(relation.EvidenceJson);
         Assert.Equal([0x42U], evidence.RootElement.GetProperty("differingCodePoints").EnumerateArray().Select(value => value.GetUInt32()));
         Assert.Equal(["OutlinesAndMetrics"], evidence.RootElement.GetProperty("differenceTypes").EnumerateArray().Select(value => value.GetString()));
     }
     [Fact]
     public async Task AnalyzeAsync_ShouldPersistSpecificIncompleteEvidenceReasons()
     {
-        FontFaceEvidence left = Evidence(1, 10, "left.ttf", 100) with
+        var left = Evidence(1, 10, "left.ttf", 100) with
         {
             IsClassifiable = false,
             IsDeepEvidenceComplete = false,
             ClassificationError = "Glyph 98: unsupported component flag"
         };
-        FontFaceEvidence right = Evidence(2, 20, "right.ttf", 100) with
+        var right = Evidence(2, 20, "right.ttf", 100) with
         {
             FileHash = Bytes("different-file"),
             StrictFingerprint = Bytes("different-face")
@@ -116,11 +116,11 @@ public sealed class FontDuplicateAnalyzerTests
             source, new FontRelationshipClassifier(),
             new FontRetentionSelector(), TimeProvider.System);
 
-        AnalysisBatch result = await analyzer.AnalyzeAsync(42, null, CancellationToken.None);
+        var result = await analyzer.AnalyzeAsync(42, null, CancellationToken.None);
 
-        FontRelationRecord relation = Assert.Single(result.Relations);
+        var relation = Assert.Single(result.Relations);
         Assert.Equal(FontRelationshipKind.Unclassifiable, relation.RelationshipKind);
-        using JsonDocument evidence = JsonDocument.Parse(relation.EvidenceJson);
+        using var evidence = JsonDocument.Parse(relation.EvidenceJson);
         Assert.Contains("Glyph 98", evidence.RootElement.GetProperty("leftDiagnostic").GetString(), StringComparison.Ordinal);
         Assert.Equal(JsonValueKind.Null, evidence.RootElement.GetProperty("rightDiagnostic").ValueKind);
     }
@@ -148,8 +148,8 @@ public sealed class FontDuplicateAnalyzerTests
     [InlineData(true)]
     public async Task AnalyzeAsync_ShouldRequireGlyphsOnlyForNonExactComparisons(bool includeNonExact)
     {
-        FontFaceEvidence deepLeft = Evidence(1, 10, "left.ttf", 100);
-        FontFaceEvidence deepRight = Evidence(2, 20, "right.ttf", 200) with
+        var deepLeft = Evidence(1, 10, "left.ttf", 100);
+        var deepRight = Evidence(2, 20, "right.ttf", 200) with
         {
             FileHash = Bytes("right-file")
         };
@@ -172,7 +172,7 @@ public sealed class FontDuplicateAnalyzerTests
         FontAnalysisSnapshot deepSnapshot = new(
             deepFaces,
             new DirectoryPolicySnapshot(retentionFiles));
-        FontAnalysisSnapshot lightweight = deepSnapshot with
+        var lightweight = deepSnapshot with
         {
             Faces =
             [
@@ -186,7 +186,7 @@ public sealed class FontDuplicateAnalyzerTests
             new FontRetentionSelector(),
             TimeProvider.System);
 
-        AnalysisBatch result = await analyzer.AnalyzeAsync(42, null, CancellationToken.None);
+        var result = await analyzer.AnalyzeAsync(42, null, CancellationToken.None);
 
         Assert.Equal(includeNonExact ? [10L, 20L, 30L] : new long[] { 10, 20 }, source.LoadedFileIds);
         Assert.Equal(includeNonExact ? [1L, 2L, 3L] : Array.Empty<long>(), source.RequiredGlyphFaceIds.Order());
@@ -199,10 +199,10 @@ public sealed class FontDuplicateAnalyzerTests
     public async Task AnalyzeAsync_ShouldCoalesceSmallDisconnectedCandidateGroups()
     {
         var repository = new InMemoryFontRepository();
-        FontFaceEvidence first = Evidence(1, 10, "first.ttf", 100);
-        FontFaceEvidence second = Evidence(2, 20, "second.ttf", 100);
-        FontFaceEvidence third = OtherFamily(Evidence(3, 30, "third.ttf", 100));
-        FontFaceEvidence fourth = OtherFamily(Evidence(4, 40, "fourth.ttf", 100));
+        var first = Evidence(1, 10, "first.ttf", 100);
+        var second = Evidence(2, 20, "second.ttf", 100);
+        var third = OtherFamily(Evidence(3, 30, "third.ttf", 100));
+        var fourth = OtherFamily(Evidence(4, 40, "fourth.ttf", 100));
         FontAnalysisSnapshot deep = new(
             [first, second, third, fourth],
             new DirectoryPolicySnapshot(
@@ -212,7 +212,7 @@ public sealed class FontDuplicateAnalyzerTests
                 RetentionFile(30, "third.ttf", 100, 3),
                 RetentionFile(40, "fourth.ttf", 100, 4)
             ]));
-        FontAnalysisSnapshot lightweight = deep with
+        var lightweight = deep with
         {
             Faces =
             [
@@ -226,7 +226,7 @@ public sealed class FontDuplicateAnalyzerTests
             new FontRetentionSelector(),
             TimeProvider.System);
 
-        AnalysisBatch result = await analyzer.AnalyzeAsync(42, null, CancellationToken.None);
+        var result = await analyzer.AnalyzeAsync(42, null, CancellationToken.None);
 
         Assert.Single(source.LoadCalls);
         Assert.Equal([10L, 20L, 30L, 40L], source.LoadCalls[0]);
@@ -239,20 +239,20 @@ public sealed class FontDuplicateAnalyzerTests
         var repository = new InMemoryFontRepository();
         var deepFaces = new List<FontFaceEvidence>();
         var retentionFiles = new List<FontRetentionFile>();
-        for (int group = 0; group < 33; group++)
+        for (var group = 0; group < 33; group++)
         {
-            string family = "GROUP" + group.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            for (int member = 0; member < 2; member++)
+            var family = "GROUP" + group.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            for (var member = 0; member < 2; member++)
             {
                 long id = (group * 2) + member + 1;
-                string path = family + member.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".ttf";
+                var path = family + member.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".ttf";
                 deepFaces.Add(GroupFace(Evidence(id, id, path, 100), family));
                 retentionFiles.Add(RetentionFile(id, path, 100, id));
             }
         }
 
         FontAnalysisSnapshot deep = new(deepFaces, new DirectoryPolicySnapshot(retentionFiles));
-        FontAnalysisSnapshot lightweight = deep with
+        var lightweight = deep with
         {
             Faces =
             [
@@ -267,7 +267,7 @@ public sealed class FontDuplicateAnalyzerTests
             TimeProvider.System);
         var progress = new InlineProgress();
 
-        AnalysisBatch result = await analyzer.AnalyzeAsync(42, progress, CancellationToken.None);
+        var result = await analyzer.AnalyzeAsync(42, progress, CancellationToken.None);
 
         Assert.Contains(progress.Values, value => value is > 0 and < 100);
         Assert.Equal(100, progress.Values[^1]);
@@ -309,8 +309,8 @@ public sealed class FontDuplicateAnalyzerTests
         };
     private static FontAnalysisSnapshot Snapshot()
     {
-        FontFaceEvidence left = Evidence(1, 10, "left.ttf", 100);
-        FontFaceEvidence right = Evidence(2, 20, "right.ttf", 200);
+        var left = Evidence(1, 10, "left.ttf", 100);
+        var right = Evidence(2, 20, "right.ttf", 200);
         return new FontAnalysisSnapshot(
             [left, right],
             new DirectoryPolicySnapshot(
@@ -322,7 +322,7 @@ public sealed class FontDuplicateAnalyzerTests
 
     private static FontFaceEvidence Evidence(long faceId, long fileId, string path, long size)
     {
-        ReadOnlyMemory<byte> glyph = Bytes("glyph");
+        var glyph = Bytes("glyph");
         return new FontFaceEvidence
         {
             FaceId = faceId,
@@ -427,7 +427,7 @@ public sealed class FontDuplicateAnalyzerTests
             CancellationToken cancellationToken)
         {
             RequiredGlyphFaceIds = glyphFaceIds;
-            FontDeepAnalysisEvidence evidence = await LoadFilesAsync(generationId, fileIds, cancellationToken);
+            var evidence = await LoadFilesAsync(generationId, fileIds, cancellationToken);
             return evidence with
             {
                 Faces =

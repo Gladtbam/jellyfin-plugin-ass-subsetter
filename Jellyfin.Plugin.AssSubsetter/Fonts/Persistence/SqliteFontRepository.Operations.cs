@@ -23,7 +23,7 @@ public sealed partial class SqliteFontRepository
         => _database.WriteAsync(
             async (connection, token) =>
             {
-                FontDbContext context = FontDatabase.CreateContext(connection);
+                var context = FontDatabase.CreateContext(connection);
                 await using var scope = context.ConfigureAwait(false);
                 var row = new ScanGenerationRow { Status = 0, CreatedUtc = FormatDate(DateTimeOffset.UtcNow), InputJson = JsonSerializer.Serialize(input), ChangeReasonsJson = JsonSerializer.Serialize(changeReasons) };
                 context.Add(row);
@@ -37,9 +37,9 @@ public sealed partial class SqliteFontRepository
     /// <returns>The published inputs, or null before initialization.</returns>
     public async Task<FontAnalysisInputSnapshot?> GetPublishedAnalysisInputAsync(CancellationToken cancellationToken)
     {
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
-        string? json = await context.Set<ScanGenerationRow>()
+        var json = await context.Set<ScanGenerationRow>()
             .Where(row => context.Set<SchemaInfoRow>().Any(schema => schema.SingletonId == 1 && schema.PublishedGenerationId == row.Id))
             .Select(row => row.InputJson).SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         return json is null ? null : JsonSerializer.Deserialize<FontAnalysisInputSnapshot>(json);
@@ -53,7 +53,7 @@ public sealed partial class SqliteFontRepository
     public async Task<bool> HasCompleteAnalysisAsync(long generationId, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(generationId);
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
         return await context.Set<AnalysisBatchRow>().AnyAsync(row => row.GenerationId == generationId && row.Status == (int)AnalysisBatchStatus.Complete, cancellationToken).ConfigureAwait(false);
     }
@@ -67,11 +67,11 @@ public sealed partial class SqliteFontRepository
     public async Task<string?> LoadReusableDeepEvidenceAsync(FontFileRecord file, string evidenceKey, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(file);
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
-        string modified = file.ModifiedUtc.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
-        byte[] hash = file.Sha256.ToArray();
-        byte[]? payload = await (
+        var modified = file.ModifiedUtc.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+        var hash = file.Sha256.ToArray();
+        var payload = await (
             from evidence in context.Set<FontDeepEvidenceRow>()
             join saved in context.Set<FontFileRow>() on evidence.FileId equals saved.Id
             where saved.PhysicalIdentity == file.PhysicalIdentity && saved.Size == file.Size
@@ -86,9 +86,9 @@ public sealed partial class SqliteFontRepository
     /// <returns>Active immutable requests.</returns>
     public async Task<IReadOnlyList<OperationRequest>> LoadActiveRenameRequestsAsync(CancellationToken cancellationToken)
     {
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
-        List<OperationRequestRow> rows = await context.Set<OperationRequestRow>()
+        var rows = await context.Set<OperationRequestRow>()
             .Where(row => row.OperationKind == (int)FontOperationKind.NormalizeNames && (row.Status == (int)OperationRequestStatus.Pending || row.Status == (int)OperationRequestStatus.Running))
             .OrderBy(row => row.Id).ToListAsync(cancellationToken).ConfigureAwait(false);
         return [.. rows.Select(ToOperationRequest)];
@@ -99,9 +99,9 @@ public sealed partial class SqliteFontRepository
     /// <returns>Saved filename authorizations.</returns>
     public async Task<IReadOnlyList<OperationRequest>> LoadRenameStateRequestsAsync(CancellationToken cancellationToken)
     {
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
-        List<OperationRequestRow> rows = await context.Set<OperationRequestRow>().Where(row => row.OperationKind == (int)FontOperationKind.NormalizeNames)
+        var rows = await context.Set<OperationRequestRow>().Where(row => row.OperationKind == (int)FontOperationKind.NormalizeNames)
             .OrderBy(row => row.Id).ToListAsync(cancellationToken).ConfigureAwait(false);
         return [.. rows.Select(ToOperationRequest)];
     }
@@ -111,9 +111,9 @@ public sealed partial class SqliteFontRepository
     /// <returns>The operation kinds that still need processing.</returns>
     public async Task<IReadOnlyList<FontOperationKind>> LoadPendingOperationKindsAsync(CancellationToken cancellationToken)
     {
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
-        List<int> kinds = await context.Set<OperationRequestRow>().Where(row => row.Status == (int)OperationRequestStatus.Pending)
+        var kinds = await context.Set<OperationRequestRow>().Where(row => row.Status == (int)OperationRequestStatus.Pending)
             .Select(row => row.OperationKind).Distinct().OrderBy(kind => kind).ToListAsync(cancellationToken).ConfigureAwait(false);
         return [.. kinds.Select(kind => (FontOperationKind)kind)];
     }
@@ -123,7 +123,7 @@ public sealed partial class SqliteFontRepository
     /// <returns>The latest completed operation, if any.</returns>
     public async Task<OperationRequest?> GetLatestCompletedAnalysisOperationAsync(CancellationToken cancellationToken)
     {
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
         OperationRequestRow? row = await context.Set<OperationRequestRow>()
             .Where(row => (row.OperationKind == (int)FontOperationKind.Analyze || row.OperationKind == (int)FontOperationKind.RebuildDerivedData)
@@ -140,7 +140,7 @@ public sealed partial class SqliteFontRepository
     public async Task<OperationRequest?> GetOperationRequestAsync(long requestId, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(requestId);
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
         OperationRequestRow? row = await context.Set<OperationRequestRow>().SingleOrDefaultAsync(row => row.Id == requestId, cancellationToken).ConfigureAwait(false);
         return row is null ? null : ToOperationRequest(row);
@@ -155,8 +155,8 @@ public sealed partial class SqliteFontRepository
     public async Task<OperationRequest?> GetOperationRequestByIdempotencyKeyAsync(string idempotencyKey, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
-        string normalizedKey = idempotencyKey.Trim();
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var normalizedKey = idempotencyKey.Trim();
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
         OperationRequestRow? row = await context.Set<OperationRequestRow>().SingleOrDefaultAsync(row => row.IdempotencyKey == normalizedKey, cancellationToken).ConfigureAwait(false);
         return row is null ? null : ToOperationRequest(row);
@@ -176,11 +176,11 @@ public sealed partial class SqliteFontRepository
         return _database.WriteAsync(
             async (connection, token) =>
             {
-                FontDbContext context = FontDatabase.CreateContext(connection);
+                var context = FontDatabase.CreateContext(connection);
                 await using var scope = context.ConfigureAwait(false);
-                string? claimed = request.ClaimedUtc.HasValue ? FormatDate(request.ClaimedUtc.Value) : null;
-                string? completed = request.CompletedUtc.HasValue ? FormatDate(request.CompletedUtc.Value) : null;
-                int changed = await context.Set<OperationRequestRow>().Where(row => row.Id == request.Id).ExecuteUpdateAsync(
+                var claimed = request.ClaimedUtc.HasValue ? FormatDate(request.ClaimedUtc.Value) : null;
+                var completed = request.CompletedUtc.HasValue ? FormatDate(request.CompletedUtc.Value) : null;
+                var changed = await context.Set<OperationRequestRow>().Where(row => row.Id == request.Id).ExecuteUpdateAsync(
                     setters => setters
                     .SetProperty(row => row.Status, (int)request.Status).SetProperty(row => row.ClaimedUtc, claimed)
                     .SetProperty(row => row.CompletedUtc, completed).SetProperty(row => row.Error, request.Error)
@@ -204,7 +204,7 @@ public sealed partial class SqliteFontRepository
         => _database.WriteAsync(
             async (connection, token) =>
             {
-                FontDbContext context = FontDatabase.CreateContext(connection);
+                var context = FontDatabase.CreateContext(connection);
                 await using var scope = context.ConfigureAwait(false);
                 await context.Set<AnalysisBatchRow>().Where(row => row.GenerationId == generationId && row.Status == (int)AnalysisBatchStatus.Complete)
                     .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.Status, (int)AnalysisBatchStatus.Stale), token).ConfigureAwait(false);
@@ -220,7 +220,7 @@ public sealed partial class SqliteFontRepository
         => _database.WriteAsync(
             async (connection, token) =>
             {
-                FontDbContext context = FontDatabase.CreateContext(connection);
+                var context = FontDatabase.CreateContext(connection);
                 await using var scope = context.ConfigureAwait(false);
                 context.Add(new PerformanceSampleRow
                 {
@@ -241,9 +241,9 @@ public sealed partial class SqliteFontRepository
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maximumCount, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(maximumCount, 1000);
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
-        List<PerformanceSampleRow> rows = await context.Set<PerformanceSampleRow>().OrderByDescending(row => row.RecordedUtc).ThenByDescending(row => row.Id)
+        var rows = await context.Set<PerformanceSampleRow>().OrderByDescending(row => row.RecordedUtc).ThenByDescending(row => row.Id)
             .Take(maximumCount).ToListAsync(cancellationToken).ConfigureAwait(false);
         return
         [

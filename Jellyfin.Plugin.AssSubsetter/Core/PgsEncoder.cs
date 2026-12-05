@@ -54,7 +54,7 @@ internal static class PgsEncoder
         ushort compositionNumber)
     {
         // RLE encode the bitmap
-        byte[] rleData = RleEncode(indexedBitmap, objectWidth, objectHeight);
+        var rleData = RleEncode(indexedBitmap, objectWidth, objectHeight);
 
         // PCS - Presentation Composition Segment
         WritePcs(
@@ -131,18 +131,18 @@ internal static class PgsEncoder
 
         // Reserve index 0 for fully transparent
         colorToIndex[0x00000000] = 0;
-        int nextIndex = 1;
+        var nextIndex = 1;
 
-        for (int i = 0; i < width * height; i++)
+        for (var i = 0; i < width * height; i++)
         {
-            uint color = BinaryPrimitives.ReadUInt32BigEndian(rgbaData.AsSpan(i * sizeof(uint)));
+            var color = BinaryPrimitives.ReadUInt32BigEndian(rgbaData.AsSpan(i * sizeof(uint)));
             if ((color & 0xFF) == 0)
             {
                 // Fully transparent pixels keep the zero-initialized index.
                 continue;
             }
 
-            if (!colorToIndex.TryGetValue(color, out byte idx))
+            if (!colorToIndex.TryGetValue(color, out var idx))
             {
                 if (nextIndex >= 256)
                 {
@@ -181,15 +181,15 @@ internal static class PgsEncoder
     {
         using var ms = new MemoryStream();
 
-        for (int y = 0; y < height; y++)
+        for (var y = 0; y < height; y++)
         {
-            int rowStart = y * width;
-            int x = 0;
+            var rowStart = y * width;
+            var x = 0;
 
             while (x < width)
             {
-                byte color = indexedBitmap[rowStart + x];
-                int runLength = 1;
+                var color = indexedBitmap[rowStart + x];
+                var runLength = 1;
 
                 // Count consecutive pixels of same color
                 while (x + runLength < width && indexedBitmap[rowStart + x + runLength] == color && runLength < 16383)
@@ -273,7 +273,7 @@ internal static class PgsEncoder
         // PCS data: 11 bytes base + 8 bytes per composition object
         const int PcsBaseSize = 11;
         const int ObjectEntrySize = 8;
-        int totalSize = PcsBaseSize + ObjectEntrySize;
+        var totalSize = PcsBaseSize + ObjectEntrySize;
 
         WriteSegmentHeader(stream, pts90, SegmentTypePcs, totalSize);
 
@@ -349,8 +349,8 @@ internal static class PgsEncoder
     private static void WritePds(Stream stream, long pts90, uint[] palette)
     {
         // PDS: 2 bytes header + 5 bytes per entry (id, Y, Cb, Cr, A)
-        int entryCount = Math.Min(palette.Length, 256);
-        int pdsSize = 2 + (entryCount * 5);
+        var entryCount = Math.Min(palette.Length, 256);
+        var pdsSize = 2 + (entryCount * 5);
 
         WriteSegmentHeader(stream, pts90, SegmentTypePds, pdsSize);
 
@@ -362,16 +362,16 @@ internal static class PgsEncoder
         stream.Write(header);
 
         Span<byte> entry = stackalloc byte[5];
-        for (int i = 0; i < entryCount; i++)
+        for (var i = 0; i < entryCount; i++)
         {
-            uint rgba = palette[i];
-            byte r = (byte)(rgba >> 24);
-            byte g = (byte)(rgba >> 16);
-            byte b = (byte)(rgba >> 8);
-            byte a = (byte)(rgba & 0xFF);
+            var rgba = palette[i];
+            var r = (byte)(rgba >> 24);
+            var g = (byte)(rgba >> 16);
+            var b = (byte)(rgba >> 8);
+            var a = (byte)(rgba & 0xFF);
 
             // Convert RGB to YCbCr (BT.709)
-            RgbToYcbcr(r, g, b, out byte y, out byte cb, out byte cr);
+            RgbToYcbcr(r, g, b, out var y, out var cb, out var cr);
 
             entry[0] = (byte)i; // Palette entry ID
             entry[1] = y; // Y (luminance)
@@ -386,11 +386,11 @@ internal static class PgsEncoder
     private static void WriteOds(Stream stream, long pts90, int width, int height, byte[] rleData)
     {
         // ODS header: object_id (2) + version (1) + sequence_flag (1) + data_length (3) + width (2) + height (2) = 11
-        int totalDataLength = rleData.Length + 4; // +4 for width(2) + height(2)
+        var totalDataLength = rleData.Length + 4; // +4 for width(2) + height(2)
 
         if (totalDataLength + 7 <= 65535) // Fits in single ODS
         {
-            int odsSize = 7 + totalDataLength; // 4 (obj header) + 3 (data_length) + data
+            var odsSize = 7 + totalDataLength; // 4 (obj header) + 3 (data_length) + data
             WriteSegmentHeader(stream, pts90, SegmentTypeOds, odsSize);
 
             Span<byte> odsHeader = stackalloc byte[11];
@@ -419,8 +419,8 @@ internal static class PgsEncoder
 
     private static void WriteOdsMultiFragment(Stream stream, long pts90, int width, int height, byte[] rleData, int totalDataLength)
     {
-        int offset = 0;
-        bool isFirst = true;
+        var offset = 0;
+        var isFirst = true;
 
         // Allocate outside the loop to avoid CA2014 (stackalloc in loop)
         Span<byte> firstFragHeader = stackalloc byte[11];
@@ -428,16 +428,16 @@ internal static class PgsEncoder
 
         while (offset < rleData.Length)
         {
-            bool isLast = false;
+            var isLast = false;
             int available;
 
             if (isFirst)
             {
                 // First fragment includes width/height (4 bytes) + data_length (3 bytes)
                 available = MaxOdsPayload - 7; // Reserve for obj_header(4) + data_length(3)
-                int chunkSize = Math.Min(available - 4, rleData.Length - offset); // -4 for width+height
+                var chunkSize = Math.Min(available - 4, rleData.Length - offset); // -4 for width+height
 
-                int fragDataSize = 7 + 4 + chunkSize; // obj_header + data_length + width + height + data
+                var fragDataSize = 7 + 4 + chunkSize; // obj_header + data_length + width + height + data
                 isLast = offset + chunkSize >= rleData.Length;
 
                 WriteSegmentHeader(stream, pts90, SegmentTypeOds, fragDataSize);
@@ -462,10 +462,10 @@ internal static class PgsEncoder
             {
                 // Continuation fragments: obj_header(4) only, no data_length/dimensions
                 available = MaxOdsPayload - 4;
-                int chunkSize = Math.Min(available, rleData.Length - offset);
+                var chunkSize = Math.Min(available, rleData.Length - offset);
                 isLast = offset + chunkSize >= rleData.Length;
 
-                int fragDataSize = 4 + chunkSize;
+                var fragDataSize = 4 + chunkSize;
 
                 WriteSegmentHeader(stream, pts90, SegmentTypeOds, fragDataSize);
 
@@ -490,9 +490,9 @@ internal static class PgsEncoder
     private static void RgbToYcbcr(byte r, byte g, byte b, out byte y, out byte cb, out byte cr)
     {
         // BT.709 conversion (limited range)
-        int yVal = (int)(16 + (65.481 * r / 255.0) + (128.553 * g / 255.0) + (24.966 * b / 255.0));
-        int cbVal = (int)(128 + (-37.797 * r / 255.0) + (-74.203 * g / 255.0) + (112.0 * b / 255.0));
-        int crVal = (int)(128 + (112.0 * r / 255.0) + (-93.786 * g / 255.0) + (-18.214 * b / 255.0));
+        var yVal = (int)(16 + (65.481 * r / 255.0) + (128.553 * g / 255.0) + (24.966 * b / 255.0));
+        var cbVal = (int)(128 + (-37.797 * r / 255.0) + (-74.203 * g / 255.0) + (112.0 * b / 255.0));
+        var crVal = (int)(128 + (112.0 * r / 255.0) + (-93.786 * g / 255.0) + (-18.214 * b / 255.0));
 
         y = (byte)Math.Clamp(yVal, 16, 235);
         cb = (byte)Math.Clamp(cbVal, 16, 240);
@@ -503,27 +503,27 @@ internal static class PgsEncoder
     {
         // The full palette is fixed, so an overflow color always maps to the same index.
         overflowMatches ??= [];
-        if (overflowMatches.TryGetValue(targetColor, out byte cachedIndex))
+        if (overflowMatches.TryGetValue(targetColor, out var cachedIndex))
         {
             return cachedIndex;
         }
 
-        byte targetR = (byte)(targetColor >> 24);
-        byte targetG = (byte)(targetColor >> 16);
-        byte targetB = (byte)(targetColor >> 8);
-        byte targetA = (byte)(targetColor & 0xFF);
+        var targetR = (byte)(targetColor >> 24);
+        var targetG = (byte)(targetColor >> 16);
+        var targetB = (byte)(targetColor >> 8);
+        var targetA = (byte)(targetColor & 0xFF);
 
         byte closestIdx = 0;
-        int minDistance = int.MaxValue;
+        var minDistance = int.MaxValue;
 
         foreach (var kvp in colorMap)
         {
-            uint c = kvp.Key;
-            int dr = (byte)(c >> 24) - targetR;
-            int dg = (byte)(c >> 16) - targetG;
-            int db = (byte)(c >> 8) - targetB;
-            int da = (byte)(c & 0xFF) - targetA;
-            int distance = (dr * dr) + (dg * dg) + (db * db) + (da * da);
+            var c = kvp.Key;
+            var dr = (byte)(c >> 24) - targetR;
+            var dg = (byte)(c >> 16) - targetG;
+            var db = (byte)(c >> 8) - targetB;
+            var da = (byte)(c & 0xFF) - targetA;
+            var distance = (dr * dr) + (dg * dg) + (db * db) + (da * da);
 
             if (distance < minDistance)
             {

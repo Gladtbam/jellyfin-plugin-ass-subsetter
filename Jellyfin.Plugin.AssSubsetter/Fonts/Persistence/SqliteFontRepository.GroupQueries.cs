@@ -30,19 +30,19 @@ public sealed partial class SqliteFontRepository
         }
 
         ValidatePage(offset, pageSize);
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
         var transaction = await BeginReadSnapshotAsync(context, cancellationToken).ConfigureAwait(false);
         await using var transactionScope = transaction.ConfigureAwait(false);
 
-        long? batchId = analysisBatchId ?? await PublishedCompleteAnalysisBatches(context)
+        var batchId = analysisBatchId ?? await PublishedCompleteAnalysisBatches(context)
             .Select(batch => (long?)batch.Id).FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         if (batchId is null)
         {
             return new([], 0);
         }
 
-        int? decisionCode = (int?)decision;
+        var decisionCode = (int?)decision;
         var matchingGroups = context.Set<DuplicateGroupRow>().Where(row => row.AnalysisBatchId == batchId);
         if (decisionCode.HasValue)
         {
@@ -50,7 +50,7 @@ public sealed partial class SqliteFontRepository
                 .Any(member => member.DuplicateGroupId == row.Id && member.Decision == decisionCode.Value));
         }
 
-        long count = await matchingGroups.LongCountAsync(cancellationToken).ConfigureAwait(false);
+        var count = await matchingGroups.LongCountAsync(cancellationToken).ConfigureAwait(false);
         if (offset >= count)
         {
             return new([], count);
@@ -91,7 +91,7 @@ public sealed partial class SqliteFontRepository
         long analysisBatchId, long groupId, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(analysisBatchId);
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
         var transaction = await BeginReadSnapshotAsync(context, cancellationToken).ConfigureAwait(false);
         await using var transactionScope = transaction.ConfigureAwait(false);

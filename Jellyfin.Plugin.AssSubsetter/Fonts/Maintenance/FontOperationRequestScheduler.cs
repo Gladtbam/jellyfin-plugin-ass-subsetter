@@ -83,7 +83,7 @@ public sealed class FontOperationRequestScheduler : BackgroundService, IFontOper
             return;
         }
 
-        bool retry = false;
+        var retry = false;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -122,8 +122,8 @@ public sealed class FontOperationRequestScheduler : BackgroundService, IFontOper
     private async Task<bool> SchedulePendingAsync(CancellationToken cancellationToken)
     {
         var kinds = await _repository.LoadPendingOperationKindsAsync(cancellationToken).ConfigureAwait(false);
-        bool pending = false;
-        foreach (FontOperationKind kind in kinds)
+        var pending = false;
+        foreach (var kind in kinds)
         {
             if (kind is not (FontOperationKind.Analyze or FontOperationKind.RebuildDerivedData
                 or FontOperationKind.RefreshRenameCandidates or FontOperationKind.Quarantine or FontOperationKind.Purge
@@ -145,7 +145,7 @@ public sealed class FontOperationRequestScheduler : BackgroundService, IFontOper
                 break;
             }
 
-            FontTaskExecutionResult result = await _executePending(kind, cancellationToken).ConfigureAwait(false);
+            var result = await _executePending(kind, cancellationToken).ConfigureAwait(false);
             if (result.OperationRequestId.HasValue)
             {
                 if (_logger.IsEnabled(LogLevel.Information))

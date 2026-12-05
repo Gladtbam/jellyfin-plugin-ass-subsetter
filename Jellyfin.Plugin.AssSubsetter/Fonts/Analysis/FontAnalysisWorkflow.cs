@@ -109,8 +109,8 @@ public sealed class FontAnalysisWorkflow
         ArgumentNullException.ThrowIfNull(progress);
         var stopwatch = Stopwatch.StartNew();
         LogStage(operationRequestId, "inventory-scan", stopwatch);
-        FontInventoryScanResult scan = await _refresh(new ScaledProgress(progress, 0, 60), forceRebuild, cancellationToken).ConfigureAwait(false);
-        long generationId = scan.GenerationId;
+        var scan = await _refresh(new ScaledProgress(progress, 0, 60), forceRebuild, cancellationToken).ConfigureAwait(false);
+        var generationId = scan.GenerationId;
         if (!scan.HasChanges)
         {
             LogStage(operationRequestId, "validate-reused-inputs", stopwatch);
@@ -156,7 +156,7 @@ public sealed class FontAnalysisWorkflow
         cancellationToken.ThrowIfCancellationRequested();
         progress.Report(60);
         LogStage(operationRequestId, "duplicate-analysis", stopwatch);
-        AnalysisBatch batch = await _analyze(generationId, new ScaledProgress(progress, 60, 85), cancellationToken).ConfigureAwait(false);
+        var batch = await _analyze(generationId, new ScaledProgress(progress, 60, 85), cancellationToken).ConfigureAwait(false);
         if (batch.Status == AnalysisBatchStatus.Complete)
         {
             progress.Report(85);
@@ -195,7 +195,7 @@ public sealed class FontAnalysisWorkflow
                 return;
             }
 
-            double bounded = Math.Clamp(value, 0, 100);
+            var bounded = Math.Clamp(value, 0, 100);
             target.Report(minimum + ((maximum - minimum) * bounded / 100));
         }
     }

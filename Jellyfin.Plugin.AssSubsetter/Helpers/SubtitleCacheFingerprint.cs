@@ -33,23 +33,23 @@ internal static class SubtitleCacheFingerprint
         string fontDependencies = "")
     {
         var source = new FileInfo(sourcePath);
-        string normalizedPath = Path.GetFullPath(sourcePath);
+        var normalizedPath = Path.GetFullPath(sourcePath);
         if (OperatingSystem.IsWindows())
         {
             normalizedPath = normalizedPath.ToUpperInvariant();
         }
 
-        long sourceLength = source.Exists ? source.Length : -1;
-        long lastWriteTicks = source.Exists ? source.LastWriteTimeUtc.Ticks : 0;
+        var sourceLength = source.Exists ? source.Length : -1;
+        var lastWriteTicks = source.Exists ? source.LastWriteTimeUtc.Ticks : 0;
 
-        string supParameters = mode == SubtitleProcessingMode.ConvertToSup
+        var supParameters = mode == SubtitleProcessingMode.ConvertToSup
             ? string.Create(CultureInfo.InvariantCulture, $"{width}\0{height}\0{frameRate}")
             : string.Empty;
-        string canonical = string.Create(
+        var canonical = string.Create(
             CultureInfo.InvariantCulture,
             $"v2\0{normalizedPath}\0{sourceLength}\0{lastWriteTicks}\0{(int)mode}\0{supParameters}\0{fontDependencies}");
 
-        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(canonical));
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(canonical));
         return Convert.ToBase64String(hash, 0, FingerprintByteCount)
             .Replace('+', '-')
             .Replace('/', '_');

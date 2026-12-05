@@ -13,9 +13,9 @@ internal static class FontReportReplacementProjector
 {
     internal static (IReadOnlyList<FontReportItemDto> Rows, IReadOnlySet<FontReportRelation> CoveredRelations) Project(FontReportSnapshot batch)
     {
-        Dictionary<long, FontReportFile> files = batch.Files.ToDictionary(file => file.Id);
+        var files = batch.Files.ToDictionary(file => file.Id);
         var plans = new Dictionary<long, (FontReportGroup Group, FontReportFileDto[] Files)>();
-        foreach (FontReportGroup group in batch.Groups)
+        foreach (var group in batch.Groups)
         {
             if (group.Members.Any(member => !files.ContainsKey(member.FileId)))
             {
@@ -27,14 +27,14 @@ internal static class FontReportReplacementProjector
                 .. group.Members.GroupBy(member => member.FileId)
                     .Select(members =>
                     {
-                        FontReportFile file = files[members.Key];
+                        var file = files[members.Key];
                         HashSet<long> candidates =
                         [
                             .. members
                                 .Where(member => member.Decision == DuplicateGroupMemberDecision.QuarantineCandidate)
                                 .Select(member => member.FaceId)
                         ];
-                        bool wholeFile = file.Faces.Count > 0 && file.Faces.All(face => candidates.Contains(face.Id));
+                        var wholeFile = file.Faces.Count > 0 && file.Faces.All(face => candidates.Contains(face.Id));
                         return new FontReportFileDto(
                             file.Id,
                             file.Path,
@@ -51,19 +51,19 @@ internal static class FontReportReplacementProjector
             }
         }
 
-        ILookup<long, long> groupsByFace = plans.Values
+        var groupsByFace = plans.Values
             .SelectMany(plan => plan.Group.Members.Select(member => (member.FaceId, GroupId: plan.Group.Id)))
             .ToLookup(item => item.FaceId, item => item.GroupId);
         var relationsByGroup = plans.Keys.ToDictionary(id => id, _ => new List<FontReportRelation>());
         var covered = new HashSet<FontReportRelation>();
-        foreach (FontReportRelation relation in batch.Relations)
+        foreach (var relation in batch.Relations)
         {
             if (relation.ReplacementDirection == FontReplacementDirection.None || !IsReplacement(relation.RelationshipKind))
             {
                 continue;
             }
 
-            foreach (long groupId in groupsByFace[relation.LeftFaceId].Intersect(groupsByFace[relation.RightFaceId]))
+            foreach (var groupId in groupsByFace[relation.LeftFaceId].Intersect(groupsByFace[relation.RightFaceId]))
             {
                 relationsByGroup[groupId].Add(relation);
                 covered.Add(relation);

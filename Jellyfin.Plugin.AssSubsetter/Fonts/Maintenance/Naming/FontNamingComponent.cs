@@ -7,9 +7,9 @@ internal static class FontNamingComponent
 {
     internal static string Normalize(string value)
     {
-        for (int position = 0; position < value.Length;)
+        for (var position = 0; position < value.Length;)
         {
-            if (!Rune.TryGetRuneAt(value, position, out Rune rune))
+            if (!Rune.TryGetRuneAt(value, position, out var rune))
             {
                 throw new NamingEvaluationException("invalid-unicode");
             }
@@ -17,7 +17,7 @@ internal static class FontNamingComponent
             position += rune.Utf16SequenceLength;
         }
 
-        string normalized = value.Trim().Normalize(NormalizationForm.FormC);
+        var normalized = value.Trim().Normalize(NormalizationForm.FormC);
         return IsSafe(normalized) ? normalized : FilenameSanitizer.Sanitize(normalized);
     }
 

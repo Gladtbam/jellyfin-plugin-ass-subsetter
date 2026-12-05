@@ -43,15 +43,15 @@ public sealed class FontCacheManager : IDisposable
     internal SubtitleFontDependencies GetSubtitleDependencies(string sourcePath)
     {
         var requests = _subtitleRequests.Get(sourcePath);
-        RuntimeFontIndex snapshot = Volatile.Read(ref _runtimeIndex);
+        var snapshot = Volatile.Read(ref _runtimeIndex);
         var selections = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var request in requests)
         {
-            RuntimeFontFace? face = snapshot.Find(request.Descriptor, _canSelect, request.Characters);
-            string identity = "missing";
+            var face = snapshot.Find(request.Descriptor, _canSelect, request.Characters);
+            var identity = "missing";
             if (face is not null)
             {
-                string hash = face.ContentHash;
+                var hash = face.ContentHash;
                 if (string.IsNullOrEmpty(hash))
                 {
                     // Production SQLite snapshots always project SHA-256. An incomplete
@@ -70,7 +70,7 @@ public sealed class FontCacheManager : IDisposable
 
     internal SubtitleFontDependencyValidation BeginDependencyValidation(SubtitleFontDependencies dependencies)
     {
-        SubtitleFontDependencyValidation? previous = _dependencyValidation.Value;
+        var previous = _dependencyValidation.Value;
         var validation = new SubtitleFontDependencyValidation(dependencies, () => _dependencyValidation.Value = previous);
         _dependencyValidation.Value = validation;
         return validation;
@@ -97,7 +97,7 @@ public sealed class FontCacheManager : IDisposable
                 await restoreFencesAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            IReadOnlyList<RuntimeFontFace> faces = await _repository.LoadPublishedRuntimeFacesAsync(cancellationToken).ConfigureAwait(false);
+            var faces = await _repository.LoadPublishedRuntimeFacesAsync(cancellationToken).ConfigureAwait(false);
             Volatile.Write(ref _runtimeIndex, new RuntimeFontIndex(faces));
         }
         finally
@@ -139,16 +139,16 @@ public sealed class FontCacheManager : IDisposable
                 throw new InvalidOperationException("Publication requires a completed unpersisted analysis.");
             }
 
-            IReadOnlyList<RuntimeFontFace> faces = await _repository.LoadRuntimeFacesAsync(batch.GenerationId, cancellationToken).ConfigureAwait(false);
-            Dictionary<long, FontFaceAnalysisRecord> scores = batch.FaceScores.ToDictionary(face => face.FaceId);
+            var faces = await _repository.LoadRuntimeFacesAsync(batch.GenerationId, cancellationToken).ConfigureAwait(false);
+            var scores = batch.FaceScores.ToDictionary(face => face.FaceId);
             var prepared = new RuntimeFontIndex(
             [
-                .. faces.Select(face => scores.TryGetValue(face.FaceId, out FontFaceAnalysisRecord? score)
+                .. faces.Select(face => scores.TryGetValue(face.FaceId, out var score)
                     ? face with { RetentionScore = score.RetentionScore, IsRuntimePreferred = score.IsRuntimePreferred }
                     : face)
             ]);
             cancellationToken.ThrowIfCancellationRequested();
-            AnalysisBatch published = await _repository.PublishAnalysisAsync(batch, cancellationToken, preparedCandidates).ConfigureAwait(false);
+            var published = await _repository.PublishAnalysisAsync(batch, cancellationToken, preparedCandidates).ConfigureAwait(false);
             Volatile.Write(ref _runtimeIndex, prepared);
             _coordinator.ClearRenameFences();
             return published;
@@ -169,14 +169,14 @@ public sealed class FontCacheManager : IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         while (true)
         {
-            RuntimeFontIndex snapshot = Volatile.Read(ref _runtimeIndex);
-            RuntimeFontFace? face = snapshot.Find(descriptor, _canSelect, requiredCharacters);
+            var snapshot = Volatile.Read(ref _runtimeIndex);
+            var face = snapshot.Find(descriptor, _canSelect, requiredCharacters);
             if (face is null)
             {
                 return null;
             }
 
-            FontFileLease lease = await _coordinator.AcquireReadAsync(face, cancellationToken).ConfigureAwait(false);
+            var lease = await _coordinator.AcquireReadAsync(face, cancellationToken).ConfigureAwait(false);
             if (_canSelect(face) && ReferenceEquals(snapshot, Volatile.Read(ref _runtimeIndex)))
             {
                 return lease;

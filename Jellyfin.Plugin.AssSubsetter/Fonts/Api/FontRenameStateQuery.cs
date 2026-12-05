@@ -35,7 +35,7 @@ public sealed class FontRenameStateQuery
         pageSize = Math.Clamp(pageSize, 1, FontPageLimits.MaximumPageSize);
         var requirements = _candidates.ReadRequirements();
         var result = await _repository.LoadRenameStatePageAsync(status, page, pageSize, requirements, cancellationToken).ConfigureAwait(false);
-        bool current = result.Context.IsCurrent && requirements == _candidates.ReadRequirements();
+        var current = result.Context.IsCurrent && requirements == _candidates.ReadRequirements();
         var state = result.Context.State;
         var context = current && state is not null ? new FontRenameContextDto(state.GenerationId, state.AnalysisBatchId, state.Rules, state.RuleFingerprint) : null;
         var generation = state is null
@@ -48,7 +48,7 @@ public sealed class FontRenameStateQuery
         var rows = result.Items.Select(row => new RenameStateItemDto(row.Key, row.MaintenanceBatchId, row.OperationRequestId, row.GenerationId, row.FileId, row.CanExecute && current, row.CanRollback, ToDto(row.Item))).ToArray();
         var publication = result.Context.Publication;
         var refreshRequirements = _candidates.ReadRequirements();
-        bool canRefresh = publication is not null
+        var canRefresh = publication is not null
             && publication.EvidenceVersion == refreshRequirements.AnalysisEvidenceVersion
             && publication.Input.PolicyFingerprint == refreshRequirements.PolicyFingerprint
             && publication.Input.EvidenceFingerprint == refreshRequirements.EvidenceFingerprint;

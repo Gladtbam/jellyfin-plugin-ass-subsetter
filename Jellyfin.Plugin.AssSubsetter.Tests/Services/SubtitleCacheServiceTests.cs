@@ -54,12 +54,12 @@ public sealed class SubtitleCacheServiceTests : IDisposable
     public async Task GetOrGenerateSubtitleAsync_ShouldReturnCachedFile_WhenCacheHit()
     {
         // Arrange
-        Guid itemId = Guid.NewGuid();
-        string originalAssPath = Path.Join(_tempDataPath, "original.ass");
+        var itemId = Guid.NewGuid();
+        var originalAssPath = Path.Join(_tempDataPath, "original.ass");
         await File.WriteAllTextAsync(originalAssPath, "mock source data", TestContext.Current.CancellationToken);
 
-        string fingerprint = SubtitleCacheFingerprint.Create(originalAssPath, SubtitleProcessingMode.Subsetting);
-        string expectedCachePath = Path.Join(_customCachePath, $"{itemId:N}_{fingerprint}.ass");
+        var fingerprint = SubtitleCacheFingerprint.Create(originalAssPath, SubtitleProcessingMode.Subsetting);
+        var expectedCachePath = Path.Join(_customCachePath, $"{itemId:N}_{fingerprint}.ass");
 
         await File.WriteAllTextAsync(expectedCachePath, "mock cache data", TestContext.Current.CancellationToken);
 
@@ -75,11 +75,11 @@ public sealed class SubtitleCacheServiceTests : IDisposable
     [Fact]
     public async Task GetOrGenerateSubtitleAsync_ShouldNotReuseCache_WhenSourceChanges()
     {
-        Guid itemId = Guid.NewGuid();
-        string originalAssPath = Path.Join(_tempDataPath, "changing.ass");
+        var itemId = Guid.NewGuid();
+        var originalAssPath = Path.Join(_tempDataPath, "changing.ass");
         await File.WriteAllTextAsync(originalAssPath, "first source version", TestContext.Current.CancellationToken);
-        string oldFingerprint = SubtitleCacheFingerprint.Create(originalAssPath, SubtitleProcessingMode.Subsetting);
-        string oldCachePath = Path.Join(_customCachePath, $"{itemId:N}_{oldFingerprint}.ass");
+        var oldFingerprint = SubtitleCacheFingerprint.Create(originalAssPath, SubtitleProcessingMode.Subsetting);
+        var oldCachePath = Path.Join(_customCachePath, $"{itemId:N}_{oldFingerprint}.ass");
         await File.WriteAllTextAsync(oldCachePath, "old cache data", TestContext.Current.CancellationToken);
 
         await File.AppendAllTextAsync(originalAssPath, " with changed metadata", TestContext.Current.CancellationToken);
@@ -95,16 +95,16 @@ public sealed class SubtitleCacheServiceTests : IDisposable
     public async Task GetOrGenerateSubtitleAsync_ShouldRunLRUEviction_WhenQuotaExceeded()
     {
         // Arrange
-        string cacheFileDir = _cacheService.CacheFolderPath;
+        var cacheFileDir = _cacheService.CacheFolderPath;
         _config.MaxCacheSizeMB = 1;
 
         var oldId1 = Guid.NewGuid();
         var oldId2 = Guid.NewGuid();
 
-        string oldFilePath1 = Path.Join(cacheFileDir, $"{oldId1:N}_old1.ass");
-        string oldFilePath2 = Path.Join(cacheFileDir, $"{oldId2:N}_old2.ass");
+        var oldFilePath1 = Path.Join(cacheFileDir, $"{oldId1:N}_old1.ass");
+        var oldFilePath2 = Path.Join(cacheFileDir, $"{oldId2:N}_old2.ass");
 
-        byte[] bigBuffer = new byte[600 * 1024]; // 600KB
+        var bigBuffer = new byte[600 * 1024]; // 600KB
         await File.WriteAllBytesAsync(oldFilePath1, bigBuffer, TestContext.Current.CancellationToken);
 
         File.SetLastAccessTime(oldFilePath1, DateTime.Now.AddMinutes(-5));
@@ -114,7 +114,7 @@ public sealed class SubtitleCacheServiceTests : IDisposable
 
 
         var newId = Guid.NewGuid();
-        string originalPath = Path.Join(_tempDataPath, "new_original.ass");
+        var originalPath = Path.Join(_tempDataPath, "new_original.ass");
         await File.WriteAllTextAsync(originalPath, "short subtitle lines", TestContext.Current.CancellationToken);
 
         // Act
@@ -129,9 +129,9 @@ public sealed class SubtitleCacheServiceTests : IDisposable
     public async Task GetOrGenerateSubtitleAsync_ShouldGenerateAndCacheMks()
     {
         _config.SubtitleMode = SubtitleProcessingMode.GenerateMks;
-        string originalAssPath = Path.Join(_tempDataPath, "mks-source.ass");
+        var originalAssPath = Path.Join(_tempDataPath, "mks-source.ass");
         await File.WriteAllTextAsync(originalAssPath, "Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Text", TestContext.Current.CancellationToken);
-        int invocationCount = 0;
+        var invocationCount = 0;
         var muxer = new MksMuxer(
             NullLogger<MksMuxer>.Instance,
             () => "ffmpeg",
@@ -142,7 +142,7 @@ public sealed class SubtitleCacheServiceTests : IDisposable
                 return 0;
             });
         using var service = new SubtitleCacheService(() => _config, _assProcessor, null, muxer, _customCachePath, NullLogger<SubtitleCacheService>.Instance);
-        Guid itemId = Guid.NewGuid();
+        var itemId = Guid.NewGuid();
 
         var first = await service.GetOrGenerateSubtitleAsync(itemId, originalAssPath, cancellationToken: TestContext.Current.CancellationToken);
         var second = await service.GetOrGenerateSubtitleAsync(itemId, originalAssPath, cancellationToken: TestContext.Current.CancellationToken);
@@ -161,7 +161,7 @@ public sealed class SubtitleCacheServiceTests : IDisposable
     {
         _config.SubtitleMode = SubtitleProcessingMode.GenerateMks;
         _config.FallbackToOriginalOnError = fallbackEnabled;
-        string originalAssPath = Path.Join(_tempDataPath, "failed-mks.ass");
+        var originalAssPath = Path.Join(_tempDataPath, "failed-mks.ass");
         await File.WriteAllTextAsync(originalAssPath, "Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,Text", TestContext.Current.CancellationToken);
         var muxer = new MksMuxer(NullLogger<MksMuxer>.Instance, () => "ffmpeg", (_, _) => Task.FromResult(1));
         using var service = new SubtitleCacheService(() => _config, _assProcessor, null, muxer, _customCachePath, NullLogger<SubtitleCacheService>.Instance);
@@ -180,7 +180,7 @@ public sealed class SubtitleCacheServiceTests : IDisposable
     {
         _config.SubtitleMode = SubtitleProcessingMode.GenerateMks;
         _config.FallbackToOriginalOnError = fallbackEnabled;
-        string originalAssPath = Path.Join(_tempDataPath, "cancelled-mks.ass");
+        var originalAssPath = Path.Join(_tempDataPath, "cancelled-mks.ass");
         await File.WriteAllTextAsync(originalAssPath, "plain", TestContext.Current.CancellationToken);
         using var service = new SubtitleCacheService(() => _config, _assProcessor, null, null, _customCachePath, NullLogger<SubtitleCacheService>.Instance);
         using var cts = new CancellationTokenSource();
@@ -195,13 +195,13 @@ public sealed class SubtitleCacheServiceTests : IDisposable
     [Fact]
     public async Task GetOrGenerateSubtitleAsync_ShouldReplaceEmptyMks()
     {
-        CancellationToken token = TestContext.Current.CancellationToken;
+        var token = TestContext.Current.CancellationToken;
         _config.SubtitleMode = SubtitleProcessingMode.GenerateMks;
-        string source = Path.Join(_tempDataPath, "empty-cache-source.ass");
+        var source = Path.Join(_tempDataPath, "empty-cache-source.ass");
         await File.WriteAllTextAsync(source, "plain", token);
-        Guid itemId = Guid.NewGuid();
-        string fingerprint = SubtitleCacheFingerprint.Create(source, _config.SubtitleMode);
-        string output = Path.Join(_customCachePath, $"{itemId:N}_{fingerprint}.mks");
+        var itemId = Guid.NewGuid();
+        var fingerprint = SubtitleCacheFingerprint.Create(source, _config.SubtitleMode);
+        var output = Path.Join(_customCachePath, $"{itemId:N}_{fingerprint}.mks");
         await File.WriteAllBytesAsync(output, [], token);
         var muxer = new MksMuxer(NullLogger<MksMuxer>.Instance, () => "ffmpeg", async (startInfo, ct) =>
         {
@@ -222,9 +222,9 @@ public sealed class SubtitleCacheServiceTests : IDisposable
     [InlineData(true)]
     public async Task ConcurrentMksRequestsShareGenerationAndRecheckBeforePreparing(bool editSource)
     {
-        CancellationToken token = TestContext.Current.CancellationToken;
+        var token = TestContext.Current.CancellationToken;
         _config.SubtitleMode = SubtitleProcessingMode.GenerateMks;
-        string source = Path.Join(_tempDataPath, "shared-mks.ass");
+        var source = Path.Join(_tempDataPath, "shared-mks.ass");
         await File.WriteAllTextAsync(source, "plain", token);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var proceed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -243,7 +243,7 @@ public sealed class SubtitleCacheServiceTests : IDisposable
             return 0;
         });
         using var service = new SubtitleCacheService(config, processor.Object, null, muxer, _customCachePath, NullLogger<SubtitleCacheService>.Instance);
-        Guid itemId = Guid.NewGuid();
+        var itemId = Guid.NewGuid();
         var first = service.GetOrGenerateSubtitleAsync(itemId, source, cancellationToken: token);
         Task<SubtitleResult> second;
         try
@@ -273,14 +273,14 @@ public sealed class SubtitleCacheServiceTests : IDisposable
     public async Task GetOrGenerateSubtitleAsync_ShouldEvictOldMks_WhenQuotaExceeded()
     {
         _config.MaxCacheSizeMB = 1;
-        string oldMks = Path.Join(_customCachePath, "old.mks");
-        string newerAss = Path.Join(_customCachePath, "newer.ass");
+        var oldMks = Path.Join(_customCachePath, "old.mks");
+        var newerAss = Path.Join(_customCachePath, "newer.ass");
         await File.WriteAllBytesAsync(oldMks, new byte[600 * 1024], TestContext.Current.CancellationToken);
         await File.WriteAllBytesAsync(newerAss, new byte[600 * 1024], TestContext.Current.CancellationToken);
         File.SetLastAccessTime(oldMks, DateTime.Now.AddMinutes(-5));
         File.SetLastAccessTime(newerAss, DateTime.Now.AddMinutes(-1));
 
-        string source = Path.Join(_tempDataPath, "quota.ass");
+        var source = Path.Join(_tempDataPath, "quota.ass");
         await File.WriteAllTextAsync(source, "plain", TestContext.Current.CancellationToken);
         await _cacheService.GetOrGenerateSubtitleAsync(Guid.NewGuid(), source, cancellationToken: TestContext.Current.CancellationToken);
 
@@ -294,9 +294,9 @@ public sealed class SubtitleCacheServiceTests : IDisposable
     [InlineData(".MKS")]
     public async Task QuotaEvictionPreservesUnmanagedFilesAndNewerEntries(string extension)
     {
-        string oldest = Path.Join(_customCachePath, "oldest" + extension);
-        string newest = Path.Join(_customCachePath, "newest.ass");
-        string unmanaged = Path.Join(_customCachePath, "keep.tmp");
+        var oldest = Path.Join(_customCachePath, "oldest" + extension);
+        var newest = Path.Join(_customCachePath, "newest.ass");
+        var unmanaged = Path.Join(_customCachePath, "keep.tmp");
         await File.WriteAllBytesAsync(oldest, new byte[600 * 1024], TestContext.Current.CancellationToken);
         await File.WriteAllBytesAsync(newest, new byte[600 * 1024], TestContext.Current.CancellationToken);
         await File.WriteAllBytesAsync(unmanaged, new byte[2 * 1024 * 1024], TestContext.Current.CancellationToken);
@@ -304,7 +304,7 @@ public sealed class SubtitleCacheServiceTests : IDisposable
         File.SetLastAccessTimeUtc(newest, DateTime.UtcNow.AddHours(-1));
         File.SetLastAccessTimeUtc(unmanaged, DateTime.UtcNow.AddDays(-1));
 
-        string source = Path.Join(_tempDataPath, "eviction.ass");
+        var source = Path.Join(_tempDataPath, "eviction.ass");
         await File.WriteAllTextAsync(source, "plain", TestContext.Current.CancellationToken);
         await _cacheService.GetOrGenerateSubtitleAsync(Guid.NewGuid(), source, cancellationToken: TestContext.Current.CancellationToken);
 
@@ -316,10 +316,10 @@ public sealed class SubtitleCacheServiceTests : IDisposable
     [Fact]
     public async Task RestartedCacheServiceSharesOneQuotaScanAcrossConcurrentMisses()
     {
-        CancellationToken token = TestContext.Current.CancellationToken;
-        string source = Path.Join(_tempDataPath, "cache-restart.ass");
+        var token = TestContext.Current.CancellationToken;
+        var source = Path.Join(_tempDataPath, "cache-restart.ass");
         await File.WriteAllTextAsync(source, "plain", token);
-        Guid originalId = Guid.NewGuid();
+        var originalId = Guid.NewGuid();
         var existing = await _cacheService.GetOrGenerateSubtitleAsync(originalId, source, cancellationToken: token);
         _cacheService.Dispose();
         var logger = new QuotaScanLogger();
@@ -339,17 +339,17 @@ public sealed class SubtitleCacheServiceTests : IDisposable
     [Fact]
     public async Task QuotaEvictionUsesPublishedSizeAndKeepsUnfinishedOutputs()
     {
-        CancellationToken token = TestContext.Current.CancellationToken;
-        string oldest = Path.Join(_customCachePath, "older.ass");
-        string newer = Path.Join(_customCachePath, "newer.sup");
-        string unfinished = Path.Join(_customCachePath, $"cache.{Guid.NewGuid():N}.partial.mks");
+        var token = TestContext.Current.CancellationToken;
+        var oldest = Path.Join(_customCachePath, "older.ass");
+        var newer = Path.Join(_customCachePath, "newer.sup");
+        var unfinished = Path.Join(_customCachePath, $"cache.{Guid.NewGuid():N}.partial.mks");
         await File.WriteAllBytesAsync(oldest, new byte[250 * 1024], token);
         await File.WriteAllBytesAsync(newer, new byte[300 * 1024], token);
         await File.WriteAllBytesAsync(unfinished, new byte[800 * 1024], token);
         File.SetLastAccessTimeUtc(unfinished, DateTime.UtcNow.AddHours(-3));
         File.SetLastAccessTimeUtc(oldest, DateTime.UtcNow.AddHours(-2));
         File.SetLastAccessTimeUtc(newer, DateTime.UtcNow.AddHours(-1));
-        string source = Path.Join(_tempDataPath, "large-cache-output.ass");
+        var source = Path.Join(_tempDataPath, "large-cache-output.ass");
         await File.WriteAllTextAsync(source, "plain", token);
         Func<PluginConfiguration> config = () => _config;
         var processor = new Mock<AssProcessor>(config, _fontCache.Manager, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
@@ -369,13 +369,13 @@ public sealed class SubtitleCacheServiceTests : IDisposable
     [Fact]
     public async Task QuotaSerializesConcurrentPublicationUsingCompletedFileSizes()
     {
-        CancellationToken token = TestContext.Current.CancellationToken;
+        var token = TestContext.Current.CancellationToken;
         _config.SubtitleMode = SubtitleProcessingMode.GenerateMks;
-        string source = Path.Join(_tempDataPath, "concurrent-mux.ass");
+        var source = Path.Join(_tempDataPath, "concurrent-mux.ass");
         await File.WriteAllTextAsync(source, "plain", token);
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        int stagedOutputs = 0;
+        var stagedOutputs = 0;
         var muxer = new MksMuxer(NullLogger<MksMuxer>.Instance, () => "ffmpeg", async (startInfo, ct) =>
         {
             await File.WriteAllBytesAsync(startInfo.ArgumentList[^1], new byte[600 * 1024], ct);
@@ -400,7 +400,7 @@ public sealed class SubtitleCacheServiceTests : IDisposable
         }
 
         await Task.WhenAll(first, second);
-        FileInfo published = Assert.Single(new DirectoryInfo(_customCachePath).GetFiles("*.mks"));
+        var published = Assert.Single(new DirectoryInfo(_customCachePath).GetFiles("*.mks"));
         Assert.DoesNotContain(".partial.", published.Name, StringComparison.Ordinal);
         Assert.Equal(600 * 1024, published.Length);
     }
@@ -408,10 +408,10 @@ public sealed class SubtitleCacheServiceTests : IDisposable
     [Fact]
     public async Task QuotaRefreshCountsExternalWritesAndUsesLatestAccessTimes()
     {
-        CancellationToken token = TestContext.Current.CancellationToken;
-        string touched = Path.Join(_customCachePath, "touched.ass");
+        var token = TestContext.Current.CancellationToken;
+        var touched = Path.Join(_customCachePath, "touched.ass");
         await File.WriteAllBytesAsync(touched, new byte[400 * 1024], token);
-        DateTime now = DateTime.UtcNow;
+        var now = DateTime.UtcNow;
         File.SetLastAccessTimeUtc(touched, now.AddHours(-3));
         var clock = new QuotaTimeProvider();
         var logger = new QuotaScanLogger();
@@ -419,7 +419,7 @@ public sealed class SubtitleCacheServiceTests : IDisposable
         const long Limit = 1024 * 1024;
         quota.EnsureCapacity(0, Limit);
 
-        string external = Path.Join(_customCachePath, "added-externally.sup");
+        var external = Path.Join(_customCachePath, "added-externally.sup");
         await File.WriteAllBytesAsync(external, new byte[700 * 1024], token);
         File.SetLastAccessTimeUtc(external, now.AddHours(-2));
         File.SetLastAccessTimeUtc(touched, now);

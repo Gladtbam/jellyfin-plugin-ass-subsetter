@@ -8,7 +8,7 @@ public sealed class OpenTypeFontReaderTests
     [Fact]
     public void Read_ShouldRejectTableOutsideFileBounds()
     {
-        byte[] corrupt = TestFontBuilder.Sfnt()
+        var corrupt = TestFontBuilder.Sfnt()
             .WithTable("name", [1, 2, 3, 4])
             .BuildWithOutOfBoundsTable("name");
 
@@ -18,10 +18,10 @@ public sealed class OpenTypeFontReaderTests
     [Fact]
     public void Read_ShouldExposeEveryTtcFaceWithItsOriginalIndex()
     {
-        byte[] first = TestFontBuilder.Sfnt().WithTable("name", [1]).Build();
-        byte[] second = TestFontBuilder.Sfnt().WithTable("name", [2]).Build();
+        var first = TestFontBuilder.Sfnt().WithTable("name", [1]).Build();
+        var second = TestFontBuilder.Sfnt().WithTable("name", [2]).Build();
 
-        OpenTypeContainer container = OpenTypeFontReader.Read(TestFontBuilder.Collection(first, second));
+        var container = OpenTypeFontReader.Read(TestFontBuilder.Collection(first, second));
 
         Assert.Equal([0, 1], container.Faces.Select(face => face.FaceIndex));
         Assert.Equal([1, 2], container.Faces.Select(face => face.Tables[OpenTypeTag.FromString("name")].Data.Span[0]));
@@ -30,7 +30,7 @@ public sealed class OpenTypeFontReaderTests
     [Fact]
     public void Read_ShouldRejectUnsupportedScalerSignature()
     {
-        byte[] font = TestFontBuilder.Sfnt().WithTable("name", [1]).Build();
+        var font = TestFontBuilder.Sfnt().WithTable("name", [1]).Build();
         font[0] = 0xde;
         font[1] = 0xad;
         font[2] = 0xbe;

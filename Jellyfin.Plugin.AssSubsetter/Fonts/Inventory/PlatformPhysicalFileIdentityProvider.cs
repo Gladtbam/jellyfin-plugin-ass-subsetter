@@ -19,14 +19,14 @@ public sealed class PlatformPhysicalFileIdentityProvider : IPhysicalFileIdentity
         {
             if (OperatingSystem.IsWindows())
             {
-                using SafeFileHandle handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                return GetFileInformationByHandle(handle, out ByHandleFileInformation information) ? information._numberOfLinks : null;
+                using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                return GetFileInformationByHandle(handle, out var information) ? information._numberOfLinks : null;
             }
 
             if (OperatingSystem.IsLinux())
             {
                 const uint LinkCountMask = 0x00000004;
-                return Statx(AtFileDescriptorCurrentWorkingDirectory, path, 0, LinkCountMask, out StatxBuffer information) == 0
+                return Statx(AtFileDescriptorCurrentWorkingDirectory, path, 0, LinkCountMask, out var information) == 0
                     && (information._mask & LinkCountMask) != 0
                         ? information._numberOfLinks
                         : null;
@@ -47,10 +47,10 @@ public sealed class PlatformPhysicalFileIdentityProvider : IPhysicalFileIdentity
     {
         if (OperatingSystem.IsWindows())
         {
-            using SafeFileHandle handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            if (GetFileInformationByHandle(handle, out ByHandleFileInformation information))
+            using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (GetFileInformationByHandle(handle, out var information))
             {
-                ulong fileIndex = ((ulong)information._fileIndexHigh << 32) | information._fileIndexLow;
+                var fileIndex = ((ulong)information._fileIndexHigh << 32) | information._fileIndexLow;
                 return $"win:{information._volumeSerialNumber:x8}:{fileIndex:x16}";
             }
         }

@@ -20,8 +20,8 @@ public class SemanticTableBenchmarks
     [SuppressMessage("Security", "CA5394:Do not use insecure randomness", Justification = "A fixed seed makes synthetic benchmark data reproducible.")]
     public void Setup()
     {
-        uint tag = OpenTypeTag.FromString("GPOS");
-        byte[] data = new byte[TableBytes];
+        var tag = OpenTypeTag.FromString("GPOS");
+        var data = new byte[TableBytes];
         new Random(42).NextBytes(data);
         _face = new OpenTypeFace(0, 0, 0x10000, new Dictionary<uint, OpenTypeTable>
         {

@@ -45,7 +45,7 @@ public sealed class FontOperationRequestStore
             throw new ArgumentException("Filename execution requires server-computed authorization.", nameof(kind));
         }
 
-        string payloadJson = FontOperationRequestPayloadCodec.CreateSelectionJson(batchId, selectedFileIds);
+        var payloadJson = FontOperationRequestPayloadCodec.CreateSelectionJson(batchId, selectedFileIds);
         var request = new OperationRequest
         {
             Kind = kind,
@@ -55,7 +55,7 @@ public sealed class FontOperationRequestStore
             RequestJson = payloadJson,
             CreatedUtc = _timeProvider.GetUtcNow()
         };
-        OperationRequest persisted = await _repository.CreateOperationRequestAsync(request, cancellationToken).ConfigureAwait(false);
+        var persisted = await _repository.CreateOperationRequestAsync(request, cancellationToken).ConfigureAwait(false);
         if (persisted.Kind != request.Kind || !string.Equals(persisted.RequestJson, request.RequestJson, StringComparison.Ordinal))
         {
             throw new InvalidOperationException("The idempotency key already identifies a different immutable request.");
@@ -82,7 +82,7 @@ public sealed class FontOperationRequestStore
             RequestJson = FontOperationRequestPayloadCodec.CreateRenameExecutionJson(payload),
             CreatedUtc = _timeProvider.GetUtcNow()
         };
-        OperationRequest persisted = await _repository.CreateOperationRequestAsync(request, cancellationToken).ConfigureAwait(false);
+        var persisted = await _repository.CreateOperationRequestAsync(request, cancellationToken).ConfigureAwait(false);
         if (persisted.Kind != request.Kind || persisted.RequestJson != request.RequestJson)
         {
             throw new InvalidOperationException("The idempotency key already identifies a different immutable request.");
@@ -109,8 +109,8 @@ public sealed class FontOperationRequestStore
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
-        string payloadJson = FontOperationRequestPayloadCodec.CreateSelectionJson(batchId, selectedFileIds);
-        OperationRequest? existing = await _repository.GetOperationRequestByIdempotencyKeyAsync(idempotencyKey.Trim(), cancellationToken).ConfigureAwait(false);
+        var payloadJson = FontOperationRequestPayloadCodec.CreateSelectionJson(batchId, selectedFileIds);
+        var existing = await _repository.GetOperationRequestByIdempotencyKeyAsync(idempotencyKey.Trim(), cancellationToken).ConfigureAwait(false);
         if (existing is null)
         {
             return null;
@@ -149,7 +149,7 @@ public sealed class FontOperationRequestStore
             RequestJson = "{}",
             CreatedUtc = _timeProvider.GetUtcNow()
         };
-        OperationRequest persisted = await _repository.CreateOperationRequestAsync(request, cancellationToken).ConfigureAwait(false);
+        var persisted = await _repository.CreateOperationRequestAsync(request, cancellationToken).ConfigureAwait(false);
         if (persisted.Kind != request.Kind || !string.Equals(persisted.RequestJson, request.RequestJson, StringComparison.Ordinal))
         {
             throw new InvalidOperationException("The idempotency key already identifies a different immutable request.");

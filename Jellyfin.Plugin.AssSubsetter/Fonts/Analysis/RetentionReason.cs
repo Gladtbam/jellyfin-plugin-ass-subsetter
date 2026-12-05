@@ -64,7 +64,7 @@ public sealed record RetentionReason(string? Code, long? ReplacementFileId, stri
     public static RetentionReason FromText(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        foreach (RetentionReason reason in (ReadOnlySpan<RetentionReason>)[Quality, ProtectedDirectory, LinkedPath, IncompleteEvidence, NoMaintenanceLease])
+        foreach (var reason in (ReadOnlySpan<RetentionReason>)[Quality, ProtectedDirectory, LinkedPath, IncompleteEvidence, NoMaintenanceLease])
         {
             if (string.Equals(reason.Text, text, StringComparison.Ordinal))
             {
@@ -73,7 +73,7 @@ public sealed record RetentionReason(string? Code, long? ReplacementFileId, stri
         }
 
         if (text.StartsWith(DirectReplacementPrefix, StringComparison.Ordinal)
-            && long.TryParse(text.AsSpan(DirectReplacementPrefix.Length).TrimEnd('.'), NumberStyles.None, CultureInfo.InvariantCulture, out long fileId)
+            && long.TryParse(text.AsSpan(DirectReplacementPrefix.Length).TrimEnd('.'), NumberStyles.None, CultureInfo.InvariantCulture, out var fileId)
             && DirectReplacement(fileId) is { } replacement
             && string.Equals(replacement.Text, text, StringComparison.Ordinal))
         {

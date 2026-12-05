@@ -126,7 +126,7 @@ public sealed class FontManagementController : ControllerBase
     [HttpGet("analysis-batches/{analysisBatchId:long}/groups/{groupId:long}")]
     public async Task<ActionResult<FontGroupDetailDto>> GetGroupDetailAsync(long analysisBatchId, long groupId, CancellationToken cancellationToken)
     {
-        FontGroupDetailDto? detail = await _query.GetGroupDetailAsync(analysisBatchId, groupId, cancellationToken).ConfigureAwait(false);
+        var detail = await _query.GetGroupDetailAsync(analysisBatchId, groupId, cancellationToken).ConfigureAwait(false);
         return detail is null ? NotFound() : detail;
     }
 
@@ -164,7 +164,7 @@ public sealed class FontManagementController : ControllerBase
     [HttpGet("quarantine/batches/{batchId:long}/items")]
     public async Task<ActionResult<IReadOnlyList<QuarantineItemDto>>> GetQuarantineItemsAsync(long batchId, CancellationToken cancellationToken)
     {
-        IReadOnlyList<QuarantineItemDto>? items = await _query.GetQuarantineItemsAsync(batchId, cancellationToken).ConfigureAwait(false);
+        var items = await _query.GetQuarantineItemsAsync(batchId, cancellationToken).ConfigureAwait(false);
         return items is null ? NotFound() : Ok(items);
     }
 
@@ -194,7 +194,7 @@ public sealed class FontManagementController : ControllerBase
     [HttpGet("rename/batches/{batchId:long}/items")]
     public async Task<ActionResult<IReadOnlyList<RenameItemDto>>> GetRenameBatchItemsAsync(long batchId, CancellationToken cancellationToken)
     {
-        MaintenanceBatch? batch = await _repository.GetMaintenanceBatchAsync(batchId, cancellationToken).ConfigureAwait(false);
+        var batch = await _repository.GetMaintenanceBatchAsync(batchId, cancellationToken).ConfigureAwait(false);
         return batch is null || batch.Kind is not FontOperationKind.NormalizeNames and not FontOperationKind.RollbackNames ? NotFound() : Ok(batch.RenameItems.Select(item => ToRenameItemDto(item.FileId, item.Evidence, item.OldPath, item.NewPath, item.SourceRoot, item.NamingEvidence, item.CollisionFingerprint, item.Status, item.Error)).ToArray());
     }
 
@@ -208,14 +208,14 @@ public sealed class FontManagementController : ControllerBase
     [HttpGet("rename/batches/{batchId:long}/directories")]
     public async Task<ActionResult<IReadOnlyList<RenameDirectoryDto>>> GetRenameDirectoriesAsync(long batchId, CancellationToken cancellationToken)
     {
-        MaintenanceBatch? batch = await _repository.GetMaintenanceBatchAsync(batchId, cancellationToken).ConfigureAwait(false);
+        var batch = await _repository.GetMaintenanceBatchAsync(batchId, cancellationToken).ConfigureAwait(false);
         if (batch is null || batch.Kind is not FontOperationKind.NormalizeNames and not FontOperationKind.RollbackNames)
         {
             return NotFound();
         }
 
-        using JsonDocument summary = JsonDocument.Parse(batch.SummaryJson);
-        IReadOnlyList<RenameDirectoryRecord> records = summary.RootElement.TryGetProperty("Directories", out JsonElement directories)
+        using var summary = JsonDocument.Parse(batch.SummaryJson);
+        IReadOnlyList<RenameDirectoryRecord> records = summary.RootElement.TryGetProperty("Directories", out var directories)
             ? JsonSerializer.Deserialize<List<RenameDirectoryRecord>>(directories.GetRawText()) ?? []
             : [];
         return Ok(records.Select(record => new RenameDirectoryDto(record.Path, record.Action.ToString(), record.Status.ToString(), record.Error)).ToArray());
@@ -249,7 +249,7 @@ public sealed class FontManagementController : ControllerBase
     [HttpGet("operations/{requestId:long}")]
     public async Task<ActionResult<OperationRequestDto>> GetOperationAsync(long requestId, CancellationToken cancellationToken)
     {
-        OperationRequestDto? request = await _query.GetOperationAsync(requestId, cancellationToken).ConfigureAwait(false);
+        var request = await _query.GetOperationAsync(requestId, cancellationToken).ConfigureAwait(false);
         return request is null ? NotFound() : request;
     }
 
@@ -260,7 +260,7 @@ public sealed class FontManagementController : ControllerBase
     [HttpGet("export")]
     public async Task<IActionResult> ExportAsync(long analysisBatchId, CancellationToken cancellationToken)
     {
-        AnalysisBatch? batch = await _repository.GetAnalysisBatchAsync(analysisBatchId, cancellationToken).ConfigureAwait(false);
+        var batch = await _repository.GetAnalysisBatchAsync(analysisBatchId, cancellationToken).ConfigureAwait(false);
         return batch is null
             ? NotFound()
             : File(JsonSerializer.SerializeToUtf8Bytes(batch), "application/json", $"font-analysis-{analysisBatchId}.json");
@@ -316,7 +316,7 @@ public sealed class FontManagementController : ControllerBase
 
         try
         {
-            OperationRequest? existing = await _requestStore.FindMatchingAsync(FontOperationKind.Quarantine, request.BatchId, request.SelectedFileIds, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
+            var existing = await _requestStore.FindMatchingAsync(FontOperationKind.Quarantine, request.BatchId, request.SelectedFileIds, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
             if (existing is not null)
             {
                 _operationDispatcher.Signal();
@@ -332,7 +332,7 @@ public sealed class FontManagementController : ControllerBase
             return Conflict(new { error = exception.Message });
         }
 
-        AnalysisBatch? batch = await GetCurrentAnalysisAsync(request.BatchId, cancellationToken).ConfigureAwait(false);
+        var batch = await GetCurrentAnalysisAsync(request.BatchId, cancellationToken).ConfigureAwait(false);
         if (batch is null || !IsVerifiedSelection(batch, request.SelectedFileIds))
         {
             return Conflict(new { error = "The selected analysis batch or file selection is missing, invalid, or stale." });
@@ -354,10 +354,10 @@ public sealed class FontManagementController : ControllerBase
             return Conflict(new { error = "All verified quarantine candidates require explicit confirmation." });
         }
 
-        AnalysisBatch? batch = request.BatchId > 0
+        var batch = request.BatchId > 0
             ? await _repository.GetAnalysisBatchAsync(request.BatchId, cancellationToken).ConfigureAwait(false)
             : null;
-        long[] candidates = batch?.Groups.SelectMany(group => group.Members)
+        var candidates = batch?.Groups.SelectMany(group => group.Members)
             .Where(member => member.Decision == DuplicateGroupMemberDecision.QuarantineCandidate)
             .Select(member => member.FileId)
             .Distinct()
@@ -370,7 +370,7 @@ public sealed class FontManagementController : ControllerBase
 
         try
         {
-            OperationRequest? existing = await _requestStore.FindMatchingAsync(FontOperationKind.Quarantine, request.BatchId, candidates, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
+            var existing = await _requestStore.FindMatchingAsync(FontOperationKind.Quarantine, request.BatchId, candidates, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
             if (existing is not null)
             {
                 _operationDispatcher.Signal();
@@ -418,7 +418,7 @@ public sealed class FontManagementController : ControllerBase
         ArgumentNullException.ThrowIfNull(request);
         try
         {
-            OperationRequest operation = await _renameCandidates.CreateRequestAsync(request.GenerationId, request.AnalysisBatchId, request.RuleFingerprint, request.SelectedFileIds, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
+            var operation = await _renameCandidates.CreateRequestAsync(request.GenerationId, request.AnalysisBatchId, request.RuleFingerprint, request.SelectedFileIds, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
             if (operation.Status == OperationRequestStatus.Pending)
             {
                 _operationDispatcher.Signal();
@@ -455,7 +455,7 @@ public sealed class FontManagementController : ControllerBase
 
         try
         {
-            OperationRequest operation = await _requestStore.CreateTaskAsync(kind, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
+            var operation = await _requestStore.CreateTaskAsync(kind, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
             _operationDispatcher.Signal();
             return Accepted(FontManagementQuery.ToDto(operation));
         }
@@ -479,7 +479,7 @@ public sealed class FontManagementController : ControllerBase
 
         try
         {
-            OperationRequest? existing = await _requestStore.FindMatchingAsync(kind, request.BatchId, request.SelectedFileIds, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
+            var existing = await _requestStore.FindMatchingAsync(kind, request.BatchId, request.SelectedFileIds, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
             if (existing is not null)
             {
                 if (existing.Status == OperationRequestStatus.Pending)
@@ -499,7 +499,7 @@ public sealed class FontManagementController : ControllerBase
             return Conflict(new { error = exception.Message });
         }
 
-        MaintenanceBatch? batch = await _repository.GetMaintenanceBatchAsync(request.BatchId, cancellationToken).ConfigureAwait(false);
+        var batch = await _repository.GetMaintenanceBatchAsync(request.BatchId, cancellationToken).ConfigureAwait(false);
         HashSet<long> batchFileIds = batch?.Kind != requiredSourceKind
             ? []
             : kind == FontOperationKind.RollbackNames
@@ -513,7 +513,7 @@ public sealed class FontManagementController : ControllerBase
 
         try
         {
-            OperationRequest operation = await _requestStore.CreateAsync(kind, request.BatchId, request.SelectedFileIds, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
+            var operation = await _requestStore.CreateAsync(kind, request.BatchId, request.SelectedFileIds, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
             queue();
             return Accepted(FontManagementQuery.ToDto(operation));
         }
@@ -531,7 +531,7 @@ public sealed class FontManagementController : ControllerBase
     {
         try
         {
-            OperationRequest operation = await _requestStore.CreateAsync(kind, batchId, fileIds, idempotencyKey, cancellationToken).ConfigureAwait(false);
+            var operation = await _requestStore.CreateAsync(kind, batchId, fileIds, idempotencyKey, cancellationToken).ConfigureAwait(false);
             _operationDispatcher.Signal();
             return Accepted(FontManagementQuery.ToDto(operation));
         }
@@ -552,8 +552,8 @@ public sealed class FontManagementController : ControllerBase
             return null;
         }
 
-        AnalysisBatch? batch = await _repository.GetAnalysisBatchAsync(batchId, cancellationToken).ConfigureAwait(false);
-        IReadOnlyList<FontFileRecord> inventory = await _repository.LoadPublishedInventoryAsync(cancellationToken).ConfigureAwait(false);
+        var batch = await _repository.GetAnalysisBatchAsync(batchId, cancellationToken).ConfigureAwait(false);
+        var inventory = await _repository.LoadPublishedInventoryAsync(cancellationToken).ConfigureAwait(false);
         return batch is { Status: AnalysisBatchStatus.Complete }
             && (await _query.GetAnalysisStateAsync(batch, cancellationToken).ConfigureAwait(false)).IsCurrent
             && inventory.Count > 0
@@ -564,7 +564,7 @@ public sealed class FontManagementController : ControllerBase
 
     private async Task<bool> IsCurrentAnalysisAsync(AnalysisBatch batch, CancellationToken cancellationToken)
     {
-        IReadOnlyList<FontFileRecord> inventory = await _repository.LoadPublishedInventoryAsync(cancellationToken).ConfigureAwait(false);
+        var inventory = await _repository.LoadPublishedInventoryAsync(cancellationToken).ConfigureAwait(false);
         return batch.Status == AnalysisBatchStatus.Complete
             && (await _query.GetAnalysisStateAsync(batch, cancellationToken).ConfigureAwait(false)).IsCurrent
             && inventory.Count > 0

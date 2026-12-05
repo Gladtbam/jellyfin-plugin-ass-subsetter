@@ -35,7 +35,7 @@ internal sealed class FontCacheManagerFixture : IDisposable
 
     public static async Task<(string Path, int FaceIndex)?> LookupAsync(FontCacheManager manager, FontDescriptor descriptor)
     {
-        await using FontFileLease? lease = await manager.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken);
+        await using var lease = await manager.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken);
         return lease is null ? null : (lease.Path, lease.FaceIndex);
     }
 

@@ -47,12 +47,12 @@ public sealed class FontOperationRequestSchedulerTests
         var registrationChecked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         manager.SetupGet(item => item.ScheduledTasks).Returns(() =>
         {
-            IScheduledTaskWorker[] registered = Volatile.Read(ref workers);
+            var registered = Volatile.Read(ref workers);
             registrationChecked.TrySetResult();
             return registered;
         });
         var processed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        int prematureCalls = 0;
+        var prematureCalls = 0;
         using var scheduler = CreateScheduler(repository, manager.Object, () => false, async (kind, token) =>
         {
             if (Volatile.Read(ref workers).Length == 0) Interlocked.Increment(ref prematureCalls);
@@ -85,7 +85,7 @@ public sealed class FontOperationRequestSchedulerTests
         long? analysisBatchId = null;
         if (kind == FontOperationKind.Quarantine)
         {
-            long generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+            var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
             await repository.WriteInventoryAsync(generationId, [new FontFileRecord
             {
                 Id = 1,
@@ -115,7 +115,7 @@ public sealed class FontOperationRequestSchedulerTests
         using var executor = CreateExecutor(repository);
         var manager = Manager(executor);
         var processed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        bool busy = true;
+        var busy = true;
         using var scheduler = CreateScheduler(repository, manager.Object, () => busy, async (pendingKind, token) =>
         {
             Assert.Equal(kind, pendingKind);
@@ -142,7 +142,7 @@ public sealed class FontOperationRequestSchedulerTests
         using var executor = CreateExecutor(repository);
         var manager = Manager(executor);
         var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        int processed = 0;
+        var processed = 0;
         using var scheduler = CreateScheduler(repository, manager.Object, () => false, async (kind, token) =>
         {
             var result = await executor.ExecutePendingOperationAsync(kind, new Progress<double>(), token);
@@ -192,7 +192,7 @@ public sealed class FontOperationRequestSchedulerTests
         using var scheduler = new FontOperationRequestScheduler(repository.Object, Mock.Of<ITaskManager>(),
             () => false, (_, _) => throw new InvalidOperationException("No operation should be dispatched."),
             NullLogger<FontOperationRequestScheduler>.Instance, readiness);
-        CancellationToken token = TestContext.Current.CancellationToken;
+        var token = TestContext.Current.CancellationToken;
 
         await scheduler.StartAsync(token);
         readiness.Complete(false);

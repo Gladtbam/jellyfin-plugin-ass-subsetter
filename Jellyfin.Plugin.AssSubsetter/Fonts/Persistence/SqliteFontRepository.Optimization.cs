@@ -22,7 +22,7 @@ public sealed partial class SqliteFontRepository
     private static async Task<(long ReclaimedBytes, string? DeferredReason)> OptimizeDatabaseCoreAsync(
         SqliteConnection connection, CancellationToken cancellationToken)
     {
-        SqliteCommand command = connection.CreateCommand();
+        var command = connection.CreateCommand();
         await using var commandScope = command.ConfigureAwait(false);
         command.CommandTimeout = 1;
         try
@@ -79,7 +79,7 @@ public sealed partial class SqliteFontRepository
         SqliteCommand command, CancellationToken cancellationToken)
     {
         command.CommandText = "SELECT page_count, freelist_count, page_size FROM pragma_page_count, pragma_freelist_count, pragma_page_size;";
-        SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         await using var readerScope = reader.ConfigureAwait(false);
         if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {

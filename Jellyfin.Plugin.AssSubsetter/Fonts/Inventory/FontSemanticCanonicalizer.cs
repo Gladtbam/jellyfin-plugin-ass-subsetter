@@ -12,18 +12,18 @@ internal static class FontSemanticCanonicalizer
     internal static IReadOnlyList<KeyValuePair<FontSemanticGroup, OpenTypeTable>> Build(OpenTypeFace face, out bool complete)
     {
         var result = new List<KeyValuePair<FontSemanticGroup, OpenTypeTable>>();
-        InspectedFontFace inspected = FontFaceInspector.Inspect(face);
-        bool canonicalGlyphs = FontGlyphCanonicalizer.TryBuild(face, out byte[] outlines, out byte[] instructions);
+        var inspected = FontFaceInspector.Inspect(face);
+        var canonicalGlyphs = FontGlyphCanonicalizer.TryBuild(face, out var outlines, out var instructions);
         complete = inspected.IsClassifiable && inspected.IsMappingComplete
             && (canonicalGlyphs || !face.Tables.ContainsKey(OpenTypeTag.FromString("glyf")));
-        foreach (OpenTypeTable table in face.Tables.Values.OrderBy(table => table.Tag))
+        foreach (var table in face.Tables.Values.OrderBy(table => table.Tag))
         {
-            string tag = OpenTypeTag.ToString(table.Tag);
-            ReadOnlyMemory<byte> data = table.Data;
+            var tag = OpenTypeTag.ToString(table.Tag);
+            var data = table.Data;
             switch (tag)
             {
                 case "head" when data.Length >= 54:
-                    byte[] head = data.ToArray();
+                    var head = data.ToArray();
                     Add(result, FontSemanticGroup.Metadata, table, head.AsSpan(4, 4).ToArray().Concat([.. head.AsSpan(20, 16)]).ToArray());
                     head.AsSpan(4, 8).Clear();
                     head.AsSpan(20, 16).Clear();
@@ -35,13 +35,13 @@ internal static class FontSemanticCanonicalizer
                     data = head;
                     break;
                 case "OS/2" when data.Length >= 62:
-                    byte[] os2 = data.ToArray();
+                    var os2 = data.ToArray();
                     Add(result, FontSemanticGroup.Metadata, table, os2.AsSpan(58, 4).ToArray());
                     os2.AsSpan(58, 4).Clear();
                     data = os2;
                     break;
                 case "maxp" when canonicalGlyphs && data.Length == 32 && BinaryPrimitives.ReadUInt32BigEndian(data.Span) == 0x10000:
-                    byte[] maxp = data.ToArray();
+                    var maxp = data.ToArray();
                     Add(result, FontSemanticGroup.Hinting, table, maxp.AsSpan(14, 14).ToArray());
                     maxp.AsSpan(14, 14).Clear();
                     data = maxp;
@@ -67,20 +67,20 @@ internal static class FontSemanticCanonicalizer
     {
         // Three counts, ordinary (uint, ushort) pairs, variation (uint, uint, ushort)
         // entries, and uint selectors. Keep BinaryWriter's existing little-endian format.
-        int length = checked(12 + (inspected.UnicodeMappings.Count * 6)
+        var length = checked(12 + (inspected.UnicodeMappings.Count * 6)
             + (inspected.VariationMappings.Count * 10) + (inspected.VariationSelectors.Count * 4));
-        byte[] data = new byte[length];
+        var data = new byte[length];
         using var stream = new MemoryStream(data);
         using var writer = new BinaryWriter(stream);
         writer.Write(inspected.UnicodeMappings.Count);
-        foreach (KeyValuePair<uint, ushort> mapping in inspected.UnicodeMappings.OrderBy(pair => pair.Key))
+        foreach (var mapping in inspected.UnicodeMappings.OrderBy(pair => pair.Key))
         {
             writer.Write(mapping.Key);
             writer.Write(mapping.Value);
         }
 
         writer.Write(inspected.VariationMappings.Count);
-        foreach (UnicodeVariationMapping mapping in inspected.VariationMappings.OrderBy(mapping => mapping.Selector).ThenBy(mapping => mapping.CodePoint))
+        foreach (var mapping in inspected.VariationMappings.OrderBy(mapping => mapping.Selector).ThenBy(mapping => mapping.CodePoint))
         {
             writer.Write(mapping.Selector);
             writer.Write(mapping.CodePoint);
@@ -88,7 +88,7 @@ internal static class FontSemanticCanonicalizer
         }
 
         writer.Write(inspected.VariationSelectors.Count);
-        foreach (uint selector in inspected.VariationSelectors)
+        foreach (var selector in inspected.VariationSelectors)
         {
             writer.Write(selector);
         }

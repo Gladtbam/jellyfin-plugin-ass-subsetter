@@ -30,10 +30,10 @@ internal sealed class SqliteInventoryWriter : IAsyncDisposable
 
     internal async Task WriteAsync(long generationId, IReadOnlyList<FontFileRecord> files, CancellationToken cancellationToken)
     {
-        foreach (FontFileRecord file in files)
+        foreach (var file in files)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            SqliteCommand fileCommand = Bind(
+            var fileCommand = Bind(
                 ref _insertFile,
                 """
                 INSERT INTO font_file(generation_id, path, normalized_path, physical_identity, size, modified_utc, sha256, directory_policy, link_kind, health, error)
@@ -51,8 +51,8 @@ internal sealed class SqliteInventoryWriter : IAsyncDisposable
                 ("$link", (int)file.LinkKind),
                 ("$health", (int)file.Health),
                 ("$error", file.Error));
-            long fileId = Convert.ToInt64(await fileCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture);
-            foreach (string alias in file.PathAliases)
+            var fileId = Convert.ToInt64(await fileCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture);
+            foreach (var alias in file.PathAliases)
             {
                 await Bind(
                     ref _insertAlias,
@@ -63,9 +63,9 @@ internal sealed class SqliteInventoryWriter : IAsyncDisposable
                     .ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            foreach (FontFaceRecord face in file.Faces)
+            foreach (var face in file.Faces)
             {
-                SqliteCommand faceCommand = Bind(
+                var faceCommand = Bind(
                     ref _insertFace,
                     """
                     INSERT INTO font_face(file_id, face_index, strict_fingerprint, family_name, style_name, weight, width, slant, is_italic, is_fixed_pitch, technology, units_per_em, version, retention_score, is_runtime_preferred)
@@ -87,10 +87,10 @@ internal sealed class SqliteInventoryWriter : IAsyncDisposable
                     ("$version", face.Version),
                     ("$score", face.RetentionScore),
                     ("$preferred", face.IsRuntimePreferred));
-                long faceId = Convert.ToInt64(await faceCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture);
-                for (int ordinal = 0; ordinal < face.Names.Count; ordinal++)
+                var faceId = Convert.ToInt64(await faceCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture);
+                for (var ordinal = 0; ordinal < face.Names.Count; ordinal++)
                 {
-                    string name = face.Names[ordinal];
+                    var name = face.Names[ordinal];
                     await Bind(
                         ref _insertName,
                         "INSERT INTO face_name(face_id, ordinal, name, normalized_name) VALUES ($faceId, $ordinal, $name, $normalized);",
@@ -123,7 +123,7 @@ internal sealed class SqliteInventoryWriter : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        foreach (SqliteCommand command in _commands)
+        foreach (var command in _commands)
         {
             await command.DisposeAsync().ConfigureAwait(false);
         }
@@ -134,7 +134,7 @@ internal sealed class SqliteInventoryWriter : IAsyncDisposable
     {
         if (command is null)
         {
-            SqliteCommand preparedCommand = _connection.CreateCommand();
+            var preparedCommand = _connection.CreateCommand();
             try
             {
                 preparedCommand.Transaction = _transaction;
@@ -157,7 +157,7 @@ internal sealed class SqliteInventoryWriter : IAsyncDisposable
         }
         else
         {
-            for (int index = 0; index < values.Length; index++)
+            for (var index = 0; index < values.Length; index++)
             {
                 command.Parameters[index].Value = values[index].Value ?? DBNull.Value;
             }

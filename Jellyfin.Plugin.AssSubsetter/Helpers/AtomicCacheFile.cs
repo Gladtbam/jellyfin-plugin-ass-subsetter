@@ -15,20 +15,20 @@ internal static class AtomicCacheFile
         CancellationToken cancellationToken,
         Action<string, string, CancellationToken>? publish = null)
     {
-        string fullOutputPath = Path.GetFullPath(outputPath);
-        string outputDirectory = Path.GetDirectoryName(fullOutputPath)
+        var fullOutputPath = Path.GetFullPath(outputPath);
+        var outputDirectory = Path.GetDirectoryName(fullOutputPath)
             ?? throw new InvalidOperationException("Cache output path has no parent directory.");
         Directory.CreateDirectory(outputDirectory);
 
-        string extension = Path.GetExtension(fullOutputPath);
-        string partialPath = Path.Join(
+        var extension = Path.GetExtension(fullOutputPath);
+        var partialPath = Path.Join(
             outputDirectory,
             $"{Path.GetFileNameWithoutExtension(fullOutputPath)}.{Guid.NewGuid():N}.partial{extension}");
 
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            bool success = await writer(partialPath, cancellationToken).ConfigureAwait(false);
+            var success = await writer(partialPath, cancellationToken).ConfigureAwait(false);
             if (!success || !File.Exists(partialPath))
             {
                 return false;

@@ -16,7 +16,7 @@ public sealed partial class SqliteFontRepository
     async Task<TResult> IFontManagementReader.ReadReportAsync<TResult>(
         long? analysisBatchId, Func<FontReportSnapshot?, Task<TResult>> readPage, CancellationToken cancellationToken)
     {
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
         var transaction = await BeginReadSnapshotAsync(context, cancellationToken).ConfigureAwait(false);
         await using var transactionScope = transaction.ConfigureAwait(false);
@@ -128,7 +128,7 @@ public sealed partial class SqliteFontRepository
             ];
         }
 
-        FontFaceAnalysisRecord[] scores = scoreFaceIds.Length == 0
+        var scores = scoreFaceIds.Length == 0
             ? []
             : await ReadReportScoresAsync(context, batchId, scoreFaceIds, cancellationToken).ConfigureAwait(false);
         return new FontReportEvidence(relations, faces, scores);
@@ -139,7 +139,7 @@ public sealed partial class SqliteFontRepository
     {
         // Match the case-insensitive score properties and numeric strings accepted by the persisted summary reader.
         // Keep the summary document in SQLite and return only the requested score objects.
-        string faceIdsJson = JsonSerializer.Serialize(faceIds);
+        var faceIdsJson = JsonSerializer.Serialize(faceIds);
         var rows = await context.Database.SqlQuery<string>($"""
             SELECT score.value AS Value
             FROM analysis_batch AS batch

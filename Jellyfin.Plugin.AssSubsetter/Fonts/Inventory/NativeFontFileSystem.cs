@@ -18,8 +18,8 @@ internal static class NativeFontFileSystem
             if (OperatingSystem.IsWindows())
             {
                 const uint BackupSemantics = 0x02000000;
-                using SafeFileHandle handle = CreateFile(path, 0, FileShare.ReadWrite | FileShare.Delete, nint.Zero, 3, BackupSemantics, nint.Zero);
-                return !handle.IsInvalid && GetFileInformationByHandle(handle, out ByHandleFileInformation information)
+                using var handle = CreateFile(path, 0, FileShare.ReadWrite | FileShare.Delete, nint.Zero, 3, BackupSemantics, nint.Zero);
+                return !handle.IsInvalid && GetFileInformationByHandle(handle, out var information)
                     ? $"win:{information._volumeSerialNumber:x8}"
                     : null;
             }
@@ -27,7 +27,7 @@ internal static class NativeFontFileSystem
             if (OperatingSystem.IsLinux())
             {
                 const uint MountIdMask = 0x00001000;
-                return Statx(AtFileDescriptorCurrentWorkingDirectory, path, 0, StatxBasicStats | MountIdMask, out StatxBuffer information) == 0
+                return Statx(AtFileDescriptorCurrentWorkingDirectory, path, 0, StatxBasicStats | MountIdMask, out var information) == 0
                     && (information._mask & MountIdMask) != 0
                         ? $"unix:{information._deviceMajor:x8}:{information._deviceMinor:x8}:{information._mountId:x16}"
                         : null;
@@ -60,7 +60,7 @@ internal static class NativeFontFileSystem
     {
         try
         {
-            bool moved = OperatingSystem.IsWindows()
+            var moved = OperatingSystem.IsWindows()
                 ? MoveFileEx(source, destination, 0)
                 : OperatingSystem.IsLinux() && RenameAt2(AtFileDescriptorCurrentWorkingDirectory, source, AtFileDescriptorCurrentWorkingDirectory, destination, 1) == 0;
             if (!moved)

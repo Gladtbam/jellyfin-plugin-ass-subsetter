@@ -92,10 +92,10 @@ public sealed class PhysicalQuarantineFileSystem : IQuarantineFileSystem
         }
 
         var info = new FileInfo(path);
-        long size = info.Length;
+        var size = info.Length;
         DateTimeOffset modifiedUtc = info.LastWriteTimeUtc;
-        string physicalIdentity = _identity.GetIdentity(path);
-        uint? linkCount = _identity.GetLinkCount(path);
+        var physicalIdentity = _identity.GetIdentity(path);
+        var linkCount = _identity.GetLinkCount(path);
         var stream = new FileStream(
             path,
             FileMode.Open,
@@ -104,7 +104,7 @@ public sealed class PhysicalQuarantineFileSystem : IQuarantineFileSystem
             128 * 1024,
             FileOptions.Asynchronous | FileOptions.SequentialScan);
         await using var streamScope = stream.ConfigureAwait(false);
-        byte[] digest = await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false);
+        var digest = await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false);
         info.Refresh();
         if (!info.Exists || info.Length != size || info.LastWriteTimeUtc != modifiedUtc.UtcDateTime
             || !string.Equals(physicalIdentity, _identity.GetIdentity(path), StringComparison.Ordinal)
@@ -181,7 +181,7 @@ public sealed class PhysicalQuarantineFileSystem : IQuarantineFileSystem
 
     private static DriveInfo FindDrive(string path)
     {
-        string fullPath = Path.GetFullPath(path);
+        var fullPath = Path.GetFullPath(path);
         return DriveInfo.GetDrives()
             .Where(drive => fullPath.StartsWith(drive.RootDirectory.FullName, FontPathComparison.Comparison))
             .OrderByDescending(drive => drive.RootDirectory.FullName.Length)

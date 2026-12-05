@@ -32,7 +32,7 @@ internal static partial class FontNamingFieldResolver
         var values = new Dictionary<string, FontNamingFieldValue>(StringComparer.Ordinal);
         foreach (var field in _nameIds)
         {
-            bool optional = FontNamingFieldCatalog.Fields.Single(descriptor => descriptor.Name == field.Key).MissingBehavior == "empty";
+            var optional = FontNamingFieldCatalog.Fields.Single(descriptor => descriptor.Name == field.Key).MissingBehavior == "empty";
             values.Add(field.Key, Aggregate(field.Key, faces.Select(face => face.Raw[field.Key]), optional));
         }
 
@@ -42,11 +42,11 @@ internal static partial class FontNamingFieldResolver
         values.Add("styleSuffix", Suffix("styleSuffix", values["style"], "-"));
         values.Add("versionSuffix", Suffix("versionSuffix", values["version"], "-v"));
 
-        bool collection = faces.Length > 1 || Path.GetExtension(file.Path).Equals(".ttc", StringComparison.OrdinalIgnoreCase) || Path.GetExtension(file.Path).Equals(".otc", StringComparison.OrdinalIgnoreCase);
+        var collection = faces.Length > 1 || Path.GetExtension(file.Path).Equals(".ttc", StringComparison.OrdinalIgnoreCase) || Path.GetExtension(file.Path).Equals(".otc", StringComparison.OrdinalIgnoreCase);
         var family = values["family"];
-        int families = faces.Select(face => face.Family.Text).Distinct(StringComparer.Ordinal).Count();
-        string? collectionReason = collection ? family.MissingReason : null;
-        string collectionText = !collection || collectionReason is not null ? string.Empty : families > 1 ? "-MixedCollection" : "-Collection";
+        var families = faces.Select(face => face.Family.Text).Distinct(StringComparer.Ordinal).Count();
+        var collectionReason = collection ? family.MissingReason : null;
+        var collectionText = !collection || collectionReason is not null ? string.Empty : families > 1 ? "-MixedCollection" : "-Collection";
         values.Add("collectionSuffix", FileValue("collectionSuffix", collectionText, collectionReason, collectionReason is not null, "program-suffix", collection ? family.Evidence : []));
         if (collection)
         {
@@ -55,11 +55,11 @@ internal static partial class FontNamingFieldResolver
 
         values.Add("originalName", TextValue("originalName", Path.GetFileNameWithoutExtension(file.Path)));
         values.Add("faceCount", FileValue("faceCount", faces.Length == 0 ? string.Empty : faces.Length.ToString(CultureInfo.InvariantCulture), faces.Length == 0 ? "no-faces" : null, faces.Length == 0, "inventory-file", []));
-        string? fingerprintReason = faces.Length == 0 ? "no-faces" : faces.Any(face => face.Face.StrictFingerprint.Length != 32) ? "invalid-fingerprint" : null;
-        string fingerprint = string.Empty;
+        var fingerprintReason = faces.Length == 0 ? "no-faces" : faces.Any(face => face.Face.StrictFingerprint.Length != 32) ? "invalid-fingerprint" : null;
+        var fingerprint = string.Empty;
         if (fingerprintReason is null)
         {
-            byte[] digest = faces.Length == 1 ? faces[0].Face.StrictFingerprint.ToArray() : SHA256.HashData([.. faces.SelectMany(face => face.Face.StrictFingerprint.ToArray())]);
+            var digest = faces.Length == 1 ? faces[0].Face.StrictFingerprint.ToArray() : SHA256.HashData([.. faces.SelectMany(face => face.Face.StrictFingerprint.ToArray())]);
             fingerprint = Convert.ToHexString(digest.AsSpan(0, 4)).ToLowerInvariant();
         }
 
@@ -69,7 +69,7 @@ internal static partial class FontNamingFieldResolver
 
     internal static string? NormalizeVersion(string? version)
     {
-        Match match = FontVersionRegex().Match(version ?? string.Empty);
+        var match = FontVersionRegex().Match(version ?? string.Empty);
         return match.Success ? match.Groups[1].Value : null;
     }
 
@@ -96,7 +96,7 @@ internal static partial class FontNamingFieldResolver
         }
         else
         {
-            bool typed = raw["typographicFamily"].Reason is null || (raw["legacyFamily"].Reason is not null && raw["typographicFamily"].Reason != "missing-field");
+            var typed = raw["typographicFamily"].Reason is null || (raw["legacyFamily"].Reason is not null && raw["typographicFamily"].Reason != "missing-field");
             family = raw[typed ? "typographicFamily" : "legacyFamily"];
             style = raw[typed ? "typographicStyle" : "legacyStyle"];
             if (family.Reason is not null)
@@ -107,7 +107,7 @@ internal static partial class FontNamingFieldResolver
             kind = "family-only";
         }
 
-        string? detail = kind == "typographic-pair" ? null : "typographic=" + (raw["typographicFamily"].Reason ?? raw["typographicStyle"].Reason ?? "available") + "; style=" + (style.Reason ?? "available");
+        var detail = kind == "typographic-pair" ? null : "typographic=" + (raw["typographicFamily"].Reason ?? raw["typographicStyle"].Reason ?? "available") + "; style=" + (style.Reason ?? "available");
         selections.Add(new(face.FaceIndex, kind, detail));
         return new(face, raw, family, style);
     }
@@ -115,9 +115,9 @@ internal static partial class FontNamingFieldResolver
     private static FaceValue ReadName(FontFaceRecord face, ushort nameId)
     {
         var records = face.NameRecords.Where(record => record.NameId == nameId).ToArray();
-        string? value = OpenTypeNameSelector.SelectPreferred(records);
-        string? reason = value is null ? records.Length == 0 ? "missing-field" : "blank-field" : null;
-        string text = string.Empty;
+        var value = OpenTypeNameSelector.SelectPreferred(records);
+        var reason = value is null ? records.Length == 0 ? "missing-field" : "blank-field" : null;
+        var text = string.Empty;
         if (reason is null)
         {
             try
@@ -139,14 +139,14 @@ internal static partial class FontNamingFieldResolver
 
     private static FaceValue ReadVersion(FontFaceRecord face)
     {
-        string? reason = face.Version is null ? "missing-field" : string.IsNullOrWhiteSpace(face.Version) ? "blank-field" : null;
-        string text = string.Empty;
+        var reason = face.Version is null ? "missing-field" : string.IsNullOrWhiteSpace(face.Version) ? "blank-field" : null;
+        var text = string.Empty;
         if (reason is null)
         {
             try
             {
                 _ = FontNamingComponent.Normalize(face.Version!);
-                string? parsed = NormalizeVersion(face.Version);
+                var parsed = NormalizeVersion(face.Version);
                 reason = parsed is null ? "unreliable-version" : null;
                 text = parsed ?? string.Empty;
             }
@@ -162,14 +162,14 @@ internal static partial class FontNamingFieldResolver
     private static FontNamingFieldValue Aggregate(string name, IEnumerable<FaceValue> source, bool optional, bool join = false)
     {
         var inputs = source.ToArray();
-        string? reason = inputs.Length == 0 ? "no-faces" : inputs.FirstOrDefault(value => value.Reason is not null)?.Reason;
+        var reason = inputs.Length == 0 ? "no-faces" : inputs.FirstOrDefault(value => value.Reason is not null)?.Reason;
         string[] distinct = [.. inputs.Select(value => value.Text).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
         if (reason is null && !join && distinct.Length != 1)
         {
             reason = "inconsistent-face-field";
         }
 
-        string text = reason is null ? join ? string.Join('+', distinct) : distinct[0] : string.Empty;
+        var text = reason is null ? join ? string.Join('+', distinct) : distinct[0] : string.Empty;
         var evidence = inputs.Select(value => new FontNamingFieldEvidence(name, value.NameId, value.FaceIndex, "inventory-face", value.Reason is null ? value.Text : null) { MissingReason = value.Reason }).ToList();
         if (inputs.Length != 1)
         {
@@ -184,8 +184,8 @@ internal static partial class FontNamingFieldResolver
 
     private static FontNamingFieldValue TextValue(string name, string value)
     {
-        string? reason = string.IsNullOrWhiteSpace(value) ? "blank-field" : null;
-        string text = string.Empty;
+        var reason = string.IsNullOrWhiteSpace(value) ? "blank-field" : null;
+        var text = string.Empty;
         if (reason is null)
         {
             try

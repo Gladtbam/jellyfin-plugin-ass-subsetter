@@ -28,7 +28,7 @@ public sealed class FontRenameStateQueryTests : IDisposable
         var file = saved.Items[0].File with { Health = FontFileHealth.Unclassifiable, Error = Error };
         await _repository.SaveRenameCandidatesAsync(new(saved.Context.State!, [saved.Items[0] with { File = file, SkipReason = "unclassifiable-or-link" }]), _candidates.ReadRequirements(), null, CancellationToken.None);
         _repository.ThrowOnFullRenameReads = true;
-        int reads = _repository.InventoryLoadCallCount;
+        var reads = _repository.InventoryLoadCallCount;
         var row = Assert.Single((await _query.GetPageAsync("skipped", 1, 50, CancellationToken.None)).Items);
         var json = System.Text.Json.JsonSerializer.SerializeToElement(row.Item, _webJsonOptions);
         Assert.Equal(Error, json.GetProperty("inspectionError").GetString());
@@ -41,7 +41,7 @@ public sealed class FontRenameStateQueryTests : IDisposable
     public async Task RuleDriftDuringReadKeepsCompatibleAnalysisRefreshable()
     {
         await PrepareAsync();
-        int reads = 0;
+        var reads = 0;
         var candidates = new FontRenameCandidateService(_repository, new FontRenamePlanner(new PhysicalFontRenameDirectoryOperations()),
             () => ++reads == 1 ? _rules : _rules with { FileNameTemplate = "{family}-changed" },
             Policy, TimeProvider.System, new PhysicalQuarantineFileSystem(), new PhysicalFontRenameDirectoryOperations(), new FontMaintenanceCoordinator());
@@ -59,7 +59,7 @@ public sealed class FontRenameStateQueryTests : IDisposable
         Assert.True((await _query.GetPageAsync("pending", 1, 50, CancellationToken.None)).CanRefreshCandidates);
         var missing = new FontRenameStateQuery(new InMemoryFontRepository(), _candidates);
         Assert.False((await missing.GetPageAsync("pending", 1, 50, CancellationToken.None)).CanRefreshCandidates);
-        long generation = await _repository.BeginGenerationAsync(Input(), [], CancellationToken.None);
+        var generation = await _repository.BeginGenerationAsync(Input(), [], CancellationToken.None);
         await _repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, EvidenceVersion = 0, SummaryJson = "{}" }, CancellationToken.None);
         Assert.False((await _query.GetPageAsync("pending", 1, 50, CancellationToken.None)).CanRefreshCandidates);
     }
@@ -69,7 +69,7 @@ public sealed class FontRenameStateQueryTests : IDisposable
     {
         await PrepareAsync(3);
         _repository.ThrowOnFullRenameReads = true;
-        int inventoryReads = _repository.InventoryLoadCallCount;
+        var inventoryReads = _repository.InventoryLoadCallCount;
         var page = await _query.GetPageAsync("pending", 2, 1, CancellationToken.None);
         Assert.Equal(3, page.TotalCount);
         Assert.Single(page.Items);
@@ -118,7 +118,7 @@ public sealed class FontRenameStateQueryTests : IDisposable
         var current = await _candidates.GetCurrentAsync(CancellationToken.None);
         var request = await _candidates.CreateRequestAsync(current.GenerationId, current.AnalysisBatchId, current.RuleFingerprint, [1], "old", CancellationToken.None);
         await _repository.UpdateOperationAsync(request with { Status = OperationRequestStatus.Failed, Error = "old-file-failure" }, CancellationToken.None);
-        long generation = await _repository.BeginGenerationAsync(Input(), [], CancellationToken.None);
+        var generation = await _repository.BeginGenerationAsync(Input(), [], CancellationToken.None);
         var old = (await _repository.LoadPublishedInventoryAsync(CancellationToken.None)).Single();
         await _repository.WriteInventoryAsync(generation, [old with { GenerationId = generation, PhysicalIdentity = "replacement", Sha256 = Enumerable.Repeat((byte)7, 32).ToArray() }], CancellationToken.None);
         await PublishAsync(generation);
@@ -185,12 +185,12 @@ public sealed class FontRenameStateQueryTests : IDisposable
     private async Task PrepareAsync(int count = 1)
     {
         Directory.CreateDirectory(_root);
-        long generation = await _repository.BeginGenerationAsync(Input(), [], CancellationToken.None);
+        var generation = await _repository.BeginGenerationAsync(Input(), [], CancellationToken.None);
         var files = new List<FontFileRecord>();
-        for (int i = 1; i <= count; i++)
+        for (var i = 1; i <= count; i++)
         {
-            string path = Path.Combine(_root, "old-" + i + ".ttf");
-            byte[] bytes = BitConverter.GetBytes(i);
+            var path = Path.Combine(_root, "old-" + i + ".ttf");
+            var bytes = BitConverter.GetBytes(i);
             await File.WriteAllBytesAsync(path, bytes, TestContext.Current.CancellationToken);
             files.Add(FontNamingTestData.File(path, FontNamingTestData.Face(names: [(1, "Example" + i)])) with { Id = i, GenerationId = generation, PhysicalIdentity = new PlatformPhysicalFileIdentityProvider().GetIdentity(path), Size = bytes.Length, ModifiedUtc = File.GetLastWriteTimeUtc(path), Sha256 = SHA256.HashData(bytes) });
         }

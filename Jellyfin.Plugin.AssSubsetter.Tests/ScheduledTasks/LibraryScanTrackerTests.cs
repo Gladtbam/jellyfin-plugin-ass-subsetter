@@ -45,8 +45,8 @@ public sealed class LibraryScanTrackerTests : IDisposable
     public async Task ProcessItem_ShouldTriggerCacheService_WhenVideoAddedAndSubtitleExists()
     {
         var itemId = Guid.NewGuid();
-        string videoPath = Path.Join(_tempDataPath, "new_anime.mkv");
-        string assPath = Path.Join(_tempDataPath, "new_anime.ass");
+        var videoPath = Path.Join(_tempDataPath, "new_anime.mkv");
+        var assPath = Path.Join(_tempDataPath, "new_anime.ass");
 
         await File.WriteAllTextAsync(videoPath, "video data", TestContext.Current.CancellationToken);
         await File.WriteAllTextAsync(assPath, "ass data", TestContext.Current.CancellationToken);
@@ -70,15 +70,15 @@ public sealed class LibraryScanTrackerTests : IDisposable
     public async Task ProcessItem_ShouldProcessAllAssSubtitles_WhenVideoHasMultipleLanguages()
     {
         var itemId = Guid.NewGuid();
-        string videoPath = Path.Join(_tempDataPath, "multi_language.mkv");
-        string zhPath = Path.Join(_tempDataPath, "multi_language.zh.ass");
-        string enPath = Path.Join(_tempDataPath, "multi_language.en.ass");
+        var videoPath = Path.Join(_tempDataPath, "multi_language.mkv");
+        var zhPath = Path.Join(_tempDataPath, "multi_language.zh.ass");
+        var enPath = Path.Join(_tempDataPath, "multi_language.en.ass");
         await File.WriteAllTextAsync(videoPath, "video", TestContext.Current.CancellationToken);
         await File.WriteAllTextAsync(zhPath, "zh", TestContext.Current.CancellationToken);
         await File.WriteAllTextAsync(enPath, "en", TestContext.Current.CancellationToken);
         _subtitles.Record(itemId, zhPath, enPath);
 
-        int callCount = 0;
+        var callCount = 0;
         var allProcessed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         _mockCacheService
             .Setup(service => service.GetOrGenerateSubtitleAsync(
@@ -109,9 +109,9 @@ public sealed class LibraryScanTrackerTests : IDisposable
     public async Task ProcessItem_ShouldContinueWithRemainingSubtitle_WhenOneSubtitleFails()
     {
         var itemId = Guid.NewGuid();
-        string videoPath = Path.Join(_tempDataPath, "continue.mkv");
-        string failingPath = Path.Join(_tempDataPath, "continue.ass");
-        string remainingPath = Path.Join(_tempDataPath, "continue.en.ass");
+        var videoPath = Path.Join(_tempDataPath, "continue.mkv");
+        var failingPath = Path.Join(_tempDataPath, "continue.ass");
+        var remainingPath = Path.Join(_tempDataPath, "continue.en.ass");
         await File.WriteAllTextAsync(videoPath, "video", TestContext.Current.CancellationToken);
         await File.WriteAllTextAsync(failingPath, "fail", TestContext.Current.CancellationToken);
         await File.WriteAllTextAsync(remainingPath, "continue", TestContext.Current.CancellationToken);
@@ -159,8 +159,8 @@ public sealed class LibraryScanTrackerTests : IDisposable
     [Fact]
     public async Task ProcessItem_ShouldProcessEveryItem_WhenABulkScanOutrunsTheConsumer()
     {
-        CancellationToken token = TestContext.Current.CancellationToken;
-        Video[] videos = await Task.WhenAll(Enumerable.Range(0, 300).Select(index => CreateVideoAsync($"bulk-{index:D3}")));
+        var token = TestContext.Current.CancellationToken;
+        var videos = await Task.WhenAll(Enumerable.Range(0, 300).Select(index => CreateVideoAsync($"bulk-{index:D3}")));
         var processed = new ConcurrentDictionary<Guid, byte>();
         var allProcessed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _mockCacheService
@@ -174,14 +174,14 @@ public sealed class LibraryScanTrackerTests : IDisposable
                 }
             })
             .ReturnsAsync((Guid _, string path, int _, int _, CancellationToken _) => new SubtitleResult(path, "text/x-ssa", true));
-        Video blocker = await CreateVideoAsync("blocker");
+        var blocker = await CreateVideoAsync("blocker");
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<SubtitleResult> release = BlockOn(blocker, started, processed);
+        var release = BlockOn(blocker, started, processed);
 
         await _tracker.StartAsync(token);
         RaiseItemAddedSynchronously(new ItemChangeEventArgs { Item = blocker });
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
-        foreach (Video video in videos)
+        foreach (var video in videos)
         {
             RaiseItemAddedSynchronously(new ItemChangeEventArgs { Item = video });
         }
@@ -195,19 +195,19 @@ public sealed class LibraryScanTrackerTests : IDisposable
     [Fact]
     public async Task ProcessItem_ShouldProcessAWaitingItemOnceWithItsLatestState()
     {
-        CancellationToken token = TestContext.Current.CancellationToken;
-        Video blocker = await CreateVideoAsync("blocker");
-        Video waiting = await CreateVideoAsync("waiting");
-        Video sentinel = await CreateVideoAsync("sentinel");
+        var token = TestContext.Current.CancellationToken;
+        var blocker = await CreateVideoAsync("blocker");
+        var waiting = await CreateVideoAsync("waiting");
+        var sentinel = await CreateVideoAsync("sentinel");
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<SubtitleResult> release = BlockOn(blocker, started);
-        Task sentinelProcessed = SignalOn(sentinel);
+        var release = BlockOn(blocker, started);
+        var sentinelProcessed = SignalOn(sentinel);
 
         await _tracker.StartAsync(token);
         RaiseItemAddedSynchronously(new ItemChangeEventArgs { Item = blocker });
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
         RaiseItemAddedSynchronously(new ItemChangeEventArgs { Item = waiting });
-        foreach (int width in new[] { 1280, 1600, 1920 })
+        foreach (var width in new[] { 1280, 1600, 1920 })
         {
             // Probing and metadata refreshes raise further updates while the item still waits.
             Video updated = new() { Id = waiting.Id, Path = waiting.Path, Width = width, Height = width * 9 / 16 };
@@ -229,12 +229,12 @@ public sealed class LibraryScanTrackerTests : IDisposable
     [Fact]
     public async Task ProcessItem_ShouldProcessAgain_WhenUpdatedWhileBeingProcessed()
     {
-        CancellationToken token = TestContext.Current.CancellationToken;
-        Video blocker = await CreateVideoAsync("blocker");
-        Video sentinel = await CreateVideoAsync("sentinel");
+        var token = TestContext.Current.CancellationToken;
+        var blocker = await CreateVideoAsync("blocker");
+        var sentinel = await CreateVideoAsync("sentinel");
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource<SubtitleResult> release = BlockOn(blocker, started);
-        Task sentinelProcessed = SignalOn(sentinel);
+        var release = BlockOn(blocker, started);
+        var sentinelProcessed = SignalOn(sentinel);
 
         await _tracker.StartAsync(token);
         RaiseItemAddedSynchronously(new ItemChangeEventArgs { Item = blocker });
@@ -253,7 +253,7 @@ public sealed class LibraryScanTrackerTests : IDisposable
 
     private async Task<Video> CreateVideoAsync(string name)
     {
-        string videoPath = Path.Join(_tempDataPath, name + ".mkv");
+        var videoPath = Path.Join(_tempDataPath, name + ".mkv");
         await File.WriteAllTextAsync(videoPath, "video", TestContext.Current.CancellationToken);
         await File.WriteAllTextAsync(Path.ChangeExtension(videoPath, ".ass"), "ass", TestContext.Current.CancellationToken);
         var video = new Video { Id = Guid.NewGuid(), Path = videoPath };

@@ -73,14 +73,14 @@ public sealed class PhysicalFontRenameDirectoryOperations : IFontRenameDirectory
                 return new(false, false, "read-only");
             }
 
-            string? targetIdentity = GetTargetFileSystem(targetDirectory, out string? targetError);
+            var targetIdentity = GetTargetFileSystem(targetDirectory, out var targetError);
             if (targetError is not null)
             {
                 return new(false, false, targetError);
             }
 
-            string? sourceIdentity = _fileSystemIdentity(sourceFile);
-            bool same = sourceIdentity is not null && targetIdentity is not null && string.Equals(sourceIdentity, targetIdentity, StringComparison.Ordinal);
+            var sourceIdentity = _fileSystemIdentity(sourceFile);
+            var same = sourceIdentity is not null && targetIdentity is not null && string.Equals(sourceIdentity, targetIdentity, StringComparison.Ordinal);
             return new(true, same, same ? null : "different-filesystem");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
@@ -100,7 +100,7 @@ public sealed class PhysicalFontRenameDirectoryOperations : IFontRenameDirectory
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(policy);
-        string? exclusion = ValidateDirectory(path, sourceRoot, policy);
+        var exclusion = ValidateDirectory(path, sourceRoot, policy);
         if (exclusion is not null)
         {
             return Task.FromResult(new FontRenameDirectoryResult(false, null, exclusion));
@@ -113,7 +113,7 @@ public sealed class PhysicalFontRenameDirectoryOperations : IFontRenameDirectory
                 return Task.FromResult(new FontRenameDirectoryResult(false, null, "parent-directory-missing"));
             }
 
-            bool? created = NativeFontFileSystem.CreateSingleDirectory(path);
+            var created = NativeFontFileSystem.CreateSingleDirectory(path);
             return Task.FromResult(new FontRenameDirectoryResult(created is not null && _files.IsPhysicalPath(path), created, created is null ? "directory-create-failed" : null));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or DllNotFoundException or EntryPointNotFoundException)
@@ -133,7 +133,7 @@ public sealed class PhysicalFontRenameDirectoryOperations : IFontRenameDirectory
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(policy);
-        string? exclusion = ValidateDirectory(path, sourceRoot, policy);
+        var exclusion = ValidateDirectory(path, sourceRoot, policy);
         if (exclusion is not null)
         {
             return Task.FromResult(new FontRenameDirectoryResult(false, null, exclusion));
@@ -169,13 +169,13 @@ public sealed class PhysicalFontRenameDirectoryOperations : IFontRenameDirectory
     private string? GetTargetFileSystem(string targetDirectory, out string? error)
     {
         error = null;
-        string target = Path.GetFullPath(targetDirectory);
-        if (_previewTargetFileSystems is not null && _previewTargetFileSystems.TryGetValue(target, out string? cached))
+        var target = Path.GetFullPath(targetDirectory);
+        if (_previewTargetFileSystems is not null && _previewTargetFileSystems.TryGetValue(target, out var cached))
         {
             return cached;
         }
 
-        string? ancestor = target;
+        var ancestor = target;
         while (ancestor is not null && !Directory.Exists(ancestor))
         {
             if (File.Exists(ancestor))
@@ -207,8 +207,8 @@ public sealed class PhysicalFontRenameDirectoryOperations : IFontRenameDirectory
 
     private string? ValidateDirectory(string path, string sourceRoot, FontDirectoryPolicyResolver policy)
     {
-        string fullPath = Path.GetFullPath(path);
-        string root = Path.GetFullPath(sourceRoot);
+        var fullPath = Path.GetFullPath(path);
+        var root = Path.GetFullPath(sourceRoot);
         if (!Directory.Exists(root) || !FontPathComparison.IsWithin(fullPath, root) || FontPathComparison.Comparer.Equals(fullPath, root))
         {
             return "source-root-boundary";

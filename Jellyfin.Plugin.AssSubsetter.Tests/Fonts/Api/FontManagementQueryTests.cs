@@ -13,11 +13,11 @@ public sealed class FontManagementQueryTests
     public async Task AnalysisValidityExplainsConfigurationChangeBeforeNextScanAndSupersededPublication()
     {
         var repository = new InMemoryFontRepository();
-        string root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "analysis-validity"));
+        var root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "analysis-validity"));
         string? preferred = null;
         Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontDirectoryPolicyResolver Policy() => new(root, null, preferred, false);
         var input = Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontInventoryInputComparer.Capture([], Policy(), PhysicalFontAnalysisEvidenceSource.AnalysisCompatibilityKey);
-        long generation = await repository.BeginGenerationAsync(input, [], CancellationToken.None);
+        var generation = await repository.BeginGenerationAsync(input, [], CancellationToken.None);
         var batch = await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, EvidenceVersion = FontDuplicateAnalyzer.CurrentEvidenceVersion, SummaryJson = "{}" }, CancellationToken.None);
         var query = new FontManagementQuery(repository, Policy);
         Assert.True((await query.GetAnalysisBatchesAsync(1, 50, CancellationToken.None)).Items[0].IsCurrent);
@@ -25,7 +25,7 @@ public sealed class FontManagementQueryTests
         var changed = (await query.GetAnalysisBatchesAsync(1, 50, CancellationToken.None)).Items[0];
         Assert.False(changed.IsCurrent);
         Assert.Contains("directory-policy-changed", changed.StaleReasons);
-        long next = await repository.BeginGenerationAsync(input, [], CancellationToken.None);
+        var next = await repository.BeginGenerationAsync(input, [], CancellationToken.None);
         await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = next, Status = AnalysisBatchStatus.Complete, EvidenceVersion = FontDuplicateAnalyzer.CurrentEvidenceVersion, SummaryJson = "{}" }, CancellationToken.None);
         var old = (await query.GetAnalysisBatchesAsync(1, 50, CancellationToken.None)).Items.Single(item => item.Id == batch.Id);
         Assert.Contains("generation-superseded", old.StaleReasons);
@@ -36,10 +36,10 @@ public sealed class FontManagementQueryTests
     public async Task GetReportsAsync_ShouldExposeExplainableReportOnlyPairAndEveryScoreComponent()
     {
         var repository = new InMemoryFontRepository();
-        long generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await repository.WriteInventoryAsync(generation, [File(1, generation, "/custom/collection.ttc", FontFileHealth.Healthy, Face(10, "TrueType"), Face(11, "TrueType")), File(2, generation, "/custom/single.ttf", FontFileHealth.Healthy, Face(20, "TrueType"))], CancellationToken.None);
 
-        AnalysisBatch batch = await repository.PublishAnalysisAsync(new AnalysisBatch
+        var batch = await repository.PublishAnalysisAsync(new AnalysisBatch
         {
             GenerationId = generation,
             Status = AnalysisBatchStatus.Complete,
@@ -51,14 +51,14 @@ public sealed class FontManagementQueryTests
             FaceScores = [new FontFaceAnalysisRecord { FaceId = 10, FileId = 1, RetentionScore = 15, ScoreJson = "{\"content\":1,\"version\":2,\"technical\":3,\"names\":4,\"modified\":5}", VerificationJson = "{\"skia\":1,\"freetype\":0}" }]
         }, CancellationToken.None);
 
-        PagedResult<FontReportItemDto> page = await new FontManagementQuery(repository).GetReportsAsync(new FontReportQuery(1, 10, batch.Id, null, "all", null, null, null), CancellationToken.None);
+        var page = await new FontManagementQuery(repository).GetReportsAsync(new FontReportQuery(1, 10, batch.Id, null, "all", null, null, null), CancellationToken.None);
 
-        FontReportItemDto row = Assert.Single(page.Items);
+        var row = Assert.Single(page.Items);
         Assert.Equal(FontReportAction.ReportOnly, row.Action);
         Assert.Equal([65U], row.PairEvidence!.DifferingCodePoints);
         Assert.Equal(["SmallGlyphDifference"], row.PairEvidence.DifferenceTypes);
         Assert.Contains(row.PairEvidence.CollectionFaceImpact, impact => impact.FaceCount == 2);
-        FontReportScoreDto score = Assert.Single(row.Scores);
+        var score = Assert.Single(row.Scores);
         Assert.Equal(new RetentionScoreBreakdownDto(1, 2, 3, 4, 5), score.Components);
         Assert.Equal(FontVerificationStatus.Unknown, score.Verification["freetype"]);
     }
@@ -67,8 +67,8 @@ public sealed class FontManagementQueryTests
     public async Task GetReportsAsync_ShouldExplainBothSidesOfANameConflictAndIncompleteEvidence()
     {
         var repository = new InMemoryFontRepository();
-        long generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
-        FontFaceRecord bold = Face(10, "TrueType") with
+        var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var bold = Face(10, "TrueType") with
         {
             FamilyName = "Agency FB",
             StyleName = "Bold",
@@ -78,7 +78,7 @@ public sealed class FontManagementQueryTests
             StrictFingerprint = new byte[] { 1, 2 },
             NameRecords = [new(3, 1, 0x0409, 6, "AgencyFB-Bold")]
         };
-        FontFaceRecord regular = Face(20, "TrueType") with
+        var regular = Face(20, "TrueType") with
         {
             FamilyName = "Agency FB",
             StyleName = "Regular",
@@ -93,7 +93,7 @@ public sealed class FontManagementQueryTests
             File(2, generation, "/fonts/a-regular.ttf", FontFileHealth.Healthy, regular)
         ], CancellationToken.None);
 
-        AnalysisBatch batch = await repository.PublishAnalysisAsync(new AnalysisBatch
+        var batch = await repository.PublishAnalysisAsync(new AnalysisBatch
         {
             GenerationId = generation,
             Status = AnalysisBatchStatus.Complete,
@@ -109,7 +109,7 @@ public sealed class FontManagementQueryTests
             }]
         }, CancellationToken.None);
 
-        FontReportItemDto row = Assert.Single((await new FontManagementQuery(repository)
+        var row = Assert.Single((await new FontManagementQuery(repository)
             .GetReportsAsync(new FontReportQuery(1, 10, batch.Id, null, "all", null, null, null), CancellationToken.None)).Items);
 
         Assert.Equal("/fonts/z-bold.ttf", row.PairEvidence!.LeftFace!.Path);
@@ -125,7 +125,7 @@ public sealed class FontManagementQueryTests
     public async Task GetOverviewAsync_ShouldNotAdvertiseEligibilityFromASupersededGeneration()
     {
         var repository = new InMemoryFontRepository();
-        long generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
 
         await repository.PublishAnalysisAsync(new AnalysisBatch
         {
@@ -137,9 +137,9 @@ public sealed class FontManagementQueryTests
             Groups = [new DuplicateGroupRecord { RetainedFaceId = 10, EvidenceJson = "{}", Members = [Member(1, 10, DuplicateGroupMemberDecision.QuarantineCandidate)] }]
         }, CancellationToken.None);
 
-        long currentGeneration = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var currentGeneration = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = currentGeneration, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" }, CancellationToken.None);
-        FontOverviewDto result = await new FontManagementQuery(repository).GetOverviewAsync(CancellationToken.None);
+        var result = await new FontManagementQuery(repository).GetOverviewAsync(CancellationToken.None);
 
         Assert.Equal(0, result.EligibleQuarantineCount);
         Assert.Equal(0, result.ReclaimableBytes);
@@ -160,9 +160,9 @@ public sealed class FontManagementQueryTests
     public async Task GetReportsAsync_ShouldPreserveRelationshipActionBoundariesWhenAFaceIsACandidateElsewhere(FontRelationshipKind relationship, FontReportAction action)
     {
         var repository = new InMemoryFontRepository();
-        long generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
 
-        AnalysisBatch batch = await repository.PublishAnalysisAsync(new AnalysisBatch
+        var batch = await repository.PublishAnalysisAsync(new AnalysisBatch
         {
             GenerationId = generationId,
             Status = AnalysisBatchStatus.Complete,
@@ -172,7 +172,7 @@ public sealed class FontManagementQueryTests
             Groups = [new DuplicateGroupRecord { RetainedFaceId = 30, EvidenceJson = "{}", Members = [Member(1, 10, DuplicateGroupMemberDecision.QuarantineCandidate)] }]
         }, CancellationToken.None);
 
-        PagedResult<FontReportItemDto> result = await new FontManagementQuery(repository).GetReportsAsync(
+        var result = await new FontManagementQuery(repository).GetReportsAsync(
             new FontReportQuery(1, 50, batch.Id, relationship.ToString(), null, null, null, action.ToString()), CancellationToken.None);
 
         Assert.Equal(action, Assert.Single(result.Items).Action);
@@ -182,7 +182,7 @@ public sealed class FontManagementQueryTests
     public async Task GetOverviewAsync_ShouldExposeHealthGenerationEligibilityReclaimableBytesAndPhaseTimings()
     {
         var repository = new InMemoryFontRepository();
-        long generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await repository.WriteInventoryAsync(generationId, [File(1, generationId, "/custom/a.ttf", FontFileHealth.Healthy, Face(10, "TrueType"))], CancellationToken.None);
 
         await repository.PublishAnalysisAsync(new AnalysisBatch
@@ -215,7 +215,7 @@ public sealed class FontManagementQueryTests
         }, CancellationToken.None);
         var query = new FontManagementQuery(repository);
 
-        FontOverviewDto result = await query.GetOverviewAsync(CancellationToken.None);
+        var result = await query.GetOverviewAsync(CancellationToken.None);
 
         Assert.Equal(generationId, result.PublishedGenerationId);
         Assert.Equal(1, result.EligibleQuarantineCount);
@@ -228,14 +228,14 @@ public sealed class FontManagementQueryTests
     public async Task GetReportsAsync_ShouldShowOneReplacementPlanAndPreserveConflictsBetweenItsMembers()
     {
         var repository = new InMemoryFontRepository();
-        long generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await repository.WriteInventoryAsync(generation, [
             File(1, generation, "/fonts/keep.ttf", FontFileHealth.Healthy, Face(10, "TrueType")),
             File(2, generation, "/fonts/copy.ttf", FontFileHealth.Healthy, Face(20, "TrueType")),
             File(3, generation, "/fonts/older.ttf", FontFileHealth.Healthy, Face(30, "TrueType"))
         ], CancellationToken.None);
 
-        AnalysisBatch batch = await repository.PublishAnalysisAsync(new AnalysisBatch
+        var batch = await repository.PublishAnalysisAsync(new AnalysisBatch
         {
             GenerationId = generation,
             Status = AnalysisBatchStatus.Complete,
@@ -254,12 +254,12 @@ public sealed class FontManagementQueryTests
         }, CancellationToken.None);
         var query = new FontManagementQuery(repository);
 
-        PagedResult<FontReportItemDto> page = await query.GetReportsAsync(new FontReportQuery(1, 50, batch.Id, null, "all", null, null, null), CancellationToken.None);
-        PagedResult<FontReportItemDto> filtered = await query.GetReportsAsync(new FontReportQuery(1, 50, batch.Id, "metadataOnlyDifference", "all", "/fonts", "TrueType", "quarantineCandidate"), CancellationToken.None);
+        var page = await query.GetReportsAsync(new FontReportQuery(1, 50, batch.Id, null, "all", null, null, null), CancellationToken.None);
+        var filtered = await query.GetReportsAsync(new FontReportQuery(1, 50, batch.Id, "metadataOnlyDifference", "all", "/fonts", "TrueType", "quarantineCandidate"), CancellationToken.None);
 
         Assert.Equal(2, page.TotalCount);
-        FontReportItemDto plan = Assert.Single(page.Items, item => item.Action == FontReportAction.QuarantineCandidate);
-        FontReportReplacementDto replacement = Assert.IsType<FontReportReplacementDto>(plan.Replacement);
+        var plan = Assert.Single(page.Items, item => item.Action == FontReportAction.QuarantineCandidate);
+        var replacement = Assert.IsType<FontReportReplacementDto>(plan.Replacement);
         Assert.Equal(5, replacement.GroupId);
         Assert.Equal(2048, replacement.ReclaimableBytes);
         Assert.Equal([FontRelationshipKind.StrictFaceDuplicate, FontRelationshipKind.MetadataOnlyDifference], replacement.RelationshipKinds);
@@ -272,19 +272,19 @@ public sealed class FontManagementQueryTests
     public async Task GetReportsAsync_ShouldNotOfferPartialCollectionAsAWholeFileReplacement()
     {
         var repository = new InMemoryFontRepository();
-        long generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await repository.WriteInventoryAsync(generation, [
             File(1, generation, "/fonts/keep.ttf", FontFileHealth.Healthy, Face(10, "TrueType")),
             File(2, generation, "/fonts/collection.ttc", FontFileHealth.Healthy, Face(20, "TrueType"), Face(21, "TrueType"))
         ], CancellationToken.None);
-        AnalysisBatch batch = await repository.PublishAnalysisAsync(new AnalysisBatch
+        var batch = await repository.PublishAnalysisAsync(new AnalysisBatch
         {
             GenerationId = generation, Status = AnalysisBatchStatus.Complete, StartedUtc = DateTimeOffset.UnixEpoch, SummaryJson = "{}",
             Relations = [new FontRelationRecord { LeftFaceId = 10, RightFaceId = 20, RelationshipKind = FontRelationshipKind.StrictFaceDuplicate, ReplacementDirection = FontReplacementDirection.Both, EvidenceJson = "{}" }],
             Groups = [new DuplicateGroupRecord { Id = 5, RetainedFaceId = 10, EvidenceJson = "{}", Members = [Member(1, 10, DuplicateGroupMemberDecision.Retained), Member(2, 20, DuplicateGroupMemberDecision.QuarantineCandidate)] }]
         }, CancellationToken.None);
 
-        FontReportItemDto row = Assert.Single((await new FontManagementQuery(repository).GetReportsAsync(new FontReportQuery(1, 50, batch.Id, null, "all", null, null, null), CancellationToken.None)).Items);
+        var row = Assert.Single((await new FontManagementQuery(repository).GetReportsAsync(new FontReportQuery(1, 50, batch.Id, null, "all", null, null, null), CancellationToken.None)).Items);
 
         Assert.Null(row.Replacement);
         Assert.NotNull(row.PairEvidence);
@@ -294,13 +294,13 @@ public sealed class FontManagementQueryTests
     public async Task GetReportsAsync_ShouldApplyAllAllowlistedFiltersAndBoundPagination()
     {
         var repository = new InMemoryFontRepository();
-        long generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
-        FontFileRecord left = File(1, generationId, "/custom/alpha.ttf", FontFileHealth.Healthy, Face(10, "TrueType"));
-        FontFileRecord right = File(2, generationId, "/system/beta.otf", FontFileHealth.Healthy, Face(20, "OpenType CFF"));
-        FontFileRecord broken = File(3, generationId, "/custom/broken.ttf", FontFileHealth.Unclassifiable);
+        var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var left = File(1, generationId, "/custom/alpha.ttf", FontFileHealth.Healthy, Face(10, "TrueType"));
+        var right = File(2, generationId, "/system/beta.otf", FontFileHealth.Healthy, Face(20, "OpenType CFF"));
+        var broken = File(3, generationId, "/custom/broken.ttf", FontFileHealth.Unclassifiable);
         await repository.WriteInventoryAsync(generationId, [left, right, broken], CancellationToken.None);
 
-        AnalysisBatch batch = await repository.PublishAnalysisAsync(new AnalysisBatch
+        var batch = await repository.PublishAnalysisAsync(new AnalysisBatch
         {
             GenerationId = generationId,
             Status = AnalysisBatchStatus.Complete,
@@ -337,18 +337,18 @@ public sealed class FontManagementQueryTests
         }, CancellationToken.None);
         var query = new FontManagementQuery(repository);
 
-        PagedResult<FontReportItemDto> relationships = await query.GetReportsAsync(
+        var relationships = await query.GetReportsAsync(
             new FontReportQuery(1, 500, batch.Id, "strictFaceDuplicate", "exclude", "/custom", "TrueType", "quarantineCandidate"),
             CancellationToken.None);
-        PagedResult<FontReportItemDto> unclassifiable = await query.GetReportsAsync(
+        var unclassifiable = await query.GetReportsAsync(
             new FontReportQuery(1, 50, batch.Id, null, "only", "/custom", null, "retain"),
             CancellationToken.None);
 
-        FontReportItemDto relationship = Assert.Single(relationships.Items);
+        var relationship = Assert.Single(relationships.Items);
         Assert.Equal(200, relationships.PageSize);
         Assert.Equal(FontRelationshipKind.StrictFaceDuplicate, relationship.RelationshipKind);
         Assert.Equal(FontReportAction.QuarantineCandidate, relationship.Action);
-        FontReportItemDto unclassifiableItem = Assert.Single(unclassifiable.Items);
+        var unclassifiableItem = Assert.Single(unclassifiable.Items);
         Assert.True(unclassifiableItem.IsUnclassifiable);
         Assert.Equal([3L], unclassifiableItem.FileIds);
     }
@@ -372,7 +372,7 @@ public sealed class FontManagementQueryTests
         var repository = new InMemoryFontRepository();
         var query = new FontManagementQuery(repository);
 
-        PagedResult<FontGroupDto> result = await query.GetGroupsAsync(
+        var result = await query.GetGroupsAsync(
             new FontGroupQuery(1, 1000, null, null, null),
             CancellationToken.None);
 
@@ -384,7 +384,7 @@ public sealed class FontManagementQueryTests
     {
         var repository = new InMemoryFontRepository();
         await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
-        AnalysisBatch batch = await repository.PublishAnalysisAsync(new AnalysisBatch
+        var batch = await repository.PublishAnalysisAsync(new AnalysisBatch
         {
             GenerationId = 1,
             Status = AnalysisBatchStatus.Complete,
@@ -418,11 +418,11 @@ public sealed class FontManagementQueryTests
         }, CancellationToken.None);
         var query = new FontManagementQuery(repository);
 
-        PagedResult<FontGroupDto> result = await query.GetGroupsAsync(
+        var result = await query.GetGroupsAsync(
             new FontGroupQuery(1, 10, batch.Id, null, null),
             CancellationToken.None);
 
-        FontGroupDto group = Assert.Single(result.Items);
+        var group = Assert.Single(result.Items);
         Assert.Equal(5, group.Id);
         Assert.DoesNotContain("EvidenceJson", typeof(FontGroupDto).GetProperties().Select(property => property.Name));
         Assert.DoesNotContain("ScoreJson", typeof(FontGroupDto).GetProperties().Select(property => property.Name));
@@ -432,9 +432,9 @@ public sealed class FontManagementQueryTests
     public async Task GetAnalysisBatchesAsync_ShouldPageBeyondTheFirstThousandWithAnAccurateTotal()
     {
         var repository = new InMemoryFontRepository();
-        for (int index = 0; index < 1001; index++)
+        for (var index = 0; index < 1001; index++)
         {
-            long generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
             await repository.PublishAnalysisAsync(new AnalysisBatch
             {
                 GenerationId = generation,
@@ -447,7 +447,7 @@ public sealed class FontManagementQueryTests
         }
 
         var query = new FontManagementQuery(repository);
-        PagedResult<AnalysisBatchDto> result = await query.GetAnalysisBatchesAsync(6, 200, CancellationToken.None);
+        var result = await query.GetAnalysisBatchesAsync(6, 200, CancellationToken.None);
 
         Assert.Equal(1001, result.TotalCount);
         Assert.Equal(1, Assert.Single(result.Items).Id);
@@ -458,7 +458,7 @@ public sealed class FontManagementQueryTests
     {
         var repository = new InMemoryFontRepository();
         await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
-        AnalysisBatch batch = await repository.PublishAnalysisAsync(new AnalysisBatch
+        var batch = await repository.PublishAnalysisAsync(new AnalysisBatch
         {
             GenerationId = 1,
             Status = AnalysisBatchStatus.Complete,
@@ -507,12 +507,12 @@ public sealed class FontManagementQueryTests
         }, CancellationToken.None);
         var query = new FontManagementQuery(repository);
 
-        FontGroupDetailDto detail = Assert.IsType<FontGroupDetailDto>(await query.GetGroupDetailAsync(batch.Id, 5, CancellationToken.None));
+        var detail = Assert.IsType<FontGroupDetailDto>(await query.GetGroupDetailAsync(batch.Id, 5, CancellationToken.None));
 
-        PairEvidenceDto pair = Assert.Single(detail.Pairs);
+        var pair = Assert.Single(detail.Pairs);
         Assert.Empty(pair.EvidenceKeys);
         Assert.Empty(pair.DifferingCodePoints);
-        FontGroupMemberDto member = Assert.Single(detail.Group.Members, candidate => candidate.FaceId == 10);
+        var member = Assert.Single(detail.Group.Members, candidate => candidate.FaceId == 10);
         Assert.Equal(new RetentionScoreBreakdownDto(0, 0, 0, 0, 0), member.Score);
     }
 
@@ -520,14 +520,14 @@ public sealed class FontManagementQueryTests
     public async Task GetGroupDetailAsync_ShouldIncludeOnlyRelationsBetweenGroupMembers()
     {
         var repository = new InMemoryFontRepository();
-        long generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await repository.WriteInventoryAsync(generationId,
         [
             File(1, generationId, "/custom/alpha.ttc", FontFileHealth.Healthy, Face(10, "TrueType")),
             File(2, generationId, "/custom/beta.otf", FontFileHealth.Healthy, Face(20, "OpenType CFF")),
             File(3, generationId, "/custom/other.otf", FontFileHealth.Healthy, Face(30, "OpenType CFF"))
         ], CancellationToken.None);
-        AnalysisBatch batch = await repository.PublishAnalysisAsync(new AnalysisBatch
+        var batch = await repository.PublishAnalysisAsync(new AnalysisBatch
         {
             GenerationId = generationId,
             Status = AnalysisBatchStatus.Complete,
@@ -557,9 +557,9 @@ public sealed class FontManagementQueryTests
         }, CancellationToken.None);
 
         var query = new FontManagementQuery(repository);
-        FontGroupDetailDto detail = Assert.IsType<FontGroupDetailDto>(await query.GetGroupDetailAsync(batch.Id, 5, CancellationToken.None));
+        var detail = Assert.IsType<FontGroupDetailDto>(await query.GetGroupDetailAsync(batch.Id, 5, CancellationToken.None));
 
-        PairEvidenceDto pair = Assert.Single(detail.Pairs);
+        var pair = Assert.Single(detail.Pairs);
         Assert.Equal(10, pair.LeftFaceId);
         Assert.Equal(20, pair.RightFaceId);
         Assert.Equal("/custom/alpha.ttc", Assert.Single(detail.Group.Members, member => member.FaceId == 10).Face?.Path);
@@ -570,7 +570,7 @@ public sealed class FontManagementQueryTests
     public async Task GetQuarantineItemsAsync_ShouldExposeOriginalAndQuarantinePathsForReview()
     {
         var repository = new InMemoryFontRepository();
-        MaintenanceBatch batch = await repository.SaveMaintenanceBatchAsync(new MaintenanceBatch
+        var batch = await repository.SaveMaintenanceBatchAsync(new MaintenanceBatch
         {
             OperationRequestId = 1,
             Kind = FontOperationKind.Quarantine,
@@ -593,14 +593,14 @@ public sealed class FontManagementQueryTests
         }, CancellationToken.None);
         var query = new FontManagementQuery(repository);
 
-        QuarantineItemDto item = Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<QuarantineItemDto>>(
+        var item = Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<QuarantineItemDto>>(
             await query.GetQuarantineItemsAsync(batch.Id, CancellationToken.None)));
 
         Assert.Equal("/custom/fonts/Example Bold.otf", item.SourcePath);
         Assert.Equal("/quarantine/items/7.font", item.QuarantinePath);
         Assert.Equal(QuarantineItemStatus.FailedIo, item.Status);
         Assert.Equal(batch.Id, item.MaintenanceBatchId);
-        PagedResult<QuarantineItemDto> failed = await query.GetQuarantineItemsPageAsync(1, 50, "failed", CancellationToken.None);
+        var failed = await query.GetQuarantineItemsPageAsync(1, 50, "failed", CancellationToken.None);
         Assert.Equal(batch.Id, Assert.Single(failed.Items).MaintenanceBatchId);
         Assert.Empty((await query.GetQuarantineItemsPageAsync(1, 50, "pending", CancellationToken.None)).Items);
         await Assert.ThrowsAsync<ArgumentException>(() => query.GetQuarantineItemsPageAsync(1, 50, "unknown", CancellationToken.None));
@@ -610,7 +610,7 @@ public sealed class FontManagementQueryTests
     public async Task GetQuarantineItemsAsync_ShouldRejectNonQuarantineMaintenanceBatch()
     {
         var repository = new InMemoryFontRepository();
-        MaintenanceBatch batch = await repository.SaveMaintenanceBatchAsync(new MaintenanceBatch
+        var batch = await repository.SaveMaintenanceBatchAsync(new MaintenanceBatch
         {
             OperationRequestId = 1,
             Kind = FontOperationKind.Restore,
@@ -631,7 +631,7 @@ public sealed class FontManagementQueryTests
         }, CancellationToken.None);
         var query = new FontManagementQuery(repository);
 
-        IReadOnlyList<QuarantineItemDto>? result = await query.GetQuarantineItemsAsync(batch.Id, CancellationToken.None);
+        var result = await query.GetQuarantineItemsAsync(batch.Id, CancellationToken.None);
 
         Assert.Null(result);
     }

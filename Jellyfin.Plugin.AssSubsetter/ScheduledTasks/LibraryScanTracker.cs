@@ -139,7 +139,7 @@ public class LibraryScanTracker : IHostedService, IDisposable
 
             // Already waiting: keep its place but process the latest state, e.g. the resolution found by probing.
             // TryUpdate fails once the consumer has taken the item, and the next pass queues it again.
-            if (_pending.TryGetValue(video.Id, out Video? waiting) && _pending.TryUpdate(video.Id, video, waiting))
+            if (_pending.TryGetValue(video.Id, out var waiting) && _pending.TryUpdate(video.Id, video, waiting))
             {
                 return;
             }
@@ -149,9 +149,9 @@ public class LibraryScanTracker : IHostedService, IDisposable
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "A failure processing one subtitle or library item must leave the background queue available for subsequent items.")]
     private async Task ConsumeQueueAsync(CancellationToken cancellationToken)
     {
-        await foreach (Guid itemId in _processQueue.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+        await foreach (var itemId in _processQueue.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
         {
-            if (!_pending.TryRemove(itemId, out Video? video))
+            if (!_pending.TryRemove(itemId, out var video))
             {
                 continue;
             }
@@ -159,7 +159,7 @@ public class LibraryScanTracker : IHostedService, IDisposable
             try
             {
                 // Jellyfin records external subtitles when it probes a new item, and the update it then raises queues the item again.
-                foreach (string originalAssPath in _subtitleStreamResolver.GetExternalAssPaths(video))
+                foreach (var originalAssPath in _subtitleStreamResolver.GetExternalAssPaths(video))
                 {
                     if (_logger.IsEnabled(LogLevel.Debug))
                     {

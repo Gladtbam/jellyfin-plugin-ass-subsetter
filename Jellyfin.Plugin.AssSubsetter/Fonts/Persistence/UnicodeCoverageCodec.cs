@@ -11,8 +11,8 @@ internal static class UnicodeCoverageCodec
 {
     public static byte[] Encode(IReadOnlyList<UnicodeRange> ranges)
     {
-        byte[] bytes = new byte[checked(ranges.Count * 8)];
-        for (int index = 0; index < ranges.Count; index++)
+        var bytes = new byte[checked(ranges.Count * 8)];
+        for (var index = 0; index < ranges.Count; index++)
         {
             BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(index * 8, 4), ranges[index].Start);
             BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan((index * 8) + 4, 4), ranges[index].End);
@@ -29,10 +29,10 @@ internal static class UnicodeCoverageCodec
         }
 
         var ranges = new UnicodeRange[bytes.Length / 8];
-        for (int index = 0; index < ranges.Length; index++)
+        for (var index = 0; index < ranges.Length; index++)
         {
-            uint start = BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(index * 8, 4));
-            uint end = BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan((index * 8) + 4, 4));
+            var start = BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(index * 8, 4));
+            var end = BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan((index * 8) + 4, 4));
             if (start > end || end > 0x10FFFF || (index > 0 && start <= ranges[index - 1].End))
             {
                 throw new InvalidDataException("Unicode coverage contains an invalid or overlapping range.");

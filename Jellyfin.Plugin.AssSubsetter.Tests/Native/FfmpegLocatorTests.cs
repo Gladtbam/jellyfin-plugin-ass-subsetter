@@ -9,7 +9,7 @@ public class FfmpegLocatorTests
     [Fact]
     public void FindPath_ShouldPreferEnvironmentOption()
     {
-        string? result = FfmpegLocator.FindPath(
+        var result = FfmpegLocator.FindPath(
             "--ffmpeg=\"C:\\Jellyfin FFmpeg\\ffmpeg.exe\" --other=value",
             ["server", "--ffmpeg=C:\\command\\ffmpeg.exe"],
             path => path is "C:\\Jellyfin FFmpeg\\ffmpeg.exe" or "C:\\command\\ffmpeg.exe");
@@ -22,7 +22,7 @@ public class FfmpegLocatorTests
     [InlineData("--ffmpeg=\"C:\\Program Files\\Jellyfin\\ffmpeg.exe\"", "C:\\Program Files\\Jellyfin\\ffmpeg.exe")]
     public void FindPath_ShouldParseCommandLineArgument(string argument, string expected)
     {
-        string? result = FfmpegLocator.FindPath(null, ["server", argument], path => path == expected);
+        var result = FfmpegLocator.FindPath(null, ["server", argument], path => path == expected);
 
         Assert.Equal(expected, result);
     }
@@ -32,7 +32,7 @@ public class FfmpegLocatorTests
     {
         const string Expected = "C:\\Program Files\\Jellyfin\\ffmpeg.exe";
 
-        string? result = FfmpegLocator.FindPath(null, ["server", $"--ffmpeg={Expected}"], path => path == Expected);
+        var result = FfmpegLocator.FindPath(null, ["server", $"--ffmpeg={Expected}"], path => path == Expected);
 
         Assert.Equal(Expected, result);
     }
@@ -40,7 +40,7 @@ public class FfmpegLocatorTests
     [Fact]
     public void FindPath_ShouldUseWellKnownPathAsLastFallback()
     {
-        string? result = FfmpegLocator.FindPath(null, ["server"], path => path == "/usr/lib/jellyfin-ffmpeg/ffmpeg");
+        var result = FfmpegLocator.FindPath(null, ["server"], path => path == "/usr/lib/jellyfin-ffmpeg/ffmpeg");
 
         Assert.Equal("/usr/lib/jellyfin-ffmpeg/ffmpeg", result);
     }
@@ -48,7 +48,7 @@ public class FfmpegLocatorTests
     [Fact]
     public void FindPath_ShouldReturnNull_WhenNoCandidateExists()
     {
-        string? result = FfmpegLocator.FindPath("--ffmpeg=/missing/ffmpeg", ["server"], _ => false);
+        var result = FfmpegLocator.FindPath("--ffmpeg=/missing/ffmpeg", ["server"], _ => false);
 
         Assert.Null(result);
     }
@@ -56,9 +56,9 @@ public class FfmpegLocatorTests
     [Fact]
     public void ResolveJellyfinEncoderPath_ShouldUseAnExistingFilePath()
     {
-        string encoder = Path.Join(Path.GetTempPath(), "custom-ffmpeg", "ffmpeg");
+        var encoder = Path.Join(Path.GetTempPath(), "custom-ffmpeg", "ffmpeg");
 
-        string? result = FfmpegLocator.ResolveJellyfinEncoderPath(encoder, null, path => path == encoder);
+        var result = FfmpegLocator.ResolveJellyfinEncoderPath(encoder, null, path => path == encoder);
 
         Assert.Equal(encoder, result);
     }
@@ -66,11 +66,11 @@ public class FfmpegLocatorTests
     [Fact]
     public void ResolveJellyfinEncoderPath_ShouldResolveABareNameOnPath()
     {
-        string first = Path.Join(Path.GetTempPath(), "first-bin");
-        string second = Path.Join(Path.GetTempPath(), "second-bin");
-        string expected = Path.Join(second, "ffmpeg");
+        var first = Path.Join(Path.GetTempPath(), "first-bin");
+        var second = Path.Join(Path.GetTempPath(), "second-bin");
+        var expected = Path.Join(second, "ffmpeg");
 
-        string? result = FfmpegLocator.ResolveJellyfinEncoderPath("ffmpeg", $"{first}{Path.PathSeparator}{second}", path => path == expected);
+        var result = FfmpegLocator.ResolveJellyfinEncoderPath("ffmpeg", $"{first}{Path.PathSeparator}{second}", path => path == expected);
 
         Assert.Equal(expected, result);
     }
@@ -83,7 +83,7 @@ public class FfmpegLocatorTests
     [InlineData("ffmpeg")]
     public void ResolveJellyfinEncoderPath_ShouldReturnNull_WhenJellyfinHasNoUsableEncoder(string? encoder)
     {
-        string? result = FfmpegLocator.ResolveJellyfinEncoderPath(encoder, Path.GetTempPath(), _ => false);
+        var result = FfmpegLocator.ResolveJellyfinEncoderPath(encoder, Path.GetTempPath(), _ => false);
 
         Assert.Null(result);
     }
@@ -91,8 +91,8 @@ public class FfmpegLocatorTests
     [Fact]
     public async Task StartupService_ShouldMakeJellyfinsEncoderTheFirstChoice()
     {
-        CancellationToken token = TestContext.Current.CancellationToken;
-        string encoder = Path.Join(Path.GetTempPath(), "jellyfin-ffmpeg-" + Guid.NewGuid().ToString("N"));
+        var token = TestContext.Current.CancellationToken;
+        var encoder = Path.Join(Path.GetTempPath(), "jellyfin-ffmpeg-" + Guid.NewGuid().ToString("N"));
         await File.WriteAllTextAsync(encoder, string.Empty, token);
         var mediaEncoder = new Mock<IMediaEncoder>();
         mediaEncoder.SetupGet(value => value.EncoderPath).Returns(encoder);

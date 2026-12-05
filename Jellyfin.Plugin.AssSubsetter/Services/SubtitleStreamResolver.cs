@@ -73,7 +73,7 @@ public sealed class SubtitleStreamResolver
     [SuppressMessage("Security", "CA3003:Review code for file path injection vulnerabilities", Justification = "The path comes from a media stream stored in Jellyfin's media source model.")]
     private static string? ExternalAssPath(MediaStream? stream)
     {
-        string? path = stream?.Path;
+        var path = stream?.Path;
         return stream is { Type: MediaStreamType.Subtitle, IsExternal: true }
             && !string.IsNullOrWhiteSpace(path)
             && string.Equals(Path.GetExtension(path), ".ass", StringComparison.OrdinalIgnoreCase)

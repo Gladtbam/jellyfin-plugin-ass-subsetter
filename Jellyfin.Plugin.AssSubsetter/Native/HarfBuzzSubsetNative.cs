@@ -195,7 +195,7 @@ public static partial class HarfBuzzSubsetNative
 
             // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
 
-            var resultDataPtr = HbBlobGetData(resultBlob, out uint length);
+            var resultDataPtr = HbBlobGetData(resultBlob, out var length);
             if (resultDataPtr == nint.Zero || length == 0)
             {
                 logger.LogError("[AssSubsetter] hb_blob_get_data failed or returned 0 length.");
@@ -212,7 +212,7 @@ public static partial class HarfBuzzSubsetNative
                 return null;
             }
 
-            byte[] result = new byte[length];
+            var result = new byte[length];
             Marshal.Copy(resultDataPtr, result, 0, (int)length);
 
             // Cleanup

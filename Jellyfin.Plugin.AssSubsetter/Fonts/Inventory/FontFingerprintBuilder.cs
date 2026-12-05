@@ -18,10 +18,10 @@ public static class FontFingerprintBuilder
     /// <returns>The canonical Face fingerprints.</returns>
     public static FontFaceFingerprints BuildFace(OpenTypeFace face)
     {
-        ReadOnlyMemory<byte> strict = BuildStrictFingerprint(face);
+        var strict = BuildStrictFingerprint(face);
         var semantic = new Dictionary<FontSemanticGroup, ReadOnlyMemory<byte>>();
-        IReadOnlyList<KeyValuePair<FontSemanticGroup, OpenTypeTable>> semanticTables = FontSemanticCanonicalizer.Build(face, out bool complete);
-        foreach (IGrouping<FontSemanticGroup, KeyValuePair<FontSemanticGroup, OpenTypeTable>> group in semanticTables.GroupBy(table => table.Key))
+        var semanticTables = FontSemanticCanonicalizer.Build(face, out var complete);
+        foreach (var group in semanticTables.GroupBy(table => table.Key))
         {
             semantic.Add(group.Key, HashTables(group.Select(table => table.Value).OrderBy(table => table.Tag)));
         }
@@ -40,9 +40,9 @@ public static class FontFingerprintBuilder
 
     private static ReadOnlyMemory<byte> HashTables(IEnumerable<OpenTypeTable> tables)
     {
-        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         Span<byte> header = stackalloc byte[8];
-        foreach (OpenTypeTable table in tables)
+        foreach (var table in tables)
         {
             BinaryPrimitives.WriteUInt32BigEndian(header[..4], table.Tag);
             BinaryPrimitives.WriteUInt32BigEndian(header.Slice(4, 4), checked((uint)table.Length));
@@ -55,7 +55,7 @@ public static class FontFingerprintBuilder
 
     private static void AppendCanonicalTable(IncrementalHash hash, OpenTypeTable table)
     {
-        ReadOnlySpan<byte> data = table.Data.Span;
+        var data = table.Data.Span;
         if (table.Tag != _headTag || data.Length < 12)
         {
             hash.AppendData(data);
@@ -71,7 +71,7 @@ public static class FontFingerprintBuilder
 
     internal static FontSemanticGroup Classify(uint tag)
     {
-        string value = OpenTypeTag.ToString(tag);
+        var value = OpenTypeTag.ToString(tag);
         return value switch
         {
             "name" or "DSIG" or "meta" => FontSemanticGroup.Metadata,

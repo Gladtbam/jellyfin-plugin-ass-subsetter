@@ -19,7 +19,7 @@ public sealed class FontTaskMutualExclusionTests
     public async Task ScheduledConflictsAreCancelledBeforeClaimingRequests(string activeOperation)
     {
         using var fixture = await Fixture.CreateAsync(activeOperation);
-        Task running = fixture.Start(activeOperation);
+        var running = fixture.Start(activeOperation);
         try
         {
             await fixture.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
@@ -57,7 +57,7 @@ public sealed class FontTaskMutualExclusionTests
     public async Task DurableConflictsRemainPendingAndCanExecuteAfterRelease(string activeOperation)
     {
         using var fixture = await Fixture.CreateAsync(activeOperation);
-        Task running = fixture.Start(activeOperation);
+        var running = fixture.Start(activeOperation);
         OperationRequest? purge = null;
         try
         {
@@ -68,13 +68,13 @@ public sealed class FontTaskMutualExclusionTests
                 FontOperationKind.Restore, FontOperationKind.Purge,
                 FontOperationKind.NormalizeNames, FontOperationKind.RollbackNames, FontOperationKind.RefreshRenameCandidates
             ];
-            foreach (FontOperationKind kind in kinds)
+            foreach (var kind in kinds)
             {
-                OperationRequest request = await fixture.Repository.CreateOperationRequestAsync(new OperationRequest
+                var request = await fixture.Repository.CreateOperationRequestAsync(new OperationRequest
                 {
                     Kind = kind, IdempotencyKey = "deferred-" + kind, RequestJson = "{}"
                 }, CancellationToken.None);
-                FontTaskExecutionResult result = kind == FontOperationKind.Restore
+                var result = kind == FontOperationKind.Restore
                     ? await fixture.Executor.RestoreQuarantinedFontsAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken)
                     : await fixture.Executor.ExecutePendingOperationAsync(kind, new InlineProgress(_ => { }), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
                 Assert.Null(result.OperationRequestId);
@@ -88,7 +88,7 @@ public sealed class FontTaskMutualExclusionTests
             await running.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         }
 
-        FontTaskExecutionResult completed = await fixture.Executor.ExecutePendingOperationAsync(
+        var completed = await fixture.Executor.ExecutePendingOperationAsync(
             FontOperationKind.Purge, new InlineProgress(_ => { }), CancellationToken.None);
         Assert.Equal(purge!.Id, completed.OperationRequestId);
         Assert.Equal(OperationRequestStatus.Complete, (await fixture.Repository.GetOperationRequestAsync(purge.Id, CancellationToken.None))!.Status);
@@ -104,18 +104,18 @@ public sealed class FontTaskMutualExclusionTests
         public static async Task<Fixture> CreateAsync(string activeOperation)
         {
             var fixture = new Fixture();
-            long generation = await fixture.Repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+            var generation = await fixture.Repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
             await fixture.Repository.WriteInventoryAsync(generation, [new FontFileRecord
             {
                 Id = 1, GenerationId = generation, Path = "font.ttf", NormalizedPath = "FONT.TTF",
                 PhysicalIdentity = "file-1", Sha256 = new byte[] { 1 }, Health = FontFileHealth.Healthy, Faces = []
             }], CancellationToken.None);
 
-            AnalysisBatch analysis = await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch
+            var analysis = await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch
             {
                 GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}"
             }, CancellationToken.None);
-            FontOperationKind kind = activeOperation switch
+            var kind = activeOperation switch
             {
                 "quarantine" => FontOperationKind.Quarantine,
                 "restore" => FontOperationKind.Restore,

@@ -187,7 +187,7 @@ public sealed class FontRenameCandidateService
 
         foreach (var candidate in selected.Items)
         {
-            string? reason = candidate.SkipReason ?? await GetLiveExclusionAsync(candidate, cancellationToken).ConfigureAwait(false);
+            var reason = candidate.SkipReason ?? await GetLiveExclusionAsync(candidate, cancellationToken).ConfigureAwait(false);
             if (reason is not null)
             {
                 throw new InvalidOperationException("A selected file is no longer eligible: " + reason);
@@ -237,20 +237,20 @@ public sealed class FontRenameCandidateService
             return null;
         }
 
-        string identity = current.GenerationId + ":" + current.AnalysisBatchId + ":" + current.RuleFingerprint + ":" + string.Join("|", eligible.OrderBy(item => item.File.Id).Select(item => item.File.Id + ":" + Convert.ToHexString(item.File.Sha256.Span) + ":" + item.NewPath));
-        string baseKey = "rename-current:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
+        var identity = current.GenerationId + ":" + current.AnalysisBatchId + ":" + current.RuleFingerprint + ":" + string.Join("|", eligible.OrderBy(item => item.File.Id).Select(item => item.File.Id + ":" + Convert.ToHexString(item.File.Sha256.Span) + ":" + item.NewPath));
+        var baseKey = "rename-current:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
         var history = await _repository.LoadRenameStateRequestsAsync(cancellationToken).ConfigureAwait(false);
-        long lastAttempt = history.Where(request => request.Status is OperationRequestStatus.Complete or OperationRequestStatus.Failed or OperationRequestStatus.Cancelled)
+        var lastAttempt = history.Where(request => request.Status is OperationRequestStatus.Complete or OperationRequestStatus.Failed or OperationRequestStatus.Cancelled)
             .Where(request => request.IdempotencyKey == baseKey || request.IdempotencyKey.StartsWith(baseKey + ":attempt:", StringComparison.Ordinal))
             .Select(request => request.Id).DefaultIfEmpty(0).Max();
-        string key = lastAttempt == 0 ? baseKey : baseKey + ":attempt:" + lastAttempt;
+        var key = lastAttempt == 0 ? baseKey : baseKey + ":attempt:" + lastAttempt;
         return await CreateRequestAsync(current.GenerationId, current.AnalysisBatchId, current.RuleFingerprint, [.. eligible.Select(item => item.File.Id)], key, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<FontRenameCandidatePreparation> PrepareAsync(AnalysisBatch analysis, long? requestId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        FontNamingRules rules = _rules();
+        var rules = _rules();
         var requirements = ReadRequirements();
         var files = await _repository.LoadInventoryAsync(analysis.GenerationId, cancellationToken).ConfigureAwait(false);
         if (files.Any(file => file.GenerationId != analysis.GenerationId))
@@ -290,9 +290,9 @@ public sealed class FontRenameCandidateService
     {
         try
         {
-            string path = candidate.File.Path;
-            string? target = candidate.NewPath;
-            string? root = candidate.SourceRoot;
+            var path = candidate.File.Path;
+            var target = candidate.NewPath;
+            var root = candidate.SourceRoot;
             var policy = _policy();
             if (root is null || target is null || !FontPathComparison.IsWithin(path, root) || !FontPathComparison.IsWithin(target, root)
                 || !FontPathComparison.Comparer.Equals(policy.GetOwningCustomRoot(path), root) || !FontPathComparison.Comparer.Equals(policy.GetOwningCustomRoot(target), root)

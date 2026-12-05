@@ -74,7 +74,7 @@ public partial class AssToSupConverter : IDisposable
                 _logger.LogInformation("[AssSubsetter] Starting ASS to SUP conversion for {File} ({Width}x{Height})...", inputAssPath, videoWidth, videoHeight);
             }
 
-            SubsetArtifact? artifact = _assProcessor is null
+            var artifact = _assProcessor is null
                 ? null
                 : await _assProcessor.GenerateSubsetArtifactAsync(inputAssPath, cancellationToken).ConfigureAwait(false);
             if (artifact is null || artifact.HasMissingFonts || artifact.Fonts.Any(font => font.Data.Length == 0))
@@ -93,12 +93,12 @@ public partial class AssToSupConverter : IDisposable
                 return false;
             }
 
-            bool result = await AtomicCacheFile.WriteAsync(
+            var result = await AtomicCacheFile.WriteAsync(
                 outputSupPath,
                 async (partialPath, token) =>
                 {
                     // Run the CPU-intensive rendering on a thread pool thread
-                    bool rendered = await Task.Run(
+                    var rendered = await Task.Run(
                         () => RenderAndEncode(artifact, partialPath, videoWidth, videoHeight, events, token),
                         token).ConfigureAwait(false);
 
@@ -148,9 +148,9 @@ public partial class AssToSupConverter : IDisposable
         List<AssEvent> events,
         CancellationToken cancellationToken)
     {
-        nint library = nint.Zero;
-        nint renderer = nint.Zero;
-        nint track = nint.Zero;
+        var library = nint.Zero;
+        var renderer = nint.Zero;
+        var track = nint.Zero;
 
         try
         {
@@ -163,7 +163,7 @@ public partial class AssToSupConverter : IDisposable
             }
 
             // Consume only bytes prepared under the published font selection's leases.
-            foreach (SubsetFontAttachment font in artifact.Fonts)
+            foreach (var font in artifact.Fonts)
             {
                 fixed (byte* data = font.Data)
                 {
@@ -187,7 +187,7 @@ public partial class AssToSupConverter : IDisposable
             LibassNative.AssSetFonts(renderer, null, null, 0, null, 0);
 
             // Load ASS file
-            byte[] assBytes = Encoding.UTF8.GetBytes(artifact.AssContent);
+            var assBytes = Encoding.UTF8.GetBytes(artifact.AssContent);
             fixed (byte* data = assBytes)
             {
                 track = LibassNative.AssReadMemory(library, data, (nuint)assBytes.Length, null);
@@ -200,12 +200,12 @@ public partial class AssToSupConverter : IDisposable
             }
 
             // Render and encode
-            int frameIntervalMs = 1000 / Math.Clamp(Config.AssToSupFrameRate, 10, 60);
+            var frameIntervalMs = 1000 / Math.Clamp(Config.AssToSupFrameRate, 10, 60);
 
             using var fileStream = new FileStream(outputSupPath, FileMode.Create, FileAccess.Write, FileShare.None);
 
             ushort compositionNumber = 0;
-            bool wasVisible = false;
+            var wasVisible = false;
 
             // Build sorted list of all interesting time points
             var timePoints = BuildTimePoints(events, frameIntervalMs);
@@ -215,12 +215,12 @@ public partial class AssToSupConverter : IDisposable
                 _logger.LogDebug("[AssSubsetter] Processing {Count} time points for rendering...", timePoints.Count);
             }
 
-            foreach (long timeMs in timePoints)
+            foreach (var timeMs in timePoints)
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
                 // Render frame at this timestamp
-                nint imagePtr = LibassNative.AssRenderFrame(renderer, track, timeMs, out int changed);
+                var imagePtr = LibassNative.AssRenderFrame(renderer, track, timeMs, out var changed);
 
                 if (changed == 0 && wasVisible)
                 {
@@ -234,7 +234,7 @@ public partial class AssToSupConverter : IDisposable
                     if (wasVisible)
                     {
                         // Write clear set
-                        long pts90 = timeMs * 90; // Convert ms to 90kHz ticks
+                        var pts90 = timeMs * 90; // Convert ms to 90kHz ticks
                         PgsEncoder.WriteClearSet(fileStream, pts90, videoWidth, videoHeight, compositionNumber);
                         compositionNumber++;
                         wasVisible = false;
@@ -243,21 +243,21 @@ public partial class AssToSupConverter : IDisposable
                     continue;
                 }
 
-                byte[] croppedRgba = ComposeFrame(
+                var croppedRgba = ComposeFrame(
                     imagePtr,
                     videoWidth,
                     videoHeight,
-                    out int cropX,
-                    out int cropY,
-                    out int cropW,
-                    out int cropH);
+                    out var cropX,
+                    out var cropY,
+                    out var cropW,
+                    out var cropH);
 
                 if (cropW <= 0 || cropH <= 0)
                 {
                     // Empty frame after cropping
                     if (wasVisible)
                     {
-                        long pts90 = timeMs * 90;
+                        var pts90 = timeMs * 90;
                         PgsEncoder.WriteClearSet(fileStream, pts90, videoWidth, videoHeight, compositionNumber);
                         compositionNumber++;
                         wasVisible = false;
@@ -266,10 +266,10 @@ public partial class AssToSupConverter : IDisposable
                     continue;
                 }
 
-                PgsEncoder.QuantizeToPalette(croppedRgba, cropW, cropH, out byte[] indexedBitmap, out uint[] palette);
+                PgsEncoder.QuantizeToPalette(croppedRgba, cropW, cropH, out var indexedBitmap, out var palette);
 
                 // Write display set
-                long displayPts90 = timeMs * 90;
+                var displayPts90 = timeMs * 90;
                 PgsEncoder.WriteDisplaySet(
                     fileStream,
                     displayPts90,
@@ -290,8 +290,8 @@ public partial class AssToSupConverter : IDisposable
             // Final clear if still visible
             if (wasVisible && events.Count > 0)
             {
-                long endMs = events.Max(e => e.EndMs);
-                long endPts90 = endMs * 90;
+                var endMs = events.Max(e => e.EndMs);
+                var endPts90 = endMs * 90;
                 PgsEncoder.WriteClearSet(fileStream, endPts90, videoWidth, videoHeight, compositionNumber);
             }
 
@@ -330,7 +330,7 @@ public partial class AssToSupConverter : IDisposable
         out int cropH)
     {
         int minX = width, minY = height, maxX = 0, maxY = 0;
-        nint current = firstImage;
+        var current = firstImage;
         while (current != nint.Zero)
         {
             var img = Marshal.PtrToStructure<LibassNative.AssImage>(current);
@@ -356,7 +356,7 @@ public partial class AssToSupConverter : IDisposable
         cropY = minY;
         cropW = maxX - minX;
         cropH = maxY - minY;
-        byte[] rgba = new byte[cropW * cropH * 4];
+        var rgba = new byte[cropW * cropH * 4];
 
         // Translate each layer into crop coordinates while retaining libass's blend order and source stride.
         current = firstImage;
@@ -365,10 +365,10 @@ public partial class AssToSupConverter : IDisposable
             var img = Marshal.PtrToStructure<LibassNative.AssImage>(current);
             if (img._w > 0 && img._h > 0 && img._bitmap != nint.Zero)
             {
-                byte r = (byte)((img._color >> 24) & 0xFF);
-                byte g = (byte)((img._color >> 16) & 0xFF);
-                byte b = (byte)((img._color >> 8) & 0xFF);
-                byte a = (byte)(255 - (img._color & 0xFF)); // ASS alpha is inverted
+                var r = (byte)((img._color >> 24) & 0xFF);
+                var g = (byte)((img._color >> 16) & 0xFF);
+                var b = (byte)((img._color >> 8) & 0xFF);
+                var a = (byte)(255 - (img._color & 0xFF)); // ASS alpha is inverted
                 img._dstX -= cropX;
                 img._dstY -= cropY;
                 BlendImage(rgba, cropW, cropH, img, r, g, b, a);
@@ -393,48 +393,48 @@ public partial class AssToSupConverter : IDisposable
         byte b,
         byte baseAlpha)
     {
-        int srcStride = img._stride;
+        var srcStride = img._stride;
 
-        for (int y = 0; y < img._h; y++)
+        for (var y = 0; y < img._h; y++)
         {
-            int dstY = img._dstY + y;
+            var dstY = img._dstY + y;
             if (dstY < 0 || dstY >= canvasHeight)
             {
                 continue;
             }
 
-            for (int x = 0; x < img._w; x++)
+            for (var x = 0; x < img._w; x++)
             {
-                int dstX = img._dstX + x;
+                var dstX = img._dstX + x;
                 if (dstX < 0 || dstX >= canvasWidth)
                 {
                     continue;
                 }
 
                 // Read alpha coverage from bitmap
-                byte coverage = Marshal.ReadByte(img._bitmap, (y * srcStride) + x);
+                var coverage = Marshal.ReadByte(img._bitmap, (y * srcStride) + x);
                 if (coverage == 0)
                 {
                     continue;
                 }
 
                 // Calculate effective alpha
-                int alpha = ((coverage * baseAlpha) + 127) / 255;
+                var alpha = ((coverage * baseAlpha) + 127) / 255;
                 if (alpha == 0)
                 {
                     continue;
                 }
 
-                int pixelOffset = ((dstY * canvasWidth) + dstX) * 4;
+                var pixelOffset = ((dstY * canvasWidth) + dstX) * 4;
 
                 // Read existing pixel
-                byte dstR = canvas[pixelOffset];
-                byte dstG = canvas[pixelOffset + 1];
-                byte dstB = canvas[pixelOffset + 2];
-                byte dstA = canvas[pixelOffset + 3];
+                var dstR = canvas[pixelOffset];
+                var dstG = canvas[pixelOffset + 1];
+                var dstB = canvas[pixelOffset + 2];
+                var dstA = canvas[pixelOffset + 3];
 
                 // Alpha compositing (Porter-Duff "over" operation)
-                int outA = alpha + (((dstA * (255 - alpha)) + 127) / 255);
+                var outA = alpha + (((dstA * (255 - alpha)) + 127) / 255);
                 if (outA > 0)
                 {
                     canvas[pixelOffset] = (byte)(((r * alpha) + (dstR * dstA * (255 - alpha) / 255) + (outA / 2)) / outA);
@@ -467,10 +467,10 @@ public partial class AssToSupConverter : IDisposable
             }
 
             // Sample intermediate frames for animation support
-            bool hasAnimation = evt.HasAnimation;
+            var hasAnimation = evt.HasAnimation;
             if (hasAnimation)
             {
-                for (long t = evt.StartMs + frameIntervalMs; t < evt.EndMs; t += frameIntervalMs)
+                for (var t = evt.StartMs + frameIntervalMs; t < evt.EndMs; t += frameIntervalMs)
                 {
                     timeSet.Add(t);
                 }
@@ -494,14 +494,14 @@ public partial class AssToSupConverter : IDisposable
     private static List<AssEvent> ParseArtifactEvents(string assContent)
     {
         var events = new List<AssEvent>();
-        bool inEvents = false;
-        int startIdx = -1;
-        int endIdx = -1;
-        int textIdx = -1;
+        var inEvents = false;
+        var startIdx = -1;
+        var endIdx = -1;
+        var textIdx = -1;
 
-        foreach (string rawLine in assContent.Split('\n'))
+        foreach (var rawLine in assContent.Split('\n'))
         {
-            string line = rawLine.Trim();
+            var line = rawLine.Trim();
 
             if (line.StartsWith('['))
             {
@@ -533,28 +533,28 @@ public partial class AssToSupConverter : IDisposable
                 continue;
             }
 
-            string content = line[9..];
+            var content = line[9..];
             // Split by comma, but only up to the text field (text can contain commas)
-            int maxSplits = Math.Max(startIdx, Math.Max(endIdx, textIdx >= 0 ? textIdx : 0));
-            string[] parts = content.Split(',', maxSplits + 1);
+            var maxSplits = Math.Max(startIdx, Math.Max(endIdx, textIdx >= 0 ? textIdx : 0));
+            var parts = content.Split(',', maxSplits + 1);
 
             if (parts.Length <= Math.Max(startIdx, endIdx))
             {
                 continue;
             }
 
-            long start = ParseAssTimestamp(parts[startIdx].Trim());
-            long end = ParseAssTimestamp(parts[endIdx].Trim());
+            var start = ParseAssTimestamp(parts[startIdx].Trim());
+            var end = ParseAssTimestamp(parts[endIdx].Trim());
 
             if (start < 0 || end <= start)
             {
                 continue;
             }
 
-            bool hasAnimation = false;
+            var hasAnimation = false;
             if (textIdx >= 0 && parts.Length > textIdx)
             {
-                string text = parts[textIdx];
+                var text = parts[textIdx];
                 // Check for animation tags
                 hasAnimation = text.Contains("\\t(", StringComparison.OrdinalIgnoreCase) ||
                                text.Contains("\\move(", StringComparison.OrdinalIgnoreCase) ||
@@ -580,10 +580,10 @@ public partial class AssToSupConverter : IDisposable
             return -1;
         }
 
-        int hours = int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
-        int minutes = int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture);
-        int seconds = int.Parse(match.Groups[3].Value, CultureInfo.InvariantCulture);
-        int centiseconds = int.Parse(match.Groups[4].Value, CultureInfo.InvariantCulture);
+        var hours = int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture);
+        var minutes = int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture);
+        var seconds = int.Parse(match.Groups[3].Value, CultureInfo.InvariantCulture);
+        var centiseconds = int.Parse(match.Groups[4].Value, CultureInfo.InvariantCulture);
 
         return (((hours * 3600L) + (minutes * 60L) + seconds) * 1000L) + (centiseconds * 10L);
     }

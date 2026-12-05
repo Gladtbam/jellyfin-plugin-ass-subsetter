@@ -50,34 +50,34 @@ public class MksMuxer
     {
         ArgumentNullException.ThrowIfNull(artifact);
 
-        string? ffmpegPath = _ffmpegPathFactory();
+        var ffmpegPath = _ffmpegPathFactory();
         if (string.IsNullOrWhiteSpace(ffmpegPath))
         {
             _logger.LogWarning("[AssSubsetter] Jellyfin FFmpeg could not be located; MKS generation is unavailable.");
             return false;
         }
 
-        string fullOutputPath = Path.GetFullPath(outputPath);
-        string outputDirectory = Path.GetDirectoryName(fullOutputPath) ?? throw new InvalidOperationException("MKS output path has no parent directory.");
+        var fullOutputPath = Path.GetFullPath(outputPath);
+        var outputDirectory = Path.GetDirectoryName(fullOutputPath) ?? throw new InvalidOperationException("MKS output path has no parent directory.");
         Directory.CreateDirectory(outputDirectory);
 
-        string operationId = Guid.NewGuid().ToString("N");
-        string workspacePath = Path.Join(outputDirectory, $".mks-{operationId}");
-        string partialPath = Path.Join(outputDirectory, $"{Path.GetFileName(fullOutputPath)}.{operationId}.partial.mks");
+        var operationId = Guid.NewGuid().ToString("N");
+        var workspacePath = Path.Join(outputDirectory, $".mks-{operationId}");
+        var partialPath = Path.Join(outputDirectory, $"{Path.GetFileName(fullOutputPath)}.{operationId}.partial.mks");
 
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
             Directory.CreateDirectory(workspacePath);
 
-            string assPath = Path.Join(workspacePath, "subtitle.ass");
+            var assPath = Path.Join(workspacePath, "subtitle.ass");
             await File.WriteAllTextAsync(assPath, artifact.AssContent, new UTF8Encoding(false), cancellationToken).ConfigureAwait(false);
 
             var fontPaths = new List<string>(artifact.Fonts.Count);
-            foreach (SubsetFontAttachment font in artifact.Fonts)
+            foreach (var font in artifact.Fonts)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                string safeName = Path.GetFileName(font.FileName);
+                var safeName = Path.GetFileName(font.FileName);
                 if (!string.Equals(safeName, font.FileName, StringComparison.Ordinal) || string.IsNullOrWhiteSpace(safeName))
                 {
                     _logger.LogWarning("[AssSubsetter] Rejected unsafe MKS attachment name: {FileName}", font.FileName);
@@ -86,12 +86,12 @@ public class MksMuxer
 
                 // Attachment metadata is independent of its private workspace path.
                 // An ordinal also protects against duplicate names and subtitle.ass collisions.
-                string fontPath = Path.Join(workspacePath, $"attachment-{fontPaths.Count}.font");
+                var fontPath = Path.Join(workspacePath, $"attachment-{fontPaths.Count}.font");
                 await File.WriteAllBytesAsync(fontPath, font.Data, cancellationToken).ConfigureAwait(false);
                 fontPaths.Add(fontPath);
             }
 
-            IReadOnlyList<string> arguments = BuildArguments(assPath, fontPaths, artifact.Fonts, partialPath);
+            var arguments = BuildArguments(assPath, fontPaths, artifact.Fonts, partialPath);
             var startInfo = new ProcessStartInfo(ffmpegPath)
             {
                 UseShellExecute = false,
@@ -100,12 +100,12 @@ public class MksMuxer
                 CreateNoWindow = true
             };
 
-            foreach (string argument in arguments)
+            foreach (var argument in arguments)
             {
                 startInfo.ArgumentList.Add(argument);
             }
 
-            int exitCode = await _processRunner(startInfo, cancellationToken).ConfigureAwait(false);
+            var exitCode = await _processRunner(startInfo, cancellationToken).ConfigureAwait(false);
             if (exitCode != 0)
             {
                 _logger.LogWarning("[AssSubsetter] FFmpeg MKS muxing exited with code {ExitCode}.", exitCode);
@@ -179,7 +179,7 @@ public class MksMuxer
             "copy"
         };
 
-        for (int index = 0; index < fonts.Count; index++)
+        for (var index = 0; index < fonts.Count; index++)
         {
             arguments.Add("-attach");
             arguments.Add(fontPaths[index]);
@@ -197,8 +197,8 @@ public class MksMuxer
 
     private async Task<int> RunProcessAsync(ProcessStartInfo startInfo, CancellationToken cancellationToken)
     {
-        using Process process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start Jellyfin FFmpeg.");
-        Task<string> stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
+        using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start Jellyfin FFmpeg.");
+        var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
 
         try
         {
@@ -214,10 +214,10 @@ public class MksMuxer
             throw;
         }
 
-        string stderr = await stderrTask.ConfigureAwait(false);
+        var stderr = await stderrTask.ConfigureAwait(false);
         if (process.ExitCode != 0 && stderr.Length > 0)
         {
-            string boundedStderr = stderr.Length <= MaximumLoggedStderrLength ? stderr : stderr[..MaximumLoggedStderrLength];
+            var boundedStderr = stderr.Length <= MaximumLoggedStderrLength ? stderr : stderr[..MaximumLoggedStderrLength];
             _logger.LogWarning("[AssSubsetter] FFmpeg stderr: {Stderr}", boundedStderr);
         }
 

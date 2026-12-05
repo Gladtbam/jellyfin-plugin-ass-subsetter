@@ -54,8 +54,8 @@ public sealed class FontCacheUpdateTask : IScheduledTask
             progress,
             (taskProgress, token) =>
             {
-                PluginConfiguration configuration = _configuration();
-                FontMaintenanceStages stages =
+                var configuration = _configuration();
+                var stages =
                     (configuration.EnableScheduledFontAnalysis ? FontMaintenanceStages.Analyze : FontMaintenanceStages.None)
                     | (configuration.EnableScheduledFontQuarantine ? FontMaintenanceStages.Quarantine : FontMaintenanceStages.None)
                     | (configuration.EnableScheduledFontRenaming ? FontMaintenanceStages.Rename : FontMaintenanceStages.None);

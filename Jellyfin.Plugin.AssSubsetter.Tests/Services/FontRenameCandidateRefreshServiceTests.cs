@@ -15,7 +15,7 @@ public sealed class FontRenameCandidateRefreshServiceTests
         await using var fixture = await SqliteRenameCandidateTests.Fixture.CreateAsync();
         var rules = fixture.State.Rules;
         Action? changed = null;
-        bool disposed = false;
+        var disposed = false;
         var dispatcher = new Mock<IFontOperationRequestDispatcher>();
         var queue = new FontRenameCandidateRefreshQueue(fixture.Repository, () => rules, () => fixture.Requirements with { RuleFingerprint = rules.GetFingerprint() }, TimeProvider.System);
         using var service = new FontRenameCandidateRefreshService(queue, dispatcher.Object,
@@ -34,7 +34,7 @@ public sealed class FontRenameCandidateRefreshServiceTests
         dispatcher.Verify(item => item.Signal(), Times.AtLeast(2));
         await service.StopAsync(CancellationToken.None);
         Assert.True(disposed);
-        long? requestId = latest.OperationRequestId;
+        var requestId = latest.OperationRequestId;
         rules = rules with { FileNameTemplate = "{family}-after-stop" };
         changed();
         await Task.Delay(50, TestContext.Current.CancellationToken);

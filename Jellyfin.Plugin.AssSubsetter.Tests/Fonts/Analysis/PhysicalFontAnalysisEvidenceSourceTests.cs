@@ -23,16 +23,16 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [InlineData(4)]
     public async Task LoadFiles_ShouldBoundParallelInspectionAndPersistInFileOrder(int configuredConcurrency)
     {
-        CancellationToken token = TestContext.Current.CancellationToken;
-        string root = Path.Join(Path.GetTempPath(), "ass-parallel-evidence-" + Guid.NewGuid().ToString("N"));
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.Join(Path.GetTempPath(), "ass-parallel-evidence-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         var releaseReaders = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
-            byte[] bytes = GeneratedAnalysisFont.Create();
-            FontFileRecord first = await WriteDataAsync(root, "left.ttf", bytes);
-            FontFileRecord second = await WriteDataAsync(root, "right.ttf", [.. bytes, 1]);
-            FontFileRecord third = await WriteDataAsync(root, "third.ttf", [.. bytes, 2]);
+            var bytes = GeneratedAnalysisFont.Create();
+            var first = await WriteDataAsync(root, "left.ttf", bytes);
+            var second = await WriteDataAsync(root, "right.ttf", [.. bytes, 1]);
+            var third = await WriteDataAsync(root, "third.ttf", [.. bytes, 2]);
             FontFileRecord[] files =
             [
                 first with { GenerationId = 1 },
@@ -48,14 +48,14 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
                 .Callback<long, string, string, CancellationToken>((id, _, _, _) => saved.Add(id))
                 .Returns(Task.CompletedTask);
 
-            int concurrency = Math.Min(files.Length, Math.Clamp(configuredConcurrency, 1, Environment.ProcessorCount));
-            int activeReaders = 0;
-            int capacityExceeded = 0;
+            var concurrency = Math.Min(files.Length, Math.Clamp(configuredConcurrency, 1, Environment.ProcessorCount));
+            var activeReaders = 0;
+            var capacityExceeded = 0;
             var activeLimitReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var source = new PhysicalFontAnalysisEvidenceSource(repository.Object,
                 async (path, cancellation) =>
                 {
-                    int active = Interlocked.Increment(ref activeReaders);
+                    var active = Interlocked.Increment(ref activeReaders);
                     if (active == concurrency)
                     {
                         activeLimitReached.TrySetResult();
@@ -78,7 +78,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
                 (_, _, _) => FontVerificationStatus.Passed,
                 (_, _) => FontVerificationStatus.Passed,
                 inspectionConcurrency: () => configuredConcurrency);
-            Task<FontDeepAnalysisEvidence> load = source.LoadFilesAsync(1, [3, 1, 2], token);
+            var load = source.LoadFilesAsync(1, [3, 1, 2], token);
             try
             {
                 await activeLimitReached.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
@@ -90,7 +90,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
                 await load;
             }
 
-            FontDeepAnalysisEvidence result = await load;
+            var result = await load;
             Assert.Equal(0, capacityExceeded);
             Assert.Equal([1L, 2L, 3L], saved);
             Assert.Equal([1L, 2L, 3L], result.Faces.Select(face => face.FileId));
@@ -107,16 +107,16 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [InlineData(true)]
     public async Task LoadFiles_ShouldShareDeepEvidenceOnlyForVerifiedIdenticalCopies(bool changeSecondCopy)
     {
-        CancellationToken token = TestContext.Current.CancellationToken;
-        string root = Path.Join(Path.GetTempPath(), "ass-identical-copies-" + Guid.NewGuid().ToString("N"));
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.Join(Path.GetTempPath(), "ass-identical-copies-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
-            byte[] bytes = GeneratedAnalysisFont.Create(Cmap(true, 3));
-            FontFileRecord left = await WriteDataAsync(root, "left.ttf", bytes);
-            FontFileRecord right = (await WriteDataAsync(root, "right.ttf", bytes)) with { DirectoryPolicy = FontDirectoryPolicy.Protected };
+            var bytes = GeneratedAnalysisFont.Create(Cmap(true, 3));
+            var left = await WriteDataAsync(root, "left.ttf", bytes);
+            var right = (await WriteDataAsync(root, "right.ttf", bytes)) with { DirectoryPolicy = FontDirectoryPolicy.Protected };
             var repository = new InMemoryFontRepository();
-            long generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
             await repository.WriteInventoryAsync(generation, [left with { GenerationId = generation }, right with { GenerationId = generation }], token);
 
             if (changeSecondCopy)
@@ -126,7 +126,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
                 File.SetLastWriteTimeUtc(right.Path, right.ModifiedUtc.UtcDateTime);
             }
 
-            int nativeChecks = 0;
+            var nativeChecks = 0;
             var reads = new List<string>();
             var source = new PhysicalFontAnalysisEvidenceSource(repository,
                 (path, cancellation) =>
@@ -141,7 +141,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
                 },
                 (_, _) => FontVerificationStatus.Passed);
 
-            FontDeepAnalysisEvidence result = await source.LoadFilesAsync(generation, [left.Id, right.Id], token);
+            var result = await source.LoadFilesAsync(generation, [left.Id, right.Id], token);
 
             Assert.Equal([left.Path, right.Path], reads);
             Assert.Equal(1, nativeChecks);
@@ -172,18 +172,18 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [Fact]
     public async Task LoadFiles_ShouldRejectIncompleteNativeVerificationFromTheRealVerifier()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ass-strict-native-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "ass-strict-native-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
-            FontFileRecord file = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create());
+            var file = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create());
             var repository = new InMemoryFontRepository();
-            long generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
             await repository.WriteInventoryAsync(generation, [file with { GenerationId = generation }], TestContext.Current.CancellationToken);
 
-            FontDeepAnalysisEvidence deep = await new PhysicalFontAnalysisEvidenceSource(repository).LoadFilesAsync(generation, [file.Id], TestContext.Current.CancellationToken);
+            var deep = await new PhysicalFontAnalysisEvidenceSource(repository).LoadFilesAsync(generation, [file.Id], TestContext.Current.CancellationToken);
 
-            FontFaceEvidence face = Assert.Single(deep.Faces);
+            var face = Assert.Single(deep.Faces);
             Assert.NotEmpty(face.CharacterFingerprints);
             KeyValuePair<string, FontVerificationStatus>[] blocked =
             [
@@ -194,7 +194,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             Assert.False(face.IsClassifiable);
             Assert.False(face.IsDeepEvidenceComplete);
             Assert.False(deep.Files[0].Faces[0].IsClassifiable);
-            foreach ((string check, FontVerificationStatus status) in blocked)
+            foreach ((var check, var status) in blocked)
             {
                 Assert.Contains(check, face.ClassificationError, StringComparison.Ordinal);
                 Assert.Contains(status.ToString(), face.ClassificationError, StringComparison.Ordinal);
@@ -237,12 +237,12 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [InlineData("embeddingRights", FontVerificationStatus.Failed, true)]
     public async Task LoadFiles_ShouldEnforceFunctionalVerificationOnCachedEvidence(string check, FontVerificationStatus status, bool classifiable)
     {
-        string root = Path.Combine(Path.GetTempPath(), "ass-strict-cache-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "ass-strict-cache-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
-            FontFileRecord file = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create());
-            FontDeepAnalysisEvidence cached = await CompleteCacheFixtureAsync(file);
+            var file = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create());
+            var cached = await CompleteCacheFixtureAsync(file);
             var verification = new Dictionary<string, FontVerificationStatus>(cached.Files[0].Faces[0].Quality.Verification) { [check] = status };
             cached = cached with
             {
@@ -257,16 +257,16 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             var repository = CachedRepository(file, FontDeepEvidenceJson.Serialize(cached));
             var source = new PhysicalFontAnalysisEvidenceSource(repository.Object);
 
-            FontDeepAnalysisEvidence deep = await source.LoadFilesAsync(1, [file.Id], TestContext.Current.CancellationToken);
+            var deep = await source.LoadFilesAsync(1, [file.Id], TestContext.Current.CancellationToken);
 
-            FontFaceEvidence face = Assert.Single(deep.Faces);
+            var face = Assert.Single(deep.Faces);
             Assert.Equal(classifiable, face.IsClassifiable);
             Assert.Equal(classifiable, face.IsDeepEvidenceComplete);
             Assert.Equal(classifiable, deep.Files[0].Faces[0].IsClassifiable);
-            FontRelationshipResult relation = new FontRelationshipClassifier().Classify(face, face with { PhysicalFileId = "other-physical-file" });
+            var relation = new FontRelationshipClassifier().Classify(face, face with { PhysicalFileId = "other-physical-file" });
             Assert.Equal(classifiable ? FontRelationshipKind.IdenticalFileHash : FontRelationshipKind.Unclassifiable, relation.Kind);
             Assert.Equal(classifiable, relation.LeftCanReplaceRight);
-            FontRelationshipResult strictRelation = new FontRelationshipClassifier().Classify(face, face);
+            var strictRelation = new FontRelationshipClassifier().Classify(face, face);
             Assert.Equal(classifiable ? FontRelationshipKind.StrictFaceDuplicate : FontRelationshipKind.Unclassifiable, strictRelation.Kind);
             if (classifiable)
             {
@@ -287,23 +287,23 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [Fact]
     public async Task LoadFiles_ShouldInspectAgainInsteadOfReusingLegacyVerificationEvidence()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ass-legacy-deep-cache-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "ass-legacy-deep-cache-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
-            FontFileRecord file = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create());
-            FontDeepAnalysisEvidence cached = await CompleteCacheFixtureAsync(file);
+            var file = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create());
+            var cached = await CompleteCacheFixtureAsync(file);
             var repository = CachedRepository(file, null);
             repository.Setup(value => value.LoadReusableDeepEvidenceAsync(It.IsAny<FontFileRecord>(), It.Is<string>(key => key.StartsWith("deep-v6|", StringComparison.Ordinal)), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(FontDeepEvidenceJson.Serialize(cached));
-            int reads = 0;
+            var reads = 0;
             var source = new PhysicalFontAnalysisEvidenceSource(repository.Object, async (path, token) =>
             {
                 reads++;
                 return await File.ReadAllBytesAsync(path, token);
             });
 
-            FontDeepAnalysisEvidence deep = await source.LoadFilesAsync(1, [file.Id], TestContext.Current.CancellationToken);
+            var deep = await source.LoadFilesAsync(1, [file.Id], TestContext.Current.CancellationToken);
 
             Assert.Equal(1, reads);
             Assert.False(Assert.Single(deep.Faces).IsClassifiable);
@@ -317,14 +317,14 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [Fact]
     public async Task LoadFiles_ShouldReuseInventorySnapshotAcrossCandidateBatches()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ass-inventory-reuse-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "ass-inventory-reuse-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
-            FontFileRecord left = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create());
-            FontFileRecord right = await WriteDataAsync(root, "right.ttf", GeneratedAnalysisFont.Create());
+            var left = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create());
+            var right = await WriteDataAsync(root, "right.ttf", GeneratedAnalysisFont.Create());
             var repository = new InMemoryFontRepository();
-            long generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
             await repository.WriteInventoryAsync(generation,
                 [left with { GenerationId = generation }, right with { GenerationId = generation }],
                 TestContext.Current.CancellationToken);
@@ -344,32 +344,32 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [Fact]
     public async Task LoadFiles_ShouldReuseCompleteEvidenceAcrossUnchangedStagedGenerations()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ass-deep-reuse-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "ass-deep-reuse-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
-            FontFileRecord file = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create());
+            var file = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create());
             var repository = new InMemoryFontRepository();
-            int reads = 0;
+            var reads = 0;
             var source = SourceWithPassingExternalNativeChecks(repository, async (path, token) =>
             {
                 reads++;
                 return await File.ReadAllBytesAsync(path, token);
             });
-            long firstGeneration = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var firstGeneration = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
             await repository.WriteInventoryAsync(firstGeneration, [file with { GenerationId = firstGeneration }], TestContext.Current.CancellationToken);
-            FontDeepAnalysisEvidence first = await source.LoadFilesAsync(firstGeneration, [file.Id], TestContext.Current.CancellationToken);
+            var first = await source.LoadFilesAsync(firstGeneration, [file.Id], TestContext.Current.CancellationToken);
             Assert.True(first.Faces[0].IsDeepEvidenceComplete);
 
-            long secondGeneration = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
-            FontFaceRecord reboundFace = file.Faces[0] with
+            var secondGeneration = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var reboundFace = file.Faces[0] with
             {
                 Id = 3,
                 NameRecords = [.. file.Faces[0].NameRecords, new OpenTypeNameRecord(3, 1, 0x0411, 1, "Cached Family Alias")]
             };
-            FontFileRecord rebound = file with { Id = 3, GenerationId = secondGeneration, Faces = [reboundFace] };
+            var rebound = file with { Id = 3, GenerationId = secondGeneration, Faces = [reboundFace] };
             await repository.WriteInventoryAsync(secondGeneration, [rebound], TestContext.Current.CancellationToken);
-            FontDeepAnalysisEvidence second = await source.LoadFilesAsync(secondGeneration, [rebound.Id], TestContext.Current.CancellationToken);
+            var second = await source.LoadFilesAsync(secondGeneration, [rebound.Id], TestContext.Current.CancellationToken);
 
             Assert.Equal(1, reads);
             Assert.Equal(3, Assert.Single(second.Faces).FaceId);
@@ -388,8 +388,8 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [InlineData(true)]
     public async Task LoadFiles_ShouldReuseDurableSqliteEvidenceAfterSourceRecreation(bool mappingsOnly)
     {
-        CancellationToken token = TestContext.Current.CancellationToken;
-        string root = Path.Combine(Path.GetTempPath(), "ass-deep-sqlite-" + Guid.NewGuid().ToString("N"));
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.Combine(Path.GetTempPath(), "ass-deep-sqlite-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
@@ -400,11 +400,11 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             {
                 var repository = new SqliteFontRepository(database);
                 await repository.InitializeAsync(token);
-                FontFileRecord file = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create());
-                long firstGeneration = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+                var file = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create());
+                var firstGeneration = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
                 await repository.WriteInventoryAsync(firstGeneration, [file with { Id = 0, GenerationId = firstGeneration, Faces = [file.Faces[0] with { Id = 0 }] }], token);
                 firstRecord = Assert.Single(await repository.LoadInventoryAsync(firstGeneration, token));
-                FontDeepAnalysisEvidence first = await SourceWithPassingExternalNativeChecks(repository)
+                var first = await SourceWithPassingExternalNativeChecks(repository)
                     .LoadFilesAsync(firstGeneration, [firstRecord.Id], requiredGlyphFaces, token);
                 Assert.True(Assert.Single(first.Faces).IsClassifiable);
                 Assert.Equal(!mappingsOnly, first.Faces[0].IsDeepEvidenceComplete);
@@ -413,17 +413,17 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             await using var reopenedDatabase = new FontDatabase(paths);
             var reopenedRepository = new SqliteFontRepository(reopenedDatabase);
             await reopenedRepository.InitializeAsync(token);
-            long secondGeneration = await reopenedRepository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+            var secondGeneration = await reopenedRepository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
             await reopenedRepository.WriteInventoryAsync(secondGeneration, [firstRecord with { Id = 0, GenerationId = secondGeneration, Faces = [firstRecord.Faces[0] with { Id = 0 }] }], token);
-            FontFileRecord secondRecord = Assert.Single(await reopenedRepository.LoadInventoryAsync(secondGeneration, token));
-            int reads = 0;
+            var secondRecord = Assert.Single(await reopenedRepository.LoadInventoryAsync(secondGeneration, token));
+            var reads = 0;
             var recreated = SourceWithPassingExternalNativeChecks(reopenedRepository, async (path, cancellation) =>
             {
                 reads++;
                 return await File.ReadAllBytesAsync(path, cancellation);
             });
 
-            FontDeepAnalysisEvidence second = await recreated
+            var second = await recreated
                 .LoadFilesAsync(secondGeneration, [secondRecord.Id], requiredGlyphFaces, token);
 
             Assert.Equal(0, reads);
@@ -434,12 +434,12 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             if (mappingsOnly)
             {
                 Assert.Empty(second.Faces[0].CharacterFingerprints);
-                FontDeepAnalysisEvidence upgraded = await recreated
+                var upgraded = await recreated
                     .LoadFilesAsync(secondGeneration, [secondRecord.Id], token);
                 Assert.Equal(1, reads);
                 Assert.True(Assert.Single(upgraded.Faces).IsDeepEvidenceComplete);
                 Assert.NotEmpty(upgraded.Faces[0].CharacterFingerprints);
-                FontDeepAnalysisEvidence reused = await recreated
+                var reused = await recreated
                     .LoadFilesAsync(secondGeneration, [secondRecord.Id], token);
                 Assert.Equal(1, reads);
                 Assert.True(Assert.Single(reused.Faces).IsDeepEvidenceComplete);
@@ -454,29 +454,29 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [Fact]
     public async Task LoadFiles_ShouldReparseWhenContentHashChangesEvenIfSizeAndTimestampMatch()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ass-deep-invalidate-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "ass-deep-invalidate-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
-            byte[] original = GeneratedAnalysisFont.Create();
-            FontFileRecord file = await WriteDataAsync(root, "left.ttf", original);
+            var original = GeneratedAnalysisFont.Create();
+            var file = await WriteDataAsync(root, "left.ttf", original);
             var repository = new InMemoryFontRepository();
-            int reads = 0;
+            var reads = 0;
             var source = SourceWithPassingExternalNativeChecks(repository, async (path, token) =>
             {
                 reads++;
                 return await File.ReadAllBytesAsync(path, token);
             });
-            long firstGeneration = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var firstGeneration = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
             await repository.WriteInventoryAsync(firstGeneration, [file with { GenerationId = firstGeneration }], TestContext.Current.CancellationToken);
             await source.LoadFilesAsync(firstGeneration, [file.Id], TestContext.Current.CancellationToken);
 
-            byte[] changed = (byte[])original.Clone();
+            var changed = (byte[])original.Clone();
             changed[16] ^= 1;
             await File.WriteAllBytesAsync(file.Path, changed, TestContext.Current.CancellationToken);
             File.SetLastWriteTimeUtc(file.Path, file.ModifiedUtc.UtcDateTime);
-            long secondGeneration = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
-            FontFileRecord changedRecord = file with
+            var secondGeneration = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var changedRecord = file with
             {
                 Id = 3,
                 GenerationId = secondGeneration,
@@ -485,7 +485,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             };
             await repository.WriteInventoryAsync(secondGeneration, [changedRecord], TestContext.Current.CancellationToken);
 
-            FontDeepAnalysisEvidence second = await source.LoadFilesAsync(secondGeneration, [changedRecord.Id], TestContext.Current.CancellationToken);
+            var second = await source.LoadFilesAsync(secondGeneration, [changedRecord.Id], TestContext.Current.CancellationToken);
 
             Assert.Equal(original.Length, changed.Length);
             Assert.Equal(file.ModifiedUtc, changedRecord.ModifiedUtc);
@@ -503,7 +503,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [InlineData(true)]
     public async Task Analyze_ShouldPersistRealFaceQualityForRuntimeWithoutPreferringProtectedLowerQuality(bool sqlite)
     {
-        string root = Path.Combine(Path.GetTempPath(), "ass-runtime-quality-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "ass-runtime-quality-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
@@ -511,22 +511,22 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             await using var database = new FontDatabase(paths);
             IFontRepository repository = sqlite ? new SqliteFontRepository(database) : new InMemoryFontRepository();
             await repository.InitializeAsync(TestContext.Current.CancellationToken);
-            byte[] corrupted = GeneratedAnalysisFont.Create();
+            var corrupted = GeneratedAnalysisFont.Create();
             corrupted[16] ^= 1;
-            FontFileRecord left = await WriteDataAsync(root, "left.ttf", corrupted);
-            FontFileRecord right = await WriteDataAsync(root, "right.ttf", GeneratedAnalysisFont.Create());
-            long generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
-            DateTimeOffset modified = left.ModifiedUtc;
+            var left = await WriteDataAsync(root, "left.ttf", corrupted);
+            var right = await WriteDataAsync(root, "right.ttf", GeneratedAnalysisFont.Create());
+            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var modified = left.ModifiedUtc;
             await repository.WriteInventoryAsync(generation,
                 [left with { GenerationId = generation, DirectoryPolicy = FontDirectoryPolicy.Custom | FontDirectoryPolicy.Protected }, right with { GenerationId = generation, DirectoryPolicy = FontDirectoryPolicy.Custom, ModifiedUtc = modified }], TestContext.Current.CancellationToken);
             var analyzer = new FontDuplicateAnalyzer(new PhysicalFontAnalysisEvidenceSource(repository), new FontRelationshipClassifier(), new FontRetentionSelector(), TimeProvider.System);
 
-            AnalysisBatch analysis = await analyzer.AnalyzeAsync(generation, null, TestContext.Current.CancellationToken);
+            var analysis = await analyzer.AnalyzeAsync(generation, null, TestContext.Current.CancellationToken);
             analysis = await repository.PublishAnalysisAsync(analysis, TestContext.Current.CancellationToken);
-            IReadOnlyList<RuntimeFontFace> faces = await repository.LoadPublishedRuntimeFacesAsync(TestContext.Current.CancellationToken);
-            RuntimeFontFace lower = faces.Single(face => face.Path == left.Path);
-            RuntimeFontFace higher = faces.Single(face => face.Path == right.Path);
-            AnalysisBatch loaded = (await repository.GetAnalysisBatchAsync(analysis.Id, TestContext.Current.CancellationToken))!;
+            var faces = await repository.LoadPublishedRuntimeFacesAsync(TestContext.Current.CancellationToken);
+            var lower = faces.Single(face => face.Path == left.Path);
+            var higher = faces.Single(face => face.Path == right.Path);
+            var loaded = (await repository.GetAnalysisBatchAsync(analysis.Id, TestContext.Current.CancellationToken))!;
 
             Assert.Equal(2, loaded.FaceScores.Count);
             Assert.Contains("\"freetype\":", loaded.FaceScores[0].VerificationJson, StringComparison.Ordinal);
@@ -548,18 +548,18 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [InlineData(true)]
     public async Task Analyze_ShouldPreferPreferredDirectoryOverNewerIdenticalCopy(bool sqlite)
     {
-        string root = Path.Combine(Path.GetTempPath(), "ass-runtime-preferred-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "ass-runtime-preferred-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
-            CancellationToken token = TestContext.Current.CancellationToken;
+            var token = TestContext.Current.CancellationToken;
             var paths = new FontStoragePaths(root, Path.Combine(root, "catalog.db"), Path.Combine(root, "quarantine"), Path.Combine(root, "manifests"));
             await using var database = new FontDatabase(paths);
             IFontRepository repository = sqlite ? new SqliteFontRepository(database) : new InMemoryFontRepository();
             await repository.InitializeAsync(token);
-            FontFileRecord preferred = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create());
-            FontFileRecord newer = await WriteDataAsync(root, "right.ttf", GeneratedAnalysisFont.Create());
-            long generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], token);
+            var preferred = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create());
+            var newer = await WriteDataAsync(root, "right.ttf", GeneratedAnalysisFont.Create());
+            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], token);
             await repository.WriteInventoryAsync(generation,
             [
                 preferred with { GenerationId = generation, DirectoryPolicy = FontDirectoryPolicy.Custom | FontDirectoryPolicy.Preferred },
@@ -567,16 +567,16 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             ], token);
             var analyzer = new FontDuplicateAnalyzer(SourceWithPassingExternalNativeChecks(repository), new FontRelationshipClassifier(), new FontRetentionSelector(), TimeProvider.System);
 
-            AnalysisBatch analysis = await analyzer.AnalyzeAsync(generation, null, token);
+            var analysis = await analyzer.AnalyzeAsync(generation, null, token);
             analysis = await repository.PublishAnalysisAsync(analysis, token);
-            IReadOnlyList<RuntimeFontFace> faces = await repository.LoadPublishedRuntimeFacesAsync(token);
-            RuntimeFontFace preferredFace = faces.Single(face => face.Path == preferred.Path);
-            RuntimeFontFace newerFace = faces.Single(face => face.Path == newer.Path);
+            var faces = await repository.LoadPublishedRuntimeFacesAsync(token);
+            var preferredFace = faces.Single(face => face.Path == preferred.Path);
+            var newerFace = faces.Single(face => face.Path == newer.Path);
 
             Assert.True(newerFace.RetentionScore > preferredFace.RetentionScore); // Only the modification-time bonus differs.
             Assert.True(preferredFace.IsRuntimePreferred);
             Assert.False(newerFace.IsRuntimePreferred);
-            DuplicateGroupMemberRecord candidate = Assert.Single(Assert.Single(analysis.Groups).Members, member => member.Decision == DuplicateGroupMemberDecision.QuarantineCandidate);
+            var candidate = Assert.Single(Assert.Single(analysis.Groups).Members, member => member.Decision == DuplicateGroupMemberDecision.QuarantineCandidate);
             Assert.Equal(newerFace.FaceId, candidate.FaceId);
             Assert.Equal(preferred.Path, new RuntimeFontIndex(faces).Find(new FontDescriptor(preferredFace.FamilyName, null, false, false))!.Path);
         }
@@ -593,11 +593,11 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [InlineData("capability", true, true)]
     public async Task LoadFiles_ShouldCreditOnlyVerifiedQuality(string mutation, bool checksumCredit, bool embeddingCredit)
     {
-        string root = Path.Combine(Path.GetTempPath(), "ass-quality-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "ass-quality-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
-            byte[] data = GeneratedAnalysisFont.Create(modify: tables =>
+            var data = GeneratedAnalysisFont.Create(modify: tables =>
             {
                 if (mutation == "embedding")
                 {
@@ -617,24 +617,24 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
                 data[16] ^= 1; // First directory checksum only; source table bytes remain valid.
             }
 
-            FontFileRecord file = await WriteDataAsync(root, "left.ttf", data);
+            var file = await WriteDataAsync(root, "left.ttf", data);
             var repository = new InMemoryFontRepository();
-            long generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
             await repository.WriteInventoryAsync(generation, [file with { GenerationId = generation }], TestContext.Current.CancellationToken);
             await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, TestContext.Current.CancellationToken);
 
-            FontDeepAnalysisEvidence deep = await new PhysicalFontAnalysisEvidenceSource(repository).LoadFilesAsync(generation, [1], TestContext.Current.CancellationToken);
-            FontDeepAnalysisEvidence restored = FontDeepEvidenceJson.Deserialize(FontDeepEvidenceJson.Serialize(deep));
+            var deep = await new PhysicalFontAnalysisEvidenceSource(repository).LoadFilesAsync(generation, [1], TestContext.Current.CancellationToken);
+            var restored = FontDeepEvidenceJson.Deserialize(FontDeepEvidenceJson.Serialize(deep));
             Assert.Equal(deep.Faces[0].CharacterFingerprints.Count, restored.Faces[0].CharacterFingerprints.Count);
             Assert.Equal(deep.Files[0].Faces[0].Quality.Verification.Count, restored.Files[0].Faces[0].Quality.Verification.Count);
-            IReadOnlySet<FontQualitySignal> signals = deep.Files[0].Faces[0].Quality.Signals;
+            var signals = deep.Files[0].Faces[0].Quality.Signals;
             Assert.DoesNotContain("signature", deep.Files[0].Faces[0].Quality.Verification.Keys);
 
             // Skia's platform backends differ in whether they reject malformed optional
             // tables. Verify the observed loader result, not Windows-specific rejection;
             // the independent capability assertions below must still deny quality credit.
-            using SKData nativeData = SKData.CreateCopy(data);
-            using SKTypeface? nativeFace = SKTypeface.FromData(nativeData);
+            using var nativeData = SKData.CreateCopy(data);
+            using var nativeFace = SKTypeface.FromData(nativeData);
             Assert.Equal(nativeFace is null ? FontVerificationStatus.Failed : FontVerificationStatus.Passed, deep.Files[0].Faces[0].Quality.Verification["skia"]);
             if (mutation == "valid")
             {
@@ -643,7 +643,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
 
             Assert.Equal(checksumCredit, signals.Contains(FontQualitySignal.ValidChecksums));
             Assert.Equal(embeddingCredit, signals.Contains(FontQualitySignal.EmbeddingRights));
-            bool allNativeLoadersPassed = _nativeLoaderNames.All(name => deep.Files[0].Faces[0].Quality.Verification[name] == FontVerificationStatus.Passed);
+            var allNativeLoadersPassed = _nativeLoaderNames.All(name => deep.Files[0].Faces[0].Quality.Verification[name] == FontVerificationStatus.Passed);
             Assert.Equal(allNativeLoadersPassed, signals.Contains(FontQualitySignal.StableNativeLoaders));
             Assert.DoesNotContain(FontQualitySignal.LayoutComplete, signals);
             Assert.DoesNotContain(FontQualitySignal.ColorGlyphsComplete, signals);
@@ -665,19 +665,19 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [InlineData("OS/2", 6, 6)]
     public async Task Classify_ShouldNotTreatFunctionalFieldsAsMetadata(string table, int offset, ushort value)
     {
-        string root = Path.Combine(Path.GetTempPath(), "ass-functional-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "ass-functional-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
-            FontFileRecord left = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create());
-            FontFileRecord right = await WriteDataAsync(root, "right.ttf", GeneratedAnalysisFont.Create(modify: tables => BinaryPrimitives.WriteUInt16BigEndian(tables[table].AsSpan(offset), value)));
+            var left = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create());
+            var right = await WriteDataAsync(root, "right.ttf", GeneratedAnalysisFont.Create(modify: tables => BinaryPrimitives.WriteUInt16BigEndian(tables[table].AsSpan(offset), value)));
             var repository = new InMemoryFontRepository();
-            long generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
             await repository.WriteInventoryAsync(generation, [left with { GenerationId = generation }, right with { GenerationId = generation }], TestContext.Current.CancellationToken);
             await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, TestContext.Current.CancellationToken);
-            FontDeepAnalysisEvidence deep = await SourceWithPassingExternalNativeChecks(repository).LoadFilesAsync(generation, [1, 2], TestContext.Current.CancellationToken);
+            var deep = await SourceWithPassingExternalNativeChecks(repository).LoadFilesAsync(generation, [1, 2], TestContext.Current.CancellationToken);
 
-            FontRelationshipResult result = new FontRelationshipClassifier().Classify(deep.Faces[0], deep.Faces[1]);
+            var result = new FontRelationshipClassifier().Classify(deep.Faces[0], deep.Faces[1]);
 
             Assert.NotEqual(FontRelationshipKind.MetadataOnlyDifference, result.Kind);
             Assert.False(result.LeftCanReplaceRight);
@@ -695,12 +695,12 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [InlineData("mapping", FontRelationshipKind.RenderingAndLayoutEquivalent)]
     public async Task Classify_ShouldCanonicalizeRealFieldLevelSemantics(string difference, FontRelationshipKind expected)
     {
-        string root = Path.Combine(Path.GetTempPath(), "ass-semantic-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "ass-semantic-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
-            byte[] original = GeneratedAnalysisFont.Create();
-            byte[] changed = GeneratedAnalysisFont.Create(modify: tables =>
+            var original = GeneratedAnalysisFont.Create();
+            var changed = GeneratedAnalysisFont.Create(modify: tables =>
             {
                 if (difference == "metadata")
                 {
@@ -709,9 +709,9 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
                 }
                 else if (difference == "hinting")
                 {
-                    byte[] glyphs = new byte[70];
-                    byte[] offsets = new byte[24];
-                    for (int glyph = 0; glyph < 5; glyph++)
+                    var glyphs = new byte[70];
+                    var offsets = new byte[24];
+                    for (var glyph = 0; glyph < 5; glyph++)
                     {
                         BinaryPrimitives.WriteUInt32BigEndian(offsets.AsSpan(glyph * 4), (uint)(glyph * 14));
                         BinaryPrimitives.WriteUInt16BigEndian(glyphs.AsSpan((glyph * 14) + 10), glyph == 2 ? (ushort)1 : (ushort)0);
@@ -724,21 +724,21 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
                 }
                 else
                 {
-                    byte[] cmap = OpenTypeFontReader.Read(TestFontBuilder.Sfnt().WithCmapFormat4(32, 35).Build()).Faces[0].Tables[OpenTypeTag.FromString("cmap")].Data.ToArray();
+                    var cmap = OpenTypeFontReader.Read(TestFontBuilder.Sfnt().WithCmapFormat4(32, 35).Build()).Faces[0].Tables[OpenTypeTag.FromString("cmap")].Data.ToArray();
                     BinaryPrimitives.WriteInt16BigEndian(cmap.AsSpan(36), -31); // 32=>1 ... 35=>4.
                     tables["cmap"] = cmap;
                 }
             });
-            FontFileRecord left = await WriteDataAsync(root, "left.ttf", original);
-            FontFileRecord right = await WriteDataAsync(root, "right.ttf", changed);
+            var left = await WriteDataAsync(root, "left.ttf", original);
+            var right = await WriteDataAsync(root, "right.ttf", changed);
             var repository = new InMemoryFontRepository();
-            long generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
             await repository.WriteInventoryAsync(generation, [left with { GenerationId = generation }, right with { GenerationId = generation }], TestContext.Current.CancellationToken);
             await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, TestContext.Current.CancellationToken);
-            FontDeepAnalysisEvidence deep = await SourceWithPassingExternalNativeChecks(repository).LoadFilesAsync(generation, [1, 2], TestContext.Current.CancellationToken);
+            var deep = await SourceWithPassingExternalNativeChecks(repository).LoadFilesAsync(generation, [1, 2], TestContext.Current.CancellationToken);
             Assert.All(deep.Faces, face => Assert.True(face.IsDeepEvidenceComplete, face.ClassificationError));
 
-            FontRelationshipResult result = new FontRelationshipClassifier().Classify(deep.Faces[0], deep.Faces[1]);
+            var result = new FontRelationshipClassifier().Classify(deep.Faces[0], deep.Faces[1]);
 
             Assert.Equal(expected, result.Kind);
             if (difference != "hinting")
@@ -758,24 +758,24 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [InlineData(2, true)]
     public async Task CoverageSuperset_ShouldPreserveActualVariationGlyphBehavior(ushort replacementGlyph, bool mayReplace)
     {
-        string root = Path.Combine(Path.GetTempPath(), "ass-uvs-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "ass-uvs-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
             var repository = new InMemoryFontRepository();
-            long generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
-            FontFileRecord left = await WriteFileAsync(root, "left.ttf", true, replacementGlyph);
-            FontFileRecord right = await WriteFileAsync(root, "right.ttf", false, 2);
+            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var left = await WriteFileAsync(root, "left.ttf", true, replacementGlyph);
+            var right = await WriteFileAsync(root, "right.ttf", false, 2);
             await repository.WriteInventoryAsync(generation, [left with { GenerationId = generation }, right with { GenerationId = generation }], TestContext.Current.CancellationToken);
             await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, TestContext.Current.CancellationToken);
             var source = SourceWithPassingExternalNativeChecks(repository);
-            FontDeepAnalysisEvidence deep = await source.LoadFilesAsync(generation, [.. repository.PublishedFiles.Select(file => file.Id)], TestContext.Current.CancellationToken);
-            FontFaceEvidence replacement = deep.Faces.Single(face => face.FileId == repository.PublishedFiles.Single(file => file.Path == left.Path).Id);
-            FontFaceEvidence removed = deep.Faces.Single(face => face.FileId == repository.PublishedFiles.Single(file => file.Path == right.Path).Id);
+            var deep = await source.LoadFilesAsync(generation, [.. repository.PublishedFiles.Select(file => file.Id)], TestContext.Current.CancellationToken);
+            var replacement = deep.Faces.Single(face => face.FileId == repository.PublishedFiles.Single(file => file.Path == left.Path).Id);
+            var removed = deep.Faces.Single(face => face.FileId == repository.PublishedFiles.Single(file => file.Path == right.Path).Id);
 
             Assert.True(replacement.IsDeepEvidenceComplete, replacement.ClassificationError);
             Assert.True(removed.IsDeepEvidenceComplete, removed.ClassificationError);
-            FontRelationshipResult result = new FontRelationshipClassifier().Classify(replacement, removed);
+            var result = new FontRelationshipClassifier().Classify(replacement, removed);
 
             if (mayReplace)
             {
@@ -794,9 +794,9 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     private static async Task<FontDeepAnalysisEvidence> CompleteCacheFixtureAsync(FontFileRecord file)
     {
         var repository = new InMemoryFontRepository();
-        long generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+        var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
         await repository.WriteInventoryAsync(generation, [file with { GenerationId = generation }], TestContext.Current.CancellationToken);
-        FontDeepAnalysisEvidence deep = await new PhysicalFontAnalysisEvidenceSource(repository).LoadFilesAsync(generation, [file.Id], TestContext.Current.CancellationToken);
+        var deep = await new PhysicalFontAnalysisEvidenceSource(repository).LoadFilesAsync(generation, [file.Id], TestContext.Current.CancellationToken);
         // Emulate durable complete evidence whose verification can be independently inconsistent.
         var verification = new Dictionary<string, FontVerificationStatus>(StringComparer.Ordinal)
         {
@@ -844,16 +844,16 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
 
     private static async Task<FontFileRecord> WriteFileAsync(string root, string name, bool extraAlias, ushort variationGlyph)
     {
-        byte[] data = GeneratedAnalysisFont.Create(Cmap(extraAlias, variationGlyph));
+        var data = GeneratedAnalysisFont.Create(Cmap(extraAlias, variationGlyph));
         return await WriteDataAsync(root, name, data);
     }
 
     private static async Task<FontFileRecord> WriteDataAsync(string root, string name, byte[] data)
     {
-        string path = Path.Combine(root, name);
+        var path = Path.Combine(root, name);
         await File.WriteAllBytesAsync(path, data, TestContext.Current.CancellationToken);
-        OpenTypeFace face = OpenTypeFontReader.Read(data).Faces[0];
-        InspectedFontFace inspected = FontFaceInspector.Inspect(face);
+        var face = OpenTypeFontReader.Read(data).Faces[0];
+        var inspected = FontFaceInspector.Inspect(face);
         return new FontFileRecord
         {
             Id = name == "left.ttf" ? 1 : 2,
@@ -884,7 +884,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     private static byte[] Cmap(bool extraAlias, ushort variationGlyph)
     {
         // Literal format 12 ordinary A=>2 (and optional B=>3), then format 14 A+FE0F=>glyph.
-        byte[] data = new byte[78];
+        var data = new byte[78];
         BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(2), 2);
         BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(4), 3);
         BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(6), 10);

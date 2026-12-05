@@ -7,10 +7,10 @@ public sealed class PhysicalQuarantineFileSystemTests
     [Fact]
     public async Task MoveForRestoreAsync_ShouldPreserveBytesWithoutRenameNoReplaceSupport()
     {
-        string root = TemporaryRoot();
+        var root = TemporaryRoot();
         Directory.CreateDirectory(root);
-        string source = Path.Combine(root, "restore.stage");
-        string destination = Path.Combine(root, "恢复字体.ttf");
+        var source = Path.Combine(root, "restore.stage");
+        var destination = Path.Combine(root, "恢复字体.ttf");
         await File.WriteAllBytesAsync(source, [1, 2, 3, 4], TestContext.Current.CancellationToken);
         try
         {
@@ -27,17 +27,17 @@ public sealed class PhysicalQuarantineFileSystemTests
     [Fact]
     public async Task CopyAsync_ShouldCreateVerifiedCopyWithoutOverwriting()
     {
-        string root = TemporaryRoot();
+        var root = TemporaryRoot();
         Directory.CreateDirectory(root);
-        string source = Path.Combine(root, "source.ttf");
-        string destination = Path.Combine(root, "copy.ttf");
+        var source = Path.Combine(root, "source.ttf");
+        var destination = Path.Combine(root, "copy.ttf");
         await File.WriteAllBytesAsync(source, [1, 2, 3, 4], TestContext.Current.CancellationToken);
         var fileSystem = new PhysicalQuarantineFileSystem();
         try
         {
             await fileSystem.CopyAsync(source, destination, TestContext.Current.CancellationToken);
 
-            QuarantineFileEvidence? evidence = await fileSystem.ReadEvidenceAsync(
+            var evidence = await fileSystem.ReadEvidenceAsync(
                 destination,
                 TestContext.Current.CancellationToken);
             Assert.NotNull(evidence);
@@ -58,10 +58,10 @@ public sealed class PhysicalQuarantineFileSystemTests
     [InlineData(true)]
     public async Task MoveAsync_ShouldRefuseOccupiedDestination(bool restore)
     {
-        string root = TemporaryRoot();
+        var root = TemporaryRoot();
         Directory.CreateDirectory(root);
-        string source = Path.Combine(root, "source.ttf");
-        string destination = Path.Combine(root, "occupied.ttf");
+        var source = Path.Combine(root, "source.ttf");
+        var destination = Path.Combine(root, "occupied.ttf");
         await File.WriteAllBytesAsync(source, [1], TestContext.Current.CancellationToken);
         await File.WriteAllBytesAsync(destination, [2], TestContext.Current.CancellationToken);
         var fileSystem = new PhysicalQuarantineFileSystem();
@@ -87,8 +87,8 @@ public sealed class PhysicalQuarantineFileSystemTests
     public async Task MoveAsyncAcrossLinuxMountsCannotCopyAndDelete(bool restore)
     {
         if (!OperatingSystem.IsLinux()) return;
-        string source = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".ttf");
-        string target = Path.Combine("/dev/shm", Guid.NewGuid().ToString("N") + ".ttf");
+        var source = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".ttf");
+        var target = Path.Combine("/dev/shm", Guid.NewGuid().ToString("N") + ".ttf");
         await File.WriteAllBytesAsync(source, [1, 2, 3], TestContext.Current.CancellationToken);
         try
         {

@@ -19,20 +19,20 @@ public sealed class FontMaintenanceRuntimeTests
     [InlineData(true)]
     public async Task AcquireFontAsync_ShouldNeverLeaseRemovedPathAfterRealQuarantine(bool selectedBeforeMutation)
     {
-        string root = Path.Combine(Path.GetTempPath(), "ass-runtime-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "ass-runtime-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
             var repository = new InMemoryFontRepository();
-            long generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
             var identity = new PlatformPhysicalFileIdentityProvider();
-            byte[] data = GeneratedAnalysisFont.Create();
-            string sourcePath = Path.Combine(root, "a.ttf");
-            string retainedPath = Path.Combine(root, "b.ttf");
+            var data = GeneratedAnalysisFont.Create();
+            var sourcePath = Path.Combine(root, "a.ttf");
+            var retainedPath = Path.Combine(root, "b.ttf");
             await File.WriteAllBytesAsync(sourcePath, data, TestContext.Current.CancellationToken);
             await File.WriteAllBytesAsync(retainedPath, data, TestContext.Current.CancellationToken);
-            FontFileRecord source = Record(sourcePath, 1, generation, data, identity, false);
-            FontFileRecord retained = Record(retainedPath, 2, generation, data, identity, true);
+            var source = Record(sourcePath, 1, generation, data, identity, false);
+            var retained = Record(retainedPath, 2, generation, data, identity, true);
             await repository.WriteInventoryAsync(generation, [source, retained], TestContext.Current.CancellationToken);
             var coordinator = new FontMaintenanceCoordinator();
             Func<FontDirectoryPolicyResolver> policy = () => new(root, null, null, false);
@@ -42,7 +42,7 @@ public sealed class FontMaintenanceRuntimeTests
                 (_, _, _) => FontVerificationStatus.Passed,
                 (_, _) => FontVerificationStatus.Passed);
             var analyzer = new FontDuplicateAnalyzer(evidence, new FontRelationshipClassifier(), new FontRetentionSelector(), TimeProvider.System);
-            AnalysisBatch analysis = await analyzer.AnalyzeAsync(generation, null, TestContext.Current.CancellationToken);
+            var analysis = await analyzer.AnalyzeAsync(generation, null, TestContext.Current.CancellationToken);
             // Force the soon-to-be-removed path to lead runtime lookup so the test exercises lease re-selection.
             FontFaceAnalysisRecord[] runtimeScores =
             [
@@ -57,12 +57,12 @@ public sealed class FontMaintenanceRuntimeTests
             Assert.Contains(analysis.Groups.SelectMany(group => group.Members), member => member.FileId == 1 && member.Decision == DuplicateGroupMemberDecision.QuarantineCandidate);
             var descriptor = new FontDescriptor(source.Faces[0].FamilyName, null, false, false);
             Assert.Equal(sourcePath, (await FontCacheManagerFixture.LookupAsync(manager, descriptor))?.Path);
-            int initialized = repository.InitializeCallCount;
-            int loaded = repository.RuntimeSnapshotLoadCallCount;
+            var initialized = repository.InitializeCallCount;
+            var loaded = repository.RuntimeSnapshotLoadCallCount;
             var files = new PausingFileSystem(sourcePath, selectedBeforeMutation);
             var quarantine = new FontQuarantineManager(repository, coordinator, files, new InMemoryQuarantineManifestStore(), Path.Combine(root, "quarantine"), TimeProvider.System, policy);
-            OperationRequest request = await new FontOperationRequestStore(repository, TimeProvider.System).CreateAsync(FontOperationKind.Quarantine, analysis.Id, [1], "real-runtime-quarantine", TestContext.Current.CancellationToken);
-            Task<MaintenanceBatch> operation = quarantine.QuarantineAsync(request, null, TestContext.Current.CancellationToken);
+            var request = await new FontOperationRequestStore(repository, TimeProvider.System).CreateAsync(FontOperationKind.Quarantine, analysis.Id, [1], "real-runtime-quarantine", TestContext.Current.CancellationToken);
+            var operation = quarantine.QuarantineAsync(request, null, TestContext.Current.CancellationToken);
             Task<FontFileLease?>? queuedLookup = null;
             if (selectedBeforeMutation)
             {
@@ -72,9 +72,9 @@ public sealed class FontMaintenanceRuntimeTests
                 files.ReleaseSourceRead.TrySetResult();
             }
 
-            MaintenanceBatch result = await operation;
+            var result = await operation;
             Assert.Equal(QuarantineItemStatus.Quarantined, Assert.Single(result.Items).Status);
-            await using (FontFileLease? lease = await (queuedLookup ?? manager.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken)))
+            await using (var lease = await (queuedLookup ?? manager.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken)))
             {
                 Assert.NotNull(lease);
                 Assert.True(File.Exists(lease.Path));
@@ -84,9 +84,9 @@ public sealed class FontMaintenanceRuntimeTests
             Assert.Equal(retainedPath, (await FontCacheManagerFixture.LookupAsync(manager, descriptor))?.Path);
             Assert.Equal(initialized, repository.InitializeCallCount);
             Assert.Equal(loaded, repository.RuntimeSnapshotLoadCallCount);
-            OperationRequest restore = await new FontOperationRequestStore(repository, TimeProvider.System).CreateAsync(FontOperationKind.Restore, result.Id, [1], "real-runtime-restore", TestContext.Current.CancellationToken);
+            var restore = await new FontOperationRequestStore(repository, TimeProvider.System).CreateAsync(FontOperationKind.Restore, result.Id, [1], "real-runtime-restore", TestContext.Current.CancellationToken);
             await quarantine.RestoreAsync(restore, TestContext.Current.CancellationToken);
-            await using FontFileLease? restored = await manager.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken);
+            await using var restored = await manager.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken);
             Assert.NotNull(restored);
             Assert.True(File.Exists(restored.Path));
             Assert.Equal(sourcePath, restored.Path);
@@ -99,8 +99,8 @@ public sealed class FontMaintenanceRuntimeTests
 
     private static FontFileRecord Record(string path, long id, long generation, byte[] data, PlatformPhysicalFileIdentityProvider identity, bool preferred)
     {
-        OpenTypeFace face = OpenTypeFontReader.Read(data).Faces[0];
-        InspectedFontFace inspected = FontFaceInspector.Inspect(face);
+        var face = OpenTypeFontReader.Read(data).Faces[0];
+        var inspected = FontFaceInspector.Inspect(face);
         return new FontFileRecord
         {
             Id = id, GenerationId = generation, Path = path, NormalizedPath = path, PhysicalIdentity = identity.GetIdentity(path), Size = data.Length,

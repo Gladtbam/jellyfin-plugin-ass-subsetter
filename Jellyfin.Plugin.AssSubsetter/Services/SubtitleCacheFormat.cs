@@ -126,7 +126,7 @@ internal abstract class SubtitleCacheFormat
 
         public override async Task<bool> GenerateAsync(string sourcePath, int width, int height, string outputPath, Action<Func<long>> ensureCapacity, CancellationToken cancellationToken)
         {
-            SubsetArtifact? artifact = await processor!.GenerateSubsetArtifactAsync(sourcePath, cancellationToken).ConfigureAwait(false);
+            var artifact = await processor!.GenerateSubsetArtifactAsync(sourcePath, cancellationToken).ConfigureAwait(false);
             if (artifact is null)
             {
                 return false;

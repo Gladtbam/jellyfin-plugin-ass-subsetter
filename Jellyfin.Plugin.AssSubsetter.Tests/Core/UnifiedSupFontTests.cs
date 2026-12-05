@@ -14,7 +14,7 @@ public sealed class UnifiedSupFontTests
     [InlineData(true)]
     public async Task IncompleteArtifactPreservesOutput(bool missing)
     {
-        string output = Path.GetTempFileName();
+        var output = Path.GetTempFileName();
         try
         {
             await File.WriteAllTextAsync(output, "existing", TestContext.Current.CancellationToken);
@@ -29,17 +29,17 @@ public sealed class UnifiedSupFontTests
     [Fact]
     public async Task ProcessorValidatesMissingAndReadFontsBeforeSubsetting()
     {
-        string input = Path.GetTempFileName();
-        string font = Path.GetTempFileName();
+        var input = Path.GetTempFileName();
+        var font = Path.GetTempFileName();
         try
         {
             await File.WriteAllTextAsync(input, Ass, TestContext.Current.CancellationToken);
             byte[] bytes = [1, 2, 3];
             await File.WriteAllBytesAsync(font, bytes, TestContext.Current.CancellationToken);
-            foreach (bool missing in new[] { true, false })
+            foreach (var missing in new[] { true, false })
             {
-                bool observed = false;
-                bool released = false;
+                var observed = false;
+                var released = false;
                 await using var lease = missing ? null : new Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.FontFileLease(font, 0, () => { released = true; return ValueTask.CompletedTask; });
                 var processor = new AssProcessor(() => new PluginConfiguration(), (_, _, _) => Task.FromResult(lease),
                     () => "test", new AssDocumentParser(), NullLogger<AssProcessor>.Instance,
@@ -73,25 +73,25 @@ public sealed class UnifiedSupFontTests
             Assert.Skip("Opt in with ASS_SUBSETTER_NATIVE_SUP_TEST=1 on Linux with ffmpeg and mkvextract installed.");
         }
 
-        string directory = Path.Join(Path.GetTempPath(), "native-mks-" + Guid.NewGuid());
+        var directory = Path.Join(Path.GetTempPath(), "native-mks-" + Guid.NewGuid());
         Directory.CreateDirectory(directory);
         try
         {
-            byte[] font = await File.ReadAllBytesAsync(Environment.GetEnvironmentVariable("ASS_SUBSETTER_TEST_FONT")!, TestContext.Current.CancellationToken);
+            var font = await File.ReadAllBytesAsync(Environment.GetEnvironmentVariable("ASS_SUBSETTER_TEST_FONT")!, TestContext.Current.CancellationToken);
             var artifact = new SubsetArtifact(Ass,
                 [new SubsetFontAttachment("same.ttf", "font/ttf", font), new SubsetFontAttachment("same.ttf", "font/ttf", [1, 2, 3, 4])]);
-            string output = Path.Join(directory, "subtitle.mks");
+            var output = Path.Join(directory, "subtitle.mks");
             var muxer = new MksMuxer(NullLogger<MksMuxer>.Instance, () => "/usr/lib/jellyfin-ffmpeg/ffmpeg");
             Assert.True(await muxer.MuxAsync(artifact, output, TestContext.Current.CancellationToken));
             var start = new System.Diagnostics.ProcessStartInfo("mkvextract") { RedirectStandardOutput = true, RedirectStandardError = true };
-            foreach (string argument in new[] { output, "attachments", "1:" + Path.Join(directory, "one.ttf"), "2:" + Path.Join(directory, "two.ttf") })
+            foreach (var argument in new[] { output, "attachments", "1:" + Path.Join(directory, "one.ttf"), "2:" + Path.Join(directory, "two.ttf") })
             {
                 start.ArgumentList.Add(argument);
             }
 
             using var process = System.Diagnostics.Process.Start(start)!;
-            Task<string> stdout = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
-            Task<string> stderr = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
+            var stdout = process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
+            var stderr = process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
             await process.WaitForExitAsync(TestContext.Current.CancellationToken);
             Assert.True(process.ExitCode == 0, await stdout + await stderr);
             Assert.Equal(font, await File.ReadAllBytesAsync(Path.Join(directory, "one.ttf"), TestContext.Current.CancellationToken));
@@ -113,8 +113,8 @@ public sealed class UnifiedSupFontTests
             Assert.Skip("Opt in on Linux with ASS_SUBSETTER_NATIVE_SUP_TEST=1 and ASS_SUBSETTER_TEST_FONT pointing to DejaVuSans.ttf.");
         }
 
-        byte[] data = await File.ReadAllBytesAsync(Environment.GetEnvironmentVariable("ASS_SUBSETTER_TEST_FONT")!, TestContext.Current.CancellationToken);
-        string output = Path.Join(Path.GetTempPath(), Guid.NewGuid() + ".sup");
+        var data = await File.ReadAllBytesAsync(Environment.GetEnvironmentVariable("ASS_SUBSETTER_TEST_FONT")!, TestContext.Current.CancellationToken);
+        var output = Path.Join(Path.GetTempPath(), Guid.NewGuid() + ".sup");
         try
         {
             using var converter = new AssToSupConverter(() => new PluginConfiguration(), NullLogger<AssToSupConverter>.Instance,
@@ -127,12 +127,12 @@ public sealed class UnifiedSupFontTests
             Assert.False(await empty.ConvertAsync("does-not-exist.ass", output, 640, 360, TestContext.Current.CancellationToken));
             Assert.False(File.Exists(output));
 
-            string input = output + ".ass";
+            var input = output + ".ass";
             try
             {
                 await File.WriteAllTextAsync(input, Ass, TestContext.Current.CancellationToken);
-                bool validated = false;
-                bool released = false;
+                var validated = false;
+                var released = false;
                 var processor = new AssProcessor(() => new PluginConfiguration(),
                     (_, _, _) => Task.FromResult<Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.FontFileLease?>(
                         new(Environment.GetEnvironmentVariable("ASS_SUBSETTER_TEST_FONT")!, 0, () => { released = true; return ValueTask.CompletedTask; })),

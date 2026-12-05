@@ -23,7 +23,7 @@ public sealed class FontInterruptedTaskTests
             RequestJson = "{}",
             CreatedUtc = DateTimeOffset.UtcNow
         }, CancellationToken.None);
-        int quarantineCalls = 0;
+        var quarantineCalls = 0;
         using var executor = new FontMaintenanceTaskExecutor(repository, store, TimeProvider.System, new RecordingFilenameNormalizer(),
             (_, _, _) => throw new InvalidOperationException("Must not scan."),
             (_, _, _) => throw new InvalidOperationException("Must not analyze."),

@@ -49,7 +49,7 @@ public sealed class FontRenameCandidateRefreshQueue
 
     private async Task<OperationRequest?> QueueCoreAsync(string key, bool onlyIfNeeded, CancellationToken token)
     {
-        OperationRequest? existing = await _repository.GetOperationRequestByIdempotencyKeyAsync(key, token).ConfigureAwait(false);
+        var existing = await _repository.GetOperationRequestByIdempotencyKeyAsync(key, token).ConfigureAwait(false);
         if (existing is not null)
         {
             if (existing.Kind != FontOperationKind.RefreshRenameCandidates)

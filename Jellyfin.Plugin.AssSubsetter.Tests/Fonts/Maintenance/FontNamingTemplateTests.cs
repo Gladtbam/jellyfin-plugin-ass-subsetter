@@ -187,7 +187,7 @@ public class FontNamingTemplateTests
         Assert.NotEmpty(Compile(string.Concat(Enumerable.Repeat("{family}", 513))).Errors);
         var file = FontNamingTestData.File("a.otf", FontNamingTestData.Face(names: [(1, new string('a', 32768))]));
         Assert.Equal("evaluation-limit-exceeded", Expand("{family}{family}{family}", file).SkipReason);
-        string folders = string.Join('/', Enumerable.Repeat("{family}", 33));
+        var folders = string.Join('/', Enumerable.Repeat("{family}", 33));
         Assert.Equal("evaluation-limit-exceeded", Expand(folders, file, FontTemplateKind.Folder).SkipReason);
         Assert.Equal(65536, Expand("{family}{family}", file).Components.Single().Length);
     }

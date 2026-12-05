@@ -25,10 +25,10 @@ public static class SqliteSchema
     public static async Task EnsureCreatedAsync(SqliteConnection connection, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(connection);
-        SqliteCommand command = connection.CreateCommand();
+        var command = connection.CreateCommand();
         await using var commandScope = command.ConfigureAwait(false);
         command.CommandText = "PRAGMA user_version;";
-        int previousVersion = Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture);
+        var previousVersion = Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture);
         if (previousVersion != 0 && previousVersion != CurrentVersion)
         {
             throw new InvalidDataException($"Font catalog schema version {previousVersion} is not supported; the current version is {CurrentVersion}.");
@@ -39,9 +39,9 @@ public static class SqliteSchema
             return;
         }
 
-        SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         await using var transactionScope = transaction.ConfigureAwait(false);
-        FontDbContext context = FontDatabase.CreateContext(connection);
+        var context = FontDatabase.CreateContext(connection);
         await using var contextScope = context.ConfigureAwait(false);
         await context.Database.UseTransactionAsync(transaction, cancellationToken).ConfigureAwait(false);
         await context.GetService<IRelationalDatabaseCreator>().CreateTablesAsync(cancellationToken).ConfigureAwait(false);

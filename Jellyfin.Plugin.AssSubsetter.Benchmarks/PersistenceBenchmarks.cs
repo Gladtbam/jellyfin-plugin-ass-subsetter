@@ -21,7 +21,7 @@ public class PersistenceReadBenchmarks
 
     private async Task PrepareAsync(PersistenceFixture fixture)
     {
-        long generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await fixture.Repository.WriteInventoryAsync(generation, PersistenceFixture.CreateFiles(FileCount), CancellationToken.None);
         await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, CancellationToken.None);
     }
@@ -104,7 +104,7 @@ public class PersistencePublicationBenchmarks
 
     private async Task PrepareAsync(PersistenceFixture fixture)
     {
-        long generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await fixture.Repository.WriteInventoryAsync(generation, _files, CancellationToken.None);
         var files = await fixture.Repository.LoadInventoryAsync(generation, CancellationToken.None);
         var scores = files.SelectMany(file => file.Faces.Select(face => new FontFaceAnalysisRecord
@@ -149,7 +149,7 @@ internal sealed class PersistenceFixture : IAsyncDisposable
 
     internal static async Task<PersistenceFixture> CreateAsync(Func<PersistenceFixture, Task> prepare)
     {
-        string root = Path.Combine(Path.GetTempPath(), "ass-subsetter-persistence-benchmarks", Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "ass-subsetter-persistence-benchmarks", Guid.NewGuid().ToString("N"));
         var paths = new FontStoragePaths(root, Path.Combine(root, "catalog.db"), Path.Combine(root, "quarantine"), Path.Combine(root, "manifests"));
         var fixture = new PersistenceFixture(paths);
         try

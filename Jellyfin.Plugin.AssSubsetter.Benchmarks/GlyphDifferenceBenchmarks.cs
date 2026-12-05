@@ -25,7 +25,7 @@ public class GlyphDifferenceBenchmarks
     {
         ReadOnlyMemory<byte> original = new byte[] { 1 };
         ReadOnlyMemory<byte> changed = new byte[] { 2 };
-        FontFaceEvidence template = SyntheticInventory.CreateEvidence()[0];
+        var template = SyntheticInventory.CreateEvidence()[0];
         _left = template with
         {
             FileHash = original,
@@ -42,7 +42,7 @@ public class GlyphDifferenceBenchmarks
             CharacterFingerprints = Enumerable.Range(0, 20_000).ToDictionary(index => (uint)index, index => index < Differences ? changed : original),
             SemanticFingerprints = new Dictionary<FontSemanticGroup, ReadOnlyMemory<byte>> { [FontSemanticGroup.OutlinesAndMetrics] = Differences == 0 ? original : changed }
         };
-        FontRelationshipKind expected = Differences switch
+        var expected = Differences switch
         {
             0 => FontRelationshipKind.RenderingAndLayoutEquivalent,
             16 => FontRelationshipKind.SmallGlyphDifference,

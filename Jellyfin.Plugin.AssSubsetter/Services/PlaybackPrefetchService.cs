@@ -142,23 +142,23 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
             return;
         }
 
-        long? positionTicks = e.PlaybackPositionTicks;
-        long? runtimeTicks = episode.RunTimeTicks;
+        var positionTicks = e.PlaybackPositionTicks;
+        var runtimeTicks = episode.RunTimeTicks;
 
         if (positionTicks is null or <= 0 || runtimeTicks is null or <= 0)
         {
             return;
         }
 
-        double progressPercent = (double)positionTicks.Value / runtimeTicks.Value * 100.0;
+        var progressPercent = (double)positionTicks.Value / runtimeTicks.Value * 100.0;
 
         if (progressPercent < Config.PrefetchTriggerPercent)
         {
             return;
         }
 
-        string sessionId = e.Session?.Id ?? string.Empty;
-        string prefetchKey = $"{sessionId}_{episode.Id}";
+        var sessionId = e.Session?.Id ?? string.Empty;
+        var prefetchKey = $"{sessionId}_{episode.Id}";
 
         Lazy<Task>? candidate = null;
         candidate = new Lazy<Task>(
@@ -173,7 +173,7 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
                 return;
             }
 
-            Lazy<Task> tracked = _prefetchTasks.GetOrAdd(prefetchKey, candidate);
+            var tracked = _prefetchTasks.GetOrAdd(prefetchKey, candidate);
             if (!ReferenceEquals(tracked, candidate))
             {
                 return;
@@ -224,8 +224,8 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
             return;
         }
 
-        string sessionId = e.Session?.Id ?? string.Empty;
-        string prefetchKey = $"{sessionId}_{episode.Id}";
+        var sessionId = e.Session?.Id ?? string.Empty;
+        var prefetchKey = $"{sessionId}_{episode.Id}";
 
         _triggeredPrefetches.TryRemove(prefetchKey, out _);
     }
@@ -256,7 +256,7 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
         }
 
         // The same subtitle streams playback resolves, so the prefetched cache entries are the ones playback requests.
-        IReadOnlyList<string> assPaths = _subtitleStreamResolver.GetExternalAssPaths(nextEpisode);
+        var assPaths = _subtitleStreamResolver.GetExternalAssPaths(nextEpisode);
 
         if (assPaths.Count == 0)
         {
@@ -273,7 +273,7 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
             _logger.LogInformation("[AssSubsetter] Found {Count} ASS subtitle file(s) for next episode. Starting prefetch...", assPaths.Count);
         }
 
-        foreach (string assPath in assPaths)
+        foreach (var assPath in assPaths)
         {
             cancellationToken.ThrowIfCancellationRequested();
             try
@@ -304,7 +304,7 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
     private Episode? FindNextEpisode(Episode currentEpisode)
     {
         // Jellyfin groups a series' episodes by this key across season folders, virtual seasons and libraries.
-        string? seriesKey = currentEpisode.SeriesPresentationUniqueKey;
+        var seriesKey = currentEpisode.SeriesPresentationUniqueKey;
         if (string.IsNullOrEmpty(seriesKey))
         {
             return null;
@@ -334,8 +334,8 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
         }
 
         // A file holding several episodes (E01-E02) is followed by the episode after its last one.
-        int lastNumber = Math.Max(currentNumber, currentEpisode.IndexNumberEnd ?? currentNumber);
-        int? season = currentEpisode.ParentIndexNumber;
+        var lastNumber = Math.Max(currentNumber, currentEpisode.IndexNumberEnd ?? currentNumber);
+        var season = currentEpisode.ParentIndexNumber;
         return seriesEpisodes
             .Where(episode => episode.Id != currentEpisode.Id
                 && !episode.IsVirtualItem

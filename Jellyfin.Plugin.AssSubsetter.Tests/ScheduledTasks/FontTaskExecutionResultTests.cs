@@ -8,12 +8,12 @@ public sealed class FontTaskExecutionResultTests
     [Fact]
     public void FromBatch_ShouldMapEveryBatchStatusToTheSameNamedOutcome()
     {
-        foreach (MaintenanceBatchStatus status in Enum.GetValues<MaintenanceBatchStatus>())
+        foreach (var status in Enum.GetValues<MaintenanceBatchStatus>())
         {
             Assert.Equal(status.ToString(), FontTaskExecutionResult.FromBatch(status).ToString());
         }
 
-        foreach (AnalysisBatchStatus status in Enum.GetValues<AnalysisBatchStatus>())
+        foreach (var status in Enum.GetValues<AnalysisBatchStatus>())
         {
             Assert.Equal(status.ToString(), FontTaskExecutionResult.FromBatch(status).ToString());
         }

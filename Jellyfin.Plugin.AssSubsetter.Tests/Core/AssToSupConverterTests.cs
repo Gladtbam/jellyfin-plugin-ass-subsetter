@@ -22,10 +22,10 @@ public sealed class AssToSupConverterTests : IDisposable
     public void ComposeFrame_ClipsAndBlendsInTheSubtitleRegion()
     {
         using var images = new AssImages();
-        IntPtr top = images.Add(1, 3, 2, 3, 2, 0x0000FF7F, [255, 0, 255, 255, 255, 255]);
-        IntPtr first = images.Add(-1, 2, 4, 2, 5, 0xFF000000, [255, 255, 0, 255, 199, 255, 255, 255, 255, 199], top);
+        var top = images.Add(1, 3, 2, 3, 2, 0x0000FF7F, [255, 0, 255, 255, 255, 255]);
+        var first = images.Add(-1, 2, 4, 2, 5, 0xFF000000, [255, 255, 0, 255, 199, 255, 255, 255, 255, 199], top);
 
-        byte[] rgba = _compose(first, 6, 5, out int x, out int y, out int width, out int height);
+        var rgba = _compose(first, 6, 5, out var x, out var y, out var width, out var height);
 
         Assert.Equal((0, 2, 3, 3), (x, y, width, height));
         Assert.Equal<byte>(
@@ -40,9 +40,9 @@ public sealed class AssToSupConverterTests : IDisposable
     public void ComposeFrame_PreservesTransparentLayerBounds()
     {
         using var images = new AssImages();
-        IntPtr image = images.Add(2, 3, 1, 1, 1, 0xFFFFFFFF, [255]);
+        var image = images.Add(2, 3, 1, 1, 1, 0xFFFFFFFF, [255]);
 
-        byte[] rgba = _compose(image, 6, 5, out int x, out int y, out int width, out int height);
+        var rgba = _compose(image, 6, 5, out var x, out var y, out var width, out var height);
 
         Assert.Equal((2, 3, 1, 1), (x, y, width, height));
         Assert.Equal<byte>([0, 0, 0, 0], rgba);
@@ -56,9 +56,9 @@ public sealed class AssToSupConverterTests : IDisposable
     public void ComposeFrame_FullyClippedLayerReturnsEmptyRegion(int imageX, int imageY)
     {
         using var images = new AssImages();
-        IntPtr image = images.Add(imageX, imageY, 2, 2, 2, 0xFFFFFFFF, [255, 255, 255, 255]);
+        var image = images.Add(imageX, imageY, 2, 2, 2, 0xFFFFFFFF, [255, 255, 255, 255]);
 
-        byte[] rgba = _compose(image, 6, 5, out int x, out int y, out int width, out int height);
+        var rgba = _compose(image, 6, 5, out var x, out var y, out var width, out var height);
 
         Assert.Equal((0, 0, 0, 0), (x, y, width, height));
         Assert.Empty(rgba);
@@ -67,21 +67,21 @@ public sealed class AssToSupConverterTests : IDisposable
     [Fact]
     public async Task ParseEvents_PreservesAnimationAfterTextCommas()
     {
-        string input = Path.Join(_tempDir, "animation.ass");
+        var input = Path.Join(_tempDir, "animation.ass");
         await File.WriteAllTextAsync(input,
             "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,Hello, {\\t(0,1000,\\fs60)}world",
             TestContext.Current.CancellationToken);
         var parse = typeof(AssToSupConverter).GetMethod("ParseAssEvents", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
         var events = (System.Collections.IEnumerable)parse.Invoke(null, [input])!;
-        object ev = Assert.Single(events.Cast<object>());
+        var ev = Assert.Single(events.Cast<object>());
         Assert.True((bool)ev.GetType().GetProperty("HasAnimation")!.GetValue(ev)!);
     }
 
     [Fact]
     public async Task ConvertAsync_ShouldPreserveExistingOutput_WhenConversionFails()
     {
-        string input = Path.Join(_tempDir, "empty.ass");
-        string output = Path.Join(_tempDir, "subtitle.sup");
+        var input = Path.Join(_tempDir, "empty.ass");
+        var output = Path.Join(_tempDir, "subtitle.sup");
         await File.WriteAllTextAsync(
             input,
             "[Events]\nFormat: Layer, Start, End, Style, Text",
@@ -91,7 +91,7 @@ public sealed class AssToSupConverterTests : IDisposable
             () => new PluginConfiguration(),
             NullLogger<AssToSupConverter>.Instance);
 
-        bool result = await converter.ConvertAsync(
+        var result = await converter.ConvertAsync(
             input,
             output,
             1920,
@@ -119,10 +119,10 @@ public sealed class AssToSupConverterTests : IDisposable
 
         internal IntPtr Add(int x, int y, int width, int height, int stride, uint color, byte[] coverage, IntPtr next = default)
         {
-            IntPtr bitmap = Marshal.AllocHGlobal(coverage.Length);
+            var bitmap = Marshal.AllocHGlobal(coverage.Length);
             _allocations.Add(bitmap);
             Marshal.Copy(coverage, 0, bitmap, coverage.Length);
-            IntPtr address = Marshal.AllocHGlobal(Marshal.SizeOf<LibassNative.AssImage>());
+            var address = Marshal.AllocHGlobal(Marshal.SizeOf<LibassNative.AssImage>());
             _allocations.Add(address);
             Marshal.StructureToPtr(new LibassNative.AssImage
             {
@@ -140,7 +140,7 @@ public sealed class AssToSupConverterTests : IDisposable
 
         public void Dispose()
         {
-            foreach (IntPtr address in _allocations)
+            foreach (var address in _allocations)
             {
                 Marshal.FreeHGlobal(address);
             }

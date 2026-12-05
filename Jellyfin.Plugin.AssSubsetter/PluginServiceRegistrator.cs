@@ -59,7 +59,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
             var configFactory = provider.GetRequiredService<Func<PluginConfiguration>>();
             return new Func<FontDirectoryPolicyResolver>(() =>
             {
-                PluginConfiguration config = configFactory();
+                var config = configFactory();
                 return new FontDirectoryPolicyResolver(
                     config.CustomFontDirectories,
                     config.ProtectedFontDirectories,
@@ -92,12 +92,12 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<IQuarantineFileSystem, PhysicalQuarantineFileSystem>();
         serviceCollection.AddSingleton<IQuarantineManifestStore>(provider =>
         {
-            FontStoragePaths paths = provider.GetRequiredService<FontStoragePaths>();
+            var paths = provider.GetRequiredService<FontStoragePaths>();
             return new FileQuarantineManifestStore(paths.ManifestPath, paths.QuarantinePath);
         });
         serviceCollection.AddSingleton(provider =>
         {
-            FontStoragePaths paths = provider.GetRequiredService<FontStoragePaths>();
+            var paths = provider.GetRequiredService<FontStoragePaths>();
             return new FontQuarantineManager(
                 provider.GetRequiredService<IFontRepository>(),
                 provider.GetRequiredService<FontMaintenanceCoordinator>(),
@@ -113,7 +113,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton(provider => new FontRenamePlanner(provider.GetRequiredService<IFontRenameDirectoryOperations>(), provider.GetRequiredService<FontMaintenanceCoordinator>().IsInUse));
         serviceCollection.AddSingleton<Func<FontNamingRules>>(provider => () =>
         {
-            PluginConfiguration config = provider.GetRequiredService<Func<PluginConfiguration>>()();
+            var config = provider.GetRequiredService<Func<PluginConfiguration>>()();
             return new FontNamingRules(config.FontFileNameTemplate, config.FontFolderTemplate, config.RemoveEmptyFontDirectories);
         });
         serviceCollection.AddSingleton(provider => new FontRenameCandidateService(
@@ -146,7 +146,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
             provider.GetRequiredService<IFontOperationRequestDispatcher>(),
             signal =>
             {
-                Plugin plugin = Plugin.Instance!;
+                var plugin = Plugin.Instance!;
                 EventHandler<MediaBrowser.Model.Plugins.BasePluginConfiguration> handler = (_, _) => signal();
                 plugin.ConfigurationChanged += handler;
                 return new ConfigurationSignalSubscription(() => plugin.ConfigurationChanged -= handler);

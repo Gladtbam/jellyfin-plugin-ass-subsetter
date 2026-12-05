@@ -15,10 +15,10 @@ internal static class FontGlyphCanonicalizer
         outlines = [];
         instructions = [];
         error = null;
-        if (!face.Tables.TryGetValue(OpenTypeTag.FromString("glyf"), out OpenTypeTable? glyf)
-            || !face.Tables.TryGetValue(OpenTypeTag.FromString("loca"), out OpenTypeTable? loca)
-            || !face.Tables.TryGetValue(OpenTypeTag.FromString("head"), out OpenTypeTable? head)
-            || !face.Tables.TryGetValue(OpenTypeTag.FromString("maxp"), out OpenTypeTable? maxp)
+        if (!face.Tables.TryGetValue(OpenTypeTag.FromString("glyf"), out var glyf)
+            || !face.Tables.TryGetValue(OpenTypeTag.FromString("loca"), out var loca)
+            || !face.Tables.TryGetValue(OpenTypeTag.FromString("head"), out var head)
+            || !face.Tables.TryGetValue(OpenTypeTag.FromString("maxp"), out var maxp)
             || head.Length < 54 || maxp.Length < 6)
         {
             error = "Required TrueType outline tables are missing or truncated.";
@@ -29,7 +29,7 @@ internal static class FontGlyphCanonicalizer
         {
             int count = Read16(maxp.Data.Span, 4);
             int format = BinaryPrimitives.ReadInt16BigEndian(head.Data.Span.Slice(50, 2));
-            int entrySize = format switch { 0 => 2, 1 => 4, _ => throw new InvalidDataException("Unsupported loca format.") };
+            var entrySize = format switch { 0 => 2, 1 => 4, _ => throw new InvalidDataException("Unsupported loca format.") };
             if (loca.Length != (count + 1) * entrySize)
             {
                 error = "Glyph location table length does not match the declared glyph count.";
@@ -40,10 +40,10 @@ internal static class FontGlyphCanonicalizer
             using var hintStream = new MemoryStream();
             using var outlineWriter = new BinaryWriter(outlineStream);
             using var hintWriter = new BinaryWriter(hintStream);
-            for (int index = 0; index < count; index++)
+            for (var index = 0; index < count; index++)
             {
-                int start = Offset(loca.Data.Span, index, entrySize);
-                int end = Offset(loca.Data.Span, index + 1, entrySize);
+                var start = Offset(loca.Data.Span, index, entrySize);
+                var end = Offset(loca.Data.Span, index + 1, entrySize);
                 if (start > end || end > glyf.Length)
                 {
                     error = $"Glyph {index} has an invalid outline offset.";
@@ -52,7 +52,7 @@ internal static class FontGlyphCanonicalizer
 
                 try
                 {
-                    CanonicalGlyph(glyf.Data.Span[start..end], count, out byte[] outline, out byte[] hint);
+                    CanonicalGlyph(glyf.Data.Span[start..end], count, out var outline, out var hint);
                     outlineWriter.Write(outline.Length);
                     outlineWriter.Write(outline);
                     hintWriter.Write(hint.Length);
@@ -86,14 +86,14 @@ internal static class FontGlyphCanonicalizer
         }
 
         Require(data, 0, 10);
-        short contours = BinaryPrimitives.ReadInt16BigEndian(data);
-        int cursor = 10;
+        var contours = BinaryPrimitives.ReadInt16BigEndian(data);
+        var cursor = 10;
         int hintOffset;
         int hintLength;
         if (contours >= 0)
         {
-            int points = 0;
-            for (int index = 0; index < contours; index++)
+            var points = 0;
+            for (var index = 0; index < contours; index++)
             {
                 int endpoint = Read16(data, cursor);
                 if (endpoint < points)
@@ -107,17 +107,17 @@ internal static class FontGlyphCanonicalizer
 
             hintOffset = cursor;
             hintLength = data.Length == cursor && contours == 0 ? 0 : Read16(data, cursor);
-            int hintFieldLength = data.Length == cursor && contours == 0 ? 0 : 2;
+            var hintFieldLength = data.Length == cursor && contours == 0 ? 0 : 2;
             cursor += hintFieldLength;
             Require(data, cursor, hintLength);
             hint = [.. data.Slice(cursor, hintLength)];
             cursor += hintLength;
-            int coordinateBytes = 0;
-            for (int point = 0; point < points;)
+            var coordinateBytes = 0;
+            for (var point = 0; point < points;)
             {
                 Require(data, cursor, 1);
-                byte flags = data[cursor++];
-                int repeat = 1;
+                var flags = data[cursor++];
+                var repeat = 1;
                 if ((flags & 8) != 0)
                 {
                     Require(data, cursor, 1);
@@ -147,12 +147,12 @@ internal static class FontGlyphCanonicalizer
             }
 
             ushort flags;
-            bool hasInstructions = false;
+            var hasInstructions = false;
             do
             {
                 flags = Read16(data, cursor);
-                ushort reference = Read16(data, cursor + 2);
-                int scaleFlags = flags & 0xc8;
+                var reference = Read16(data, cursor + 2);
+                var scaleFlags = flags & 0xc8;
                 // Legacy fonts set reserved bit 0x0010. Preserve it in the outline digest; it does not change field lengths.
                 if (reference >= glyphCount || (flags & 0xe000) != 0 || scaleFlags is not (0 or 8 or 0x40 or 0x80))
                 {
@@ -167,7 +167,7 @@ internal static class FontGlyphCanonicalizer
             while ((flags & 0x20) != 0);
 
             outline = [.. data[..cursor]];
-            int component = 10;
+            var component = 10;
             do
             {
                 flags = Read16(outline, component);

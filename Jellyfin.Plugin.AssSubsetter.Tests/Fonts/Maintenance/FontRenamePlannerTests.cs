@@ -12,7 +12,7 @@ public sealed class FontRenamePlannerTests : IDisposable
     [Fact]
     public void FolderTemplateBuildsWithinMostSpecificRoot()
     {
-        string nestedRoot = Path.Combine(_root, "Adobe");
+        var nestedRoot = Path.Combine(_root, "Adobe");
         var file = Source(Path.Combine(nestedRoot, "old", "A.ttf"));
         var policy = Policy(_root + ";" + nestedRoot);
         var rules = new FontNamingRules("{family}-{style}", "{manufacturer}/{family}", false);
@@ -117,7 +117,7 @@ public sealed class FontRenamePlannerTests : IDisposable
     public void OccupiedExternalTargetIsSkippedWithoutOverwrite()
     {
         var file = Source(Path.Combine(_root, "old.ttf"));
-        string target = Path.Combine(_root, "Aparajita-Bold.ttf");
+        var target = Path.Combine(_root, "Aparajita-Bold.ttf");
         File.WriteAllText(target, "keep me");
         Assert.Equal("target-occupied", Build([file], new("{family}-{style}", "", false)).Items.Single().SkipReason);
         Assert.Equal("keep me", File.ReadAllText(target));
@@ -148,7 +148,7 @@ public sealed class FontRenamePlannerTests : IDisposable
     public void ProtectedTargetIsRejected()
     {
         var file = Source(Path.Combine(_root, "old.ttf"));
-        string target = Path.Combine(_root, "protected");
+        var target = Path.Combine(_root, "protected");
         Directory.CreateDirectory(target);
         var policy = new FontDirectoryPolicyResolver(_root, target, null, false);
         Assert.NotNull(Build([file], new("{family}", "protected", false), policy).Items.Single().SkipReason);
@@ -170,8 +170,8 @@ public sealed class FontRenamePlannerTests : IDisposable
     [Fact]
     public void TruncationDoesNotProduceExtensionOnlyName()
     {
-        int childLength = 240 - System.Text.Encoding.UTF8.GetByteCount(_root) - 1 - 1 - 4 - 2;
-        string parent = Path.Combine(_root, new string('a', childLength));
+        var childLength = 240 - System.Text.Encoding.UTF8.GetByteCount(_root) - 1 - 1 - 4 - 2;
+        var parent = Path.Combine(_root, new string('a', childLength));
         var file = Source(Path.Combine(parent, "x.ttf")) with { Faces = [FontNamingTestData.Face(names: [(1, "汉")])] };
         Assert.NotNull(Build([file], new("{family}", "", false)).Items.Single().SkipReason);
     }
@@ -180,7 +180,7 @@ public sealed class FontRenamePlannerTests : IDisposable
     public void TargetCannotChangeOwningCustomRoot()
     {
         var file = Source(Path.Combine(_root, "old.ttf"));
-        string nested = Path.Combine(_root, "nested");
+        var nested = Path.Combine(_root, "nested");
         Directory.CreateDirectory(nested);
         var plan = Build([file], new("{family}", "nested", false), Policy(_root + ";" + nested));
         Assert.Equal("target-root-changed", plan.Items.Single().SkipReason);
@@ -257,7 +257,7 @@ public sealed class FontRenamePlannerTests : IDisposable
     {
         var owner = Source(Path.Combine(_root, "Family.ttf")) with { Id = 1, Faces = [FontNamingTestData.Face(names: [(1, "Family")])] };
         var fingerprintOwner = Source(Path.Combine(_root, "Family-01010101.ttf")) with { Id = 2, Faces = [FontNamingTestData.Face(0, 1, (1, "Family"))] };
-        string incomingFamily = chained ? "Family-01010101-02020202" : "Family-01010101";
+        var incomingFamily = chained ? "Family-01010101-02020202" : "Family-01010101";
         var incoming = Source(Path.Combine(_root, "incoming.ttf")) with { Id = 4, Faces = [FontNamingTestData.Face(0, 3, (1, incomingFamily))] };
         var files = new List<FontFileRecord> { owner, fingerprintOwner, incoming };
         if (chained)
@@ -266,7 +266,7 @@ public sealed class FontRenamePlannerTests : IDisposable
         }
 
         FontFileRecord[][] orders = [[.. files], [.. files.AsEnumerable().Reverse()]];
-        foreach (FontFileRecord[] order in orders)
+        foreach (var order in orders)
         {
             var plan = Build(order, new("{family}", "", false));
             Assert.All(plan.Items.Where(item => item.File.Id != 4), item =>
@@ -315,7 +315,7 @@ public sealed class FontRenamePlannerTests : IDisposable
     [Fact]
     public void TruncationCannotCreateUnsafeDeviceName()
     {
-        int remaining = 240 - System.Text.Encoding.UTF8.GetByteCount(_root) - 1 - 1 - 4 - 3;
+        var remaining = 240 - System.Text.Encoding.UTF8.GetByteCount(_root) - 1 - 1 - 4 - 3;
         var source = Source(Path.Combine(_root, new string('a', remaining), "x.ttf")) with { Faces = [FontNamingTestData.Face(names: [(1, "CONmore")])] };
         var result = Build([source], new("{family}", "", false)).Items.Single();
         Assert.True(result.NewPath is null || Path.GetFileNameWithoutExtension(result.NewPath) != "CON");

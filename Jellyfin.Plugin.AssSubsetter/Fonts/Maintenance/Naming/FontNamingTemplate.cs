@@ -15,7 +15,7 @@ public static class FontNamingTemplate
     /// <returns>A reusable program or positioned errors.</returns>
     public static FontNamingCompilation Compile(string template, FontTemplateKind kind)
     {
-        string field = kind == FontTemplateKind.FileName ? "FontFileNameTemplate" : "FontFolderTemplate";
+        var field = kind == FontTemplateKind.FileName ? "FontFileNameTemplate" : "FontFolderTemplate";
         try
         {
             if (template is null || template.Length > 16384)
@@ -23,8 +23,8 @@ public static class FontNamingTemplate
                 throw new NamingSyntaxException("template-too-long", 0);
             }
 
-            int start = 0;
-            int end = template.Length;
+            var start = 0;
+            var end = template.Length;
             while (start < end && char.IsWhiteSpace(template[start]))
             {
                 start++;
@@ -42,7 +42,7 @@ public static class FontNamingTemplate
                     : new(null, [new(field, "empty-template", start)]);
             }
 
-            int count = 0;
+            var count = 0;
             var components = new List<IReadOnlyList<FontNamingPart>>();
             var parts = new List<FontNamingPart>();
             void Add(FontNamingPart part)
@@ -55,7 +55,7 @@ public static class FontNamingTemplate
                 parts.Add(part);
             }
 
-            int position = start;
+            var position = start;
             while (position < end)
             {
                 if (template[position] is '/' or '\\')
@@ -72,7 +72,7 @@ public static class FontNamingTemplate
                 }
                 else if (template[position] == '{')
                 {
-                    int closing = position + 1;
+                    var closing = position + 1;
                     while (closing < end && template[closing] != '}')
                     {
                         if (template[closing] == '{')
@@ -93,7 +93,7 @@ public static class FontNamingTemplate
                 }
                 else
                 {
-                    int literalStart = position;
+                    var literalStart = position;
                     while (position < end && template[position] is not '{' and not '/' and not '\\')
                     {
                         if (template[position] is '}' or ':' || char.IsControl(template[position]))
@@ -144,16 +144,16 @@ public static class FontNamingTemplate
         var evidence = new List<FontNamingFieldEvidence>();
         var components = new List<string>();
         var selections = new List<FontNamingSelectionEvidence>();
-        string suffix = string.Empty;
+        var suffix = string.Empty;
         string? failure = null;
-        int total = 0;
+        var total = 0;
         try
         {
             foreach (var parts in program.Components)
             {
                 var text = new StringBuilder();
                 var tail = new StringBuilder();
-                bool optionalOnly = true;
+                var optionalOnly = true;
                 foreach (var part in parts)
                 {
                     string value;
@@ -212,7 +212,7 @@ public static class FontNamingTemplate
                     throw new NamingEvaluationException("path-traversal");
                 }
 
-                string safe = FontNamingComponent.Normalize(text.ToString());
+                var safe = FontNamingComponent.Normalize(text.ToString());
                 if (!FontNamingComponent.IsSafe(safe))
                 {
                     throw new NamingEvaluationException("empty-or-unsafe-component");
@@ -221,7 +221,7 @@ public static class FontNamingTemplate
                 components.Add(safe);
                 if (program.Kind == FontTemplateKind.FileName)
                 {
-                    string actualTail = tail.ToString();
+                    var actualTail = tail.ToString();
                     suffix = safe.EndsWith(actualTail, StringComparison.Ordinal) ? actualTail : string.Empty;
                 }
             }
@@ -252,11 +252,11 @@ public static class FontNamingTemplate
             end--;
         }
 
-        int position = start;
-        string identifier = ReadIdentifier(template, ref position, end, "unsupported-syntax");
+        var position = start;
+        var identifier = ReadIdentifier(template, ref position, end, "unsupported-syntax");
         SkipWhitespace(template, ref position, end);
         var kind = FontNamingPartKind.Field;
-        int fieldOffset = start;
+        var fieldOffset = start;
         if (position < end && template[position] == '(')
         {
             kind = identifier switch
@@ -297,7 +297,7 @@ public static class FontNamingTemplate
 
     private static string ReadIdentifier(string template, ref int position, int end, string error)
     {
-        int start = position;
+        var start = position;
         if (position == end || !char.IsAsciiLetter(template[position]))
         {
             throw new NamingSyntaxException(error, position);

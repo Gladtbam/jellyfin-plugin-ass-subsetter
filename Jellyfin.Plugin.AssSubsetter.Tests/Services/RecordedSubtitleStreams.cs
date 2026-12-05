@@ -27,7 +27,7 @@ internal sealed class RecordedSubtitleStreams
                 {
                     MediaStreams =
                     [
-                        .. (_paths.TryGetValue(item.Id, out string[]? paths) ? paths : [])
+                        .. (_paths.TryGetValue(item.Id, out var paths) ? paths : [])
                             .Select((path, index) => new MediaStream { Type = MediaStreamType.Subtitle, Index = index + 1, IsExternal = true, Path = path })
                     ]
                 }

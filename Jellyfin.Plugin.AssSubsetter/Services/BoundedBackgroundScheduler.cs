@@ -31,7 +31,7 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
             AllowSynchronousContinuations = false
         });
         _workers = new Task[concurrency];
-        for (int index = 0; index < concurrency; index++)
+        for (var index = 0; index < concurrency; index++)
         {
             _workers[index] = Task.Run(WorkAsync);
         }
@@ -124,7 +124,7 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
     {
         try
         {
-            await foreach (Job job in _queue.Reader.ReadAllAsync(_shutdown.Token).ConfigureAwait(false))
+            await foreach (var job in _queue.Reader.ReadAllAsync(_shutdown.Token).ConfigureAwait(false))
             {
                 try
                 {

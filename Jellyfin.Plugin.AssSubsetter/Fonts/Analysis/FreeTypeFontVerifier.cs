@@ -29,7 +29,7 @@ internal static class FreeTypeFontVerifier
 
     internal static unsafe FontVerificationStatus Verify(byte[] data, int faceIndex, InspectedFontFace inspected)
     {
-        Bindings? native = _native.Value;
+        var native = _native.Value;
         if (native is null)
         {
             return FontVerificationStatus.Unknown;
@@ -40,7 +40,7 @@ internal static class FreeTypeFontVerifier
             return FontVerificationStatus.Failed;
         }
 
-        if (native.Init(out nint library) != 0 || library == nint.Zero)
+        if (native.Init(out var library) != 0 || library == nint.Zero)
         {
             return FontVerificationStatus.Failed;
         }
@@ -49,14 +49,14 @@ internal static class FreeTypeFontVerifier
         {
             fixed (byte* pointer = data)
             {
-                if (native.NewMemoryFace(library, pointer, data.LongLength, faceIndex, out nint face) != 0 || face == nint.Zero)
+                if (native.NewMemoryFace(library, pointer, data.LongLength, faceIndex, out var face) != 0 || face == nint.Zero)
                 {
                     return FontVerificationStatus.Failed;
                 }
 
                 try
                 {
-                    foreach (KeyValuePair<uint, ushort> mapping in inspected.UnicodeMappings)
+                    foreach (var mapping in inspected.UnicodeMappings)
                     {
                         if (mapping.Value != 0)
                         {
@@ -89,18 +89,18 @@ internal static class FreeTypeFontVerifier
             : OperatingSystem.IsMacOS()
                 ? ["libfreetype.dylib"]
                 : ["/usr/lib/jellyfin-ffmpeg/lib/libfreetype.so.6", "libfreetype.so.6", "libfreetype.so"];
-        foreach (string candidate in candidates)
+        foreach (var candidate in candidates)
         {
-            if (!NativeLibrary.TryLoad(candidate, out nint handle))
+            if (!NativeLibrary.TryLoad(candidate, out var handle))
             {
                 continue;
             }
 
-            if (NativeLibrary.TryGetExport(handle, "FT_Init_FreeType", out nint init)
-                && NativeLibrary.TryGetExport(handle, "FT_New_Memory_Face", out nint newFace)
-                && NativeLibrary.TryGetExport(handle, "FT_Get_Char_Index", out nint getCharIndex)
-                && NativeLibrary.TryGetExport(handle, "FT_Done_Face", out nint doneFace)
-                && NativeLibrary.TryGetExport(handle, "FT_Done_FreeType", out nint doneLibrary))
+            if (NativeLibrary.TryGetExport(handle, "FT_Init_FreeType", out var init)
+                && NativeLibrary.TryGetExport(handle, "FT_New_Memory_Face", out var newFace)
+                && NativeLibrary.TryGetExport(handle, "FT_Get_Char_Index", out var getCharIndex)
+                && NativeLibrary.TryGetExport(handle, "FT_Done_Face", out var doneFace)
+                && NativeLibrary.TryGetExport(handle, "FT_Done_FreeType", out var doneLibrary))
             {
                 return new Bindings(
                     Marshal.GetDelegateForFunctionPointer<InitDelegate>(init),

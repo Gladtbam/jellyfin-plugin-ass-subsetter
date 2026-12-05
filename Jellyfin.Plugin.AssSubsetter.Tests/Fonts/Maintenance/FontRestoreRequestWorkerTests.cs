@@ -11,12 +11,12 @@ public sealed class FontRestoreRequestWorkerTests
     public async Task Signal_ShouldProcessDurableRestoreRequestWithoutScheduledTask()
     {
         var processed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        int calls = 0;
+        var calls = 0;
         var executor = new Mock<IFontMaintenanceTaskExecutor>();
         executor.Setup(item => item.RestoreQuarantinedFontsAsync(It.IsAny<CancellationToken>()))
             .Returns(() =>
             {
-                int call = Interlocked.Increment(ref calls);
+                var call = Interlocked.Increment(ref calls);
                 if (call == 2)
                 {
                     processed.TrySetResult();
@@ -40,7 +40,7 @@ public sealed class FontRestoreRequestWorkerTests
     public async Task StartAsync_ShouldDrainRequestPersistedBeforeWorkerStarts()
     {
         var processed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        int calls = 0;
+        var calls = 0;
         var executor = new Mock<IFontMaintenanceTaskExecutor>();
         executor.Setup(item => item.RestoreQuarantinedFontsAsync(It.IsAny<CancellationToken>()))
             .Returns(() =>

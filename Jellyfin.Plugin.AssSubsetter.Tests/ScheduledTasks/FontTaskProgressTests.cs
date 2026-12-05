@@ -21,7 +21,7 @@ public sealed class FontTaskProgressTests
         executor.Setup(item => item.RunScheduledMaintenanceAsync(FontMaintenanceStages.Analyze, It.IsAny<int>(), It.IsAny<IProgress<double>>(), It.IsAny<CancellationToken>()))
             .Returns((FontMaintenanceStages _, int _, IProgress<double> progress, CancellationToken _) =>
             {
-                foreach (double value in new[] { 40d, 10d, double.NaN, -20d, 150d, 90d, 100d }) progress.Report(value);
+                foreach (var value in new[] { 40d, 10d, double.NaN, -20d, 150d, 90d, 100d }) progress.Report(value);
                 Assert.DoesNotContain(100d, reports);
                 return Task.FromResult(new FontTaskExecutionResult(7, FontTaskOutcome.Analyzed, 3));
             });

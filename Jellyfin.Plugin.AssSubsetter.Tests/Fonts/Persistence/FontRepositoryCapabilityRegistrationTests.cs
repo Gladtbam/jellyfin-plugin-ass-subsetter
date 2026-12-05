@@ -21,9 +21,9 @@ public sealed class FontRepositoryCapabilityRegistrationTests
     public void CapabilityAliases_ShouldCoverExactlyTheCapabilitiesContainerBuiltTypesRequest()
     {
         var repository = new Mock<IFontRepository>(MockBehavior.Strict);
-        ServiceCollection services = CreateServices(repository.Object);
-        using ServiceProvider provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-        using IServiceScope scope = provider.CreateScope();
+        var services = CreateServices(repository.Object);
+        using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        using var scope = provider.CreateScope();
         HashSet<Type> capabilities = [.. typeof(IFontRepository).GetInterfaces()];
 
         // The container builds registered implementation types, and Jellyfin builds controllers and scheduled tasks.
@@ -54,7 +54,7 @@ public sealed class FontRepositoryCapabilityRegistrationTests
         Assert.NotEmpty(requested);
         Assert.Equal(requested, registered);
         Assert.Same(repository.Object, provider.GetRequiredService<IFontRepository>());
-        foreach (Type capability in registered)
+        foreach (var capability in registered)
         {
             Assert.Equal(ServiceLifetime.Singleton, Assert.Single(services, item => item.ServiceType == capability).Lifetime);
             Assert.Same(repository.Object, provider.GetRequiredService(capability));
@@ -68,8 +68,8 @@ public sealed class FontRepositoryCapabilityRegistrationTests
     public void MigratedConsumers_ResolveWithOnlyOneAggregateRepositoryMock()
     {
         var repository = new Mock<IFontRepository>(MockBehavior.Strict);
-        ServiceCollection services = CreateServices(repository.Object);
-        using ServiceProvider provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+        var services = CreateServices(repository.Object);
+        using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
 
         Assert.NotNull(provider.GetRequiredService<FontManagementQuery>());
         Assert.IsType<PhysicalFontAnalysisEvidenceSource>(provider.GetRequiredService<IFontAnalysisEvidenceSource>());

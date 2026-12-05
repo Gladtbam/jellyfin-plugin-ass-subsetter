@@ -22,7 +22,7 @@ public sealed record FontStoragePaths(
     /// <returns>The plugin's fixed font storage paths.</returns>
     public static FontStoragePaths Create(string dataPath)
     {
-        string root = Path.Join(dataPath, "ass-subsetter");
+        var root = Path.Join(dataPath, "ass-subsetter");
         return new FontStoragePaths(
             root,
             Path.Join(root, "ass-subsetter.db"),

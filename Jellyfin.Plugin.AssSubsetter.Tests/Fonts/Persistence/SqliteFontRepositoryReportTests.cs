@@ -11,8 +11,8 @@ public sealed partial class SqliteFontRepositoryTests
     public async Task Reports_ShouldReadEvidenceOnlyForRowsThatReachThePage()
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        CancellationToken token = TestContext.Current.CancellationToken;
-        AnalysisBatch batch = await PublishPairReportAsync(fixture, token);
+        var token = TestContext.Current.CancellationToken;
+        var batch = await PublishPairReportAsync(fixture, token);
         var commands = new List<string>();
         using var queries = new EfQueryListener(fixture.Database.DatabasePath, onCommand: command => commands.Add(command.CommandText));
         var query = new FontManagementQuery(fixture.Repository);
@@ -32,13 +32,13 @@ public sealed partial class SqliteFontRepositoryTests
 
         Assert.Equal(2, page.TotalCount);
         AssertSelectedPair(Assert.Single(page.Items));
-        string relationEvidence = Assert.Single(commands, sql => sql.Contains("\"evidence_json\"", StringComparison.Ordinal));
+        var relationEvidence = Assert.Single(commands, sql => sql.Contains("\"evidence_json\"", StringComparison.Ordinal));
         Assert.Contains("\"id\" =", relationEvidence, StringComparison.Ordinal);
         var names = commands.Where(sql => sql.Contains("\"face_name\"", StringComparison.Ordinal)
             || sql.Contains("\"face_name_evidence\"", StringComparison.Ordinal)).ToArray();
         Assert.Equal(2, names.Length);
         Assert.All(names, sql => Assert.Contains("\"face_id\" IN", sql, StringComparison.Ordinal));
-        string scores = Assert.Single(commands, sql => sql.Contains("summary_json", StringComparison.Ordinal));
+        var scores = Assert.Single(commands, sql => sql.Contains("summary_json", StringComparison.Ordinal));
         Assert.Contains("IN (SELECT value FROM json_each(", scores, StringComparison.Ordinal);
         Assert.DoesNotContain(commands, sql => sql.Contains("\"font_path_alias\"", StringComparison.Ordinal)
             || sql.Contains("\"face_coverage\"", StringComparison.Ordinal));
@@ -48,9 +48,9 @@ public sealed partial class SqliteFontRepositoryTests
     public async Task ReportReadSnapshot_ShouldKeepPageEvidenceDuringPublicationAndPruning()
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        CancellationToken token = TestContext.Current.CancellationToken;
-        AnalysisBatch batch = await PublishPairReportAsync(fixture, token);
-        long newGeneration = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+        var token = TestContext.Current.CancellationToken;
+        var batch = await PublishPairReportAsync(fixture, token);
+        var newGeneration = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
         await fixture.Repository.WriteInventoryAsync(newGeneration, [CreateFile("new.ttf", "New")], token);
         using var queries = new EfQueryListener(fixture.Database.DatabasePath, () =>
         {
@@ -74,8 +74,8 @@ public sealed partial class SqliteFontRepositoryTests
 
     private static async Task<AnalysisBatch> PublishPairReportAsync(SqliteRepositoryFixture fixture, CancellationToken token)
     {
-        long generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
-        FontFileRecord collection = CreateFile("collection.ttc", "Shared");
+        var generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+        var collection = CreateFile("collection.ttc", "Shared");
         await fixture.Repository.WriteInventoryAsync(generation,
         [
             collection with

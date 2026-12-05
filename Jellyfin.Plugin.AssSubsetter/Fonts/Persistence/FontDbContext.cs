@@ -150,9 +150,9 @@ internal sealed class FontDbContext : DbContext
         rename_item.HasIndex(nameof(RenameItemRow.FileId)).HasDatabaseName("ix_rename_item_file");
         performance_sample.HasIndex(nameof(PerformanceSampleRow.GenerationId)).HasDatabaseName("ix_performance_sample_generation");
 
-        foreach (IMutableEntityType entity in modelBuilder.Model.GetEntityTypes())
+        foreach (var entity in modelBuilder.Model.GetEntityTypes())
         {
-            foreach (IMutableProperty property in entity.GetProperties())
+            foreach (var property in entity.GetProperties())
             {
                 property.SetColumnName(ColumnName(property.Name));
             }
@@ -162,7 +162,7 @@ internal sealed class FontDbContext : DbContext
     private static EntityTypeBuilder<T> Configure<T>(ModelBuilder modelBuilder, string table, string key)
         where T : class
     {
-        EntityTypeBuilder<T> entity = modelBuilder.Entity<T>();
+        var entity = modelBuilder.Entity<T>();
         entity.ToTable(table);
         entity.HasKey(key);
         return entity;
@@ -171,9 +171,9 @@ internal sealed class FontDbContext : DbContext
     private static string ColumnName(string property)
     {
         var result = new StringBuilder(property.Length + 4);
-        for (int index = 0; index < property.Length; index++)
+        for (var index = 0; index < property.Length; index++)
         {
-            char character = property[index];
+            var character = property[index];
             if (index > 0 && char.IsUpper(character))
             {
                 result.Append('_');

@@ -69,8 +69,8 @@ internal sealed class InMemoryFontRepository : IFontRepository
             foreach (var item in status is "renamed" or "rolledback" ? outcomes : latest.Values.AsEnumerable())
             {
                 if (FontRenameStateIdentity.Category(item.Status, item.Error) != status) continue;
-                string key = Key(item);
-                bool rollback = item.Status == RenameItemStatus.Renamed && item.MaintenanceBatchId.HasValue
+                var key = Key(item);
+                var rollback = item.Status == RenameItemStatus.Renamed && item.MaintenanceBatchId.HasValue
                     && !(latest[key].OperationRequestId > item.OperationRequestId && latest[key].Status is RenameItemStatus.RolledBack or RenameItemStatus.RollingBack);
                 rows.Add(new("execution:" + item.OperationRequestId + ":" + item.MaintenanceBatchId + ":" + key, item.MaintenanceBatchId, item.OperationRequestId, item.Evidence.GenerationId, item.FileId, false, rollback, item));
             }
@@ -80,7 +80,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
                 foreach (var candidate in _renameCandidates)
                 {
                     var item = FontRenameCandidateService.ToItem(candidate);
-                    string key = Key(item);
+                    var key = Key(item);
                     if (FontRenameStateIdentity.Category(item.Status, item.Error) != status
                         || (latest.TryGetValue(key, out var saved) && (FontRenameStateIdentity.Category(saved.Status, saved.Error) == "pending" || FontRenameStateIdentity.Category(saved.Status, saved.Error) == status))
                         || reserved.Contains(item.OldPath) || reserved.Contains(item.NewPath) || reservedIdentities.Contains(item.Evidence.PhysicalIdentity)) continue;
@@ -266,7 +266,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
-            long generationId = ++_nextGenerationId;
+            var generationId = ++_nextGenerationId;
             _inputs[generationId] = input;
             _buildingGenerations.Add(generationId);
             _generationCreatedUtc.Add(generationId, DateTimeOffset.UtcNow);
@@ -320,7 +320,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
                                  && ((!_buildingGenerations.Contains(id) && !retainedPublished.Contains(id)) || (_buildingGenerations.Contains(id) && _generationCreatedUtc[id] < abandonedBeforeUtc))
                                  && !_analysisBatches.Any(batch => batch.GenerationId == id))
             ];
-            foreach (long id in obsolete)
+            foreach (var id in obsolete)
             {
                 _generations.Remove(id);
                 _buildingGenerations.Remove(id);
@@ -405,7 +405,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
     public Task<(long FileCount, long FaceCount)> GetPublishedInventoryCountsAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        IReadOnlyList<FontFileRecord> files = PublishedFiles;
+        var files = PublishedFiles;
         return Task.FromResult(((long)files.Count, files.Sum(file => (long)file.Faces.Count)));
     }
 
@@ -433,7 +433,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
         lock (_sync)
         {
             InventoryLoadCallCount++;
-            return Task.FromResult(_generations.TryGetValue(generationId, out IReadOnlyList<FontFileRecord>? files) ? files : []);
+            return Task.FromResult(_generations.TryGetValue(generationId, out var files) ? files : []);
         }
     }
 
@@ -451,7 +451,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
-            foreach (FontFileRecord candidate in _generations.Values.SelectMany(files => files).OrderByDescending(candidate => candidate.Id))
+            foreach (var candidate in _generations.Values.SelectMany(files => files).OrderByDescending(candidate => candidate.Id))
             {
                 if (candidate.PhysicalIdentity == file.PhysicalIdentity
                     && candidate.Size == file.Size
@@ -490,13 +490,13 @@ internal sealed class InMemoryFontRepository : IFontRepository
 
     public async Task<(AnalysisBatchSummary Summary, long EligibleQuarantineCount)?> GetLatestCompleteAnalysisSummaryAsync(CancellationToken cancellationToken)
     {
-        AnalysisBatch? latest = await GetLatestCompleteAnalysisAsync(cancellationToken);
+        var latest = await GetLatestCompleteAnalysisAsync(cancellationToken);
         if (latest is null)
         {
             return null;
         }
 
-        long count = latest.Groups.SelectMany(group => group.Members)
+        var count = latest.Groups.SelectMany(group => group.Members)
             .Where(member => member.Decision == DuplicateGroupMemberDecision.QuarantineCandidate)
             .Select(member => member.FileId).Distinct().LongCount();
         return (Summarize(latest), count);
@@ -520,7 +520,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
         lock (_sync)
         {
             var input = _publishedGenerationId is long generationId ? _inputs[generationId] : null;
-            AnalysisBatch? batch = FindLatestCompleteAnalysis();
+            var batch = FindLatestCompleteAnalysis();
             return Task.FromResult((_publishedGenerationId, batch?.Id, batch?.EvidenceVersion, input));
         }
     }
@@ -544,7 +544,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
     public async Task<FontRepositoryPage<DuplicateGroupSummary>> LoadDuplicateGroupPageAsync(
         long? analysisBatchId, long offset, int pageSize, DuplicateGroupMemberDecision? decision, bool sortByReclaimableBytes, CancellationToken cancellationToken)
     {
-        AnalysisBatch? batch = analysisBatchId is long batchId
+        var batch = analysisBatchId is long batchId
             ? await GetAnalysisBatchAsync(batchId, cancellationToken)
             : await GetLatestCompleteAnalysisAsync(cancellationToken);
         if (batch is null)
@@ -635,19 +635,19 @@ internal sealed class InMemoryFontRepository : IFontRepository
                 _ = preparedCandidates.Items.ToDictionary(item => item.File.Id);
             }
 
-            AnalysisBatch persisted = batch with { Id = ++_nextAnalysisBatchId };
+            var persisted = batch with { Id = ++_nextAnalysisBatchId };
             _renameCandidateState = preparedCandidates is null ? null : preparedCandidates.State with { AnalysisBatchId = persisted.Id };
             _renameCandidates = preparedCandidates?.Items.ToArray() ?? [];
-            if (_generations.TryGetValue(batch.GenerationId, out IReadOnlyList<FontFileRecord>? inventory))
+            if (_generations.TryGetValue(batch.GenerationId, out var inventory))
             {
-                Dictionary<long, FontFaceAnalysisRecord> scores = batch.FaceScores.ToDictionary(face => face.FaceId);
+                var scores = batch.FaceScores.ToDictionary(face => face.FaceId);
                 _generations[batch.GenerationId] =
                 [
                     .. inventory.Select(file => file with
                     {
                         Faces =
                         [
-                            .. file.Faces.Select(face => scores.TryGetValue(face.Id, out FontFaceAnalysisRecord? score)
+                            .. file.Faces.Select(face => scores.TryGetValue(face.Id, out var score)
                                 ? face with { RetentionScore = score.RetentionScore, IsRuntimePreferred = score.IsRuntimePreferred }
                                 : face)
                         ]
@@ -667,9 +667,9 @@ internal sealed class InMemoryFontRepository : IFontRepository
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
-            for (int index = 0; index < _analysisBatches.Count; index++)
+            for (var index = 0; index < _analysisBatches.Count; index++)
             {
-                AnalysisBatch batch = _analysisBatches[index];
+                var batch = _analysisBatches[index];
                 if (batch.GenerationId == generationId && batch.Status == AnalysisBatchStatus.Complete)
                 {
                     _analysisBatches[index] = batch with { Status = AnalysisBatchStatus.Stale };
@@ -708,7 +708,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
                     .Take(retentionCount)
                     .Select(batch => batch.Id)
             ];
-            long? currentValid = _analysisBatches
+            var currentValid = _analysisBatches
                 .Where(batch => batch.GenerationId == _publishedGenerationId && batch.Status == AnalysisBatchStatus.Complete)
                 .OrderByDescending(batch => batch.CompletedUtc)
                 .ThenByDescending(batch => batch.Id)
@@ -728,16 +728,16 @@ internal sealed class InMemoryFontRepository : IFontRepository
                     .Where(batch => !newest.Contains(batch.Id) && batch.Id != currentValid && !active.Contains(batch.Id))
                     .Select(batch => batch.Id)
             ];
-            for (int index = 0; index < _operationRequests.Count; index++)
+            for (var index = 0; index < _operationRequests.Count; index++)
             {
-                OperationRequest request = _operationRequests[index];
+                var request = _operationRequests[index];
                 if (request.AnalysisBatchId is long batchId && toRemove.Contains(batchId))
                 {
                     _operationRequests[index] = request with { AnalysisBatchId = null };
                 }
             }
 
-            int removed = _analysisBatches.RemoveAll(batch => toRemove.Contains(batch.Id));
+            var removed = _analysisBatches.RemoveAll(batch => toRemove.Contains(batch.Id));
             return Task.FromResult(removed);
         }
     }
@@ -747,7 +747,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
-            for (int i = 0; i < _operationRequests.Count; i++)
+            for (var i = 0; i < _operationRequests.Count; i++)
             {
                 var request = _operationRequests[i];
                 if (request.Kind == FontOperationKind.RefreshRenameCandidates && request.Status == OperationRequestStatus.Running)
@@ -797,7 +797,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
                 throw new InvalidOperationException("The source analysis changed.");
             }
 
-            bool same = context.State is not null && context.State.Status != FontRenameCandidateGenerationStatus.Stale;
+            var same = context.State is not null && context.State.Status != FontRenameCandidateGenerationStatus.Stale;
             if (onlyIfNeeded && same)
             {
                 var owner = _operationRequests.FirstOrDefault(item => item.Id == context.State!.OperationRequestId);
@@ -828,7 +828,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
         {
             var pending = _operationRequests.Where(item => item.Kind == FontOperationKind.RefreshRenameCandidates && item.Status == OperationRequestStatus.Pending).OrderBy(item => item.Id).ToArray();
             if (pending.Length == 0) return Task.FromResult<IReadOnlyList<OperationRequest>>([]);
-            long root = SqliteFontRepository.ParseRenameRefresh(pending[0].RequestJson).CalculationRequestId ?? pending[0].Id;
+            var root = SqliteFontRepository.ParseRenameRefresh(pending[0].RequestJson).CalculationRequestId ?? pending[0].Id;
             var group = pending.Where(item => (SqliteFontRepository.ParseRenameRefresh(item.RequestJson).CalculationRequestId ?? item.Id) == root)
                 .Select(item => item with { Status = OperationRequestStatus.Running, ClaimedUtc = DateTimeOffset.UtcNow }).ToArray();
             foreach (var request in group) _operationRequests[_operationRequests.FindIndex(item => item.Id == request.Id)] = request;
@@ -841,14 +841,14 @@ internal sealed class InMemoryFontRepository : IFontRepository
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
-            OperationRequest? existing = _operationRequests.FirstOrDefault(candidate => candidate.IdempotencyKey == request.IdempotencyKey);
+            var existing = _operationRequests.FirstOrDefault(candidate => candidate.IdempotencyKey == request.IdempotencyKey);
             if (existing is not null)
             {
                 return Task.FromResult(existing);
             }
 
             BeforeOperationRequestCreate?.Invoke(request);
-            OperationRequest persisted = request with { Id = ++_nextOperationRequestId };
+            var persisted = request with { Id = ++_nextOperationRequestId };
             _operationRequests.Add(persisted);
             return Task.FromResult(persisted);
         }
@@ -859,13 +859,13 @@ internal sealed class InMemoryFontRepository : IFontRepository
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
-            int index = _operationRequests.FindIndex(request => request.Kind == kind && request.Status == OperationRequestStatus.Pending);
+            var index = _operationRequests.FindIndex(request => request.Kind == kind && request.Status == OperationRequestStatus.Pending);
             if (index < 0)
             {
                 return Task.FromResult<OperationRequest?>(null);
             }
 
-            OperationRequest claimed = _operationRequests[index] with
+            var claimed = _operationRequests[index] with
             {
                 Status = OperationRequestStatus.Running,
                 ClaimedUtc = DateTimeOffset.UtcNow
@@ -880,7 +880,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
-            int index = _operationRequests.FindIndex(candidate => candidate.Id == request.Id);
+            var index = _operationRequests.FindIndex(candidate => candidate.Id == request.Id);
             if (index < 0)
             {
                 throw new InvalidOperationException("The operation request does not exist.");
@@ -924,7 +924,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
-            MaintenanceBatch persisted = batch with { Id = ++_nextMaintenanceBatchId };
+            var persisted = batch with { Id = ++_nextMaintenanceBatchId };
             _maintenanceBatches.Add(persisted);
             return Task.FromResult(persisted);
         }
@@ -935,13 +935,13 @@ internal sealed class InMemoryFontRepository : IFontRepository
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
-            int index = _maintenanceBatches.FindIndex(candidate => candidate.Id == batch.Id);
+            var index = _maintenanceBatches.FindIndex(candidate => candidate.Id == batch.Id);
             if (index < 0)
             {
                 throw new InvalidOperationException("The maintenance batch does not exist.");
             }
 
-            MaintenanceBatch existing = _maintenanceBatches[index];
+            var existing = _maintenanceBatches[index];
             _maintenanceBatches[index] = batch with
             {
                 Items = [.. existing.Items.Concat(batch.Items).GroupBy(item => item.FileId).Select(group => group.Last())],
@@ -964,7 +964,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
-            MaintenanceBatch? existing = _maintenanceBatches.FirstOrDefault(candidate => candidate.Id == batch.Id);
+            var existing = _maintenanceBatches.FirstOrDefault(candidate => candidate.Id == batch.Id);
             if (existing is null)
             {
                 _maintenanceBatches.Add(batch);
@@ -978,7 +978,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
             }
             else
             {
-                int index = _maintenanceBatches.IndexOf(existing);
+                var index = _maintenanceBatches.IndexOf(existing);
                 _maintenanceBatches[index] = batch;
             }
 
@@ -1014,7 +1014,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
-            IEnumerable<MaintenanceBatch> filtered = kinds is null
+            var filtered = kinds is null
                 ? _maintenanceBatches
                 : _maintenanceBatches.Where(batch => kinds.Contains(batch.Kind));
             MaintenanceBatch[] ordered =

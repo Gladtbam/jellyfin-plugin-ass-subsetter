@@ -23,11 +23,11 @@ internal sealed class SubtitleFontRequestCache
     {
         path = Path.GetFullPath(path);
         var source = new FileInfo(path);
-        long length = source.Exists ? source.Length : -1;
-        long modified = source.Exists ? source.LastWriteTimeUtc.Ticks : 0;
+        var length = source.Exists ? source.Length : -1;
+        var modified = source.Exists ? source.LastWriteTimeUtc.Ticks : 0;
         lock (_gate)
         {
-            if (_entries.TryGetValue(path, out Entry? cached) && cached.Length == length && cached.Modified == modified)
+            if (_entries.TryGetValue(path, out var cached) && cached.Length == length && cached.Modified == modified)
             {
                 return cached.Requests;
             }
@@ -49,11 +49,11 @@ internal sealed class SubtitleFontRequestCache
             throw new IOException("Subtitle changed while parsing its font dependencies.");
         }
 
-        int count = requests.Sum(request => request.Characters.Length);
-        long keyCharacters = requests.Sum(request => (long)request.CanonicalKey.Length);
+        var count = requests.Sum(request => request.Characters.Length);
+        var keyCharacters = requests.Sum(request => (long)request.CanonicalKey.Length);
         lock (_gate)
         {
-            if (_entries.Remove(path, out Entry? previous))
+            if (_entries.Remove(path, out var previous))
             {
                 _characters -= previous.Characters;
                 _keyCharacters -= previous.KeyCharacters;
@@ -63,8 +63,8 @@ internal sealed class SubtitleFontRequestCache
             {
                 while (_entries.Count >= MaximumEntries || _characters + count > MaximumCharacters || _keyCharacters + keyCharacters > MaximumKeyCharacters)
                 {
-                    string oldest = _entries.Keys.First();
-                    Entry removed = _entries[oldest];
+                    var oldest = _entries.Keys.First();
+                    var removed = _entries[oldest];
                     _characters -= removed.Characters;
                     _keyCharacters -= removed.KeyCharacters;
                     _entries.Remove(oldest);

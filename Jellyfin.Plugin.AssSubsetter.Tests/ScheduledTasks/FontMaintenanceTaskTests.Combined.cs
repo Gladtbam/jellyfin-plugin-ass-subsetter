@@ -24,9 +24,9 @@ public sealed partial class FontMaintenanceTaskTests
     [Fact]
     public async Task ScheduledMaintenanceRunsAllEnabledStagesInOrderUnderOneLock()
     {
-        CancellationToken token = TestContext.Current.CancellationToken;
+        var token = TestContext.Current.CancellationToken;
         var repository = new InMemoryFontRepository();
-        long generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+        var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
         await repository.WriteInventoryAsync(generation, [File(1, generation)], token);
         await repository.CreateOperationRequestAsync(new OperationRequest
         {
@@ -36,7 +36,7 @@ public sealed partial class FontMaintenanceTaskTests
         }, token);
         var phases = new List<string>();
         var progress = new List<double>();
-        int releases = 0;
+        var releases = 0;
         repository.BeforePrune = _ => phases.Add("prune-history");
         repository.BeforeDatabaseOptimization = () =>
         {
@@ -82,7 +82,7 @@ public sealed partial class FontMaintenanceTaskTests
             },
             filenameNormalizer: normalizer,
             signalPendingRequests: () => releases++);
-        FontTaskExecutionResult result = await executor.RunScheduledMaintenanceAsync(
+        var result = await executor.RunScheduledMaintenanceAsync(
             FontMaintenanceStages.Analyze | FontMaintenanceStages.Quarantine | FontMaintenanceStages.Rename,
             3,
             new InlineProgress(progress.Add),
@@ -99,7 +99,7 @@ public sealed partial class FontMaintenanceTaskTests
     [Fact]
     public async Task ScheduledMaintenanceStopsBeforeLaterStagesWhenAnalysisFails()
     {
-        CancellationToken token = TestContext.Current.CancellationToken;
+        var token = TestContext.Current.CancellationToken;
         var repository = new InMemoryFontRepository { BeforeDatabaseOptimization = () => throw new InvalidOperationException("The failed run must stop before database optimization.") };
         var normalizer = new RecordingFilenameNormalizer();
         using var executor = CreateExecutor(
@@ -107,7 +107,7 @@ public sealed partial class FontMaintenanceTaskTests
             analyze: (generation, _) => Task.FromResult(Analysis(generation) with { Status = AnalysisBatchStatus.Failed }),
             filenameNormalizer: normalizer);
 
-        FontTaskExecutionResult result = await executor.RunScheduledMaintenanceAsync(
+        var result = await executor.RunScheduledMaintenanceAsync(
             FontMaintenanceStages.Analyze | FontMaintenanceStages.Rename,
             3,
             new InlineProgress(_ => { }),
@@ -124,9 +124,9 @@ public sealed partial class FontMaintenanceTaskTests
     public async Task CombinedAnalysisHoldsLockThroughPruningAndPreservesCompletedRequest(bool failCleanup)
     {
         var repository = new InMemoryFontRepository();
-        int signals = 0;
+        var signals = 0;
         using var executor = CreateExecutor(repository, signalPendingRequests: () => signals++);
-        int pruned = 0;
+        var pruned = 0;
         repository.BeforePrune = count =>
         {
             Assert.Equal(0, count);
@@ -177,9 +177,9 @@ public sealed partial class FontMaintenanceTaskTests
     public async Task CombinedUnchangedAnalysisStillPrunes()
     {
         var repository = new InMemoryFontRepository();
-        long generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await repository.PublishAnalysisAsync(Analysis(generation) with { EvidenceVersion = FontDuplicateAnalyzer.CurrentEvidenceVersion }, CancellationToken.None);
-        int pruned = 0;
+        var pruned = 0;
         repository.BeforePrune = _ => pruned++;
         using var executor = CreateExecutor(repository, refresh: (_, _, _) => Task.FromResult(new FontInventoryScanResult(generation, false, FontAnalysisInputSnapshot.Empty, [])));
         Assert.Equal(FontTaskOutcome.NoChanges, (await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Analyze, 1, new InlineProgress(_ => { }), CancellationToken.None)).Outcome);
@@ -194,11 +194,11 @@ public sealed partial class FontMaintenanceTaskTests
         var repository = new InMemoryFontRepository();
         if (hasAnalysis)
         {
-            long generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
             await repository.WriteInventoryAsync(generation, [File(1, generation)], CancellationToken.None);
             await repository.PublishAnalysisAsync(Analysis(generation), CancellationToken.None);
         }
-        int purges = 0;
+        var purges = 0;
         FontMaintenanceTaskExecutor? executor = null;
         executor = CreateExecutor(repository, purge: _ => { Assert.True(executor!.IsBusy); purges++; return Task.FromResult(0); });
         using (executor)
@@ -218,7 +218,7 @@ public sealed partial class FontMaintenanceTaskTests
     public async Task CombinedQuarantinePreservesPrimaryStateAndOnlyPurgesAfterSuccess(MaintenanceBatchStatus status, bool purgeFails)
     {
         var repository = new InMemoryFontRepository();
-        long generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await repository.WriteInventoryAsync(generation, [File(1, generation)], CancellationToken.None);
         var analysis = await repository.PublishAnalysisAsync(Analysis(generation), CancellationToken.None);
         var request = await repository.CreateOperationRequestAsync(new OperationRequest
@@ -226,7 +226,7 @@ public sealed partial class FontMaintenanceTaskTests
             Kind = FontOperationKind.Quarantine, AnalysisBatchId = analysis.Id,
             IdempotencyKey = "combined", RequestJson = "{}", Status = OperationRequestStatus.Pending
         }, CancellationToken.None);
-        int purges = 0;
+        var purges = 0;
         using var executor = CreateExecutor(repository,
             quarantine: (operation, _, _) => Task.FromResult(Maintenance(1, operation.Id) with { Status = status }),
             purge: _ => { purges++; return purgeFails ? Task.FromException<int>(new IOException("purge failed")) : Task.FromResult(0); });
@@ -248,7 +248,7 @@ public sealed partial class FontMaintenanceTaskTests
     public async Task RepeatedCombinedQuarantineCleansOnlyPreviouslySuccessfulWork(MaintenanceBatchStatus status)
     {
         var repository = new InMemoryFontRepository();
-        long generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await repository.WriteInventoryAsync(generation, [File(10, generation)], CancellationToken.None);
         await repository.PublishAnalysisAsync(Analysis(generation) with
         {

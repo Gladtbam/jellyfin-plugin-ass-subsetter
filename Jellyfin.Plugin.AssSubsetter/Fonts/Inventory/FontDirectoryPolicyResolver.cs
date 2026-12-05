@@ -26,23 +26,23 @@ public sealed class FontDirectoryPolicyResolver
         var policies = new Dictionary<string, DomainPolicy>(FontPathComparison.Comparer);
         if (includePlatformDefaults)
         {
-            foreach (string path in GetPlatformDefaults())
+            foreach (var path in GetPlatformDefaults())
             {
                 AddPolicy(policies, path, DomainPolicy.Protected);
             }
         }
 
-        foreach (string path in Split(customDirectories))
+        foreach (var path in Split(customDirectories))
         {
             AddPolicy(policies, path, DomainPolicy.Custom);
         }
 
-        foreach (string path in Split(protectedDirectories))
+        foreach (var path in Split(protectedDirectories))
         {
             AddPolicy(policies, path, DomainPolicy.Protected);
         }
 
-        foreach (string path in Split(preferredDirectories))
+        foreach (var path in Split(preferredDirectories))
         {
             AddPolicy(policies, path, DomainPolicy.Preferred);
         }
@@ -62,9 +62,9 @@ public sealed class FontDirectoryPolicyResolver
     /// <returns>The combined protected, preferred, and custom flags.</returns>
     public DomainPolicy GetPolicy(string path)
     {
-        string fullPath = Path.GetFullPath(path);
-        DomainPolicy policy = DomainPolicy.None;
-        foreach (FontDirectoryRoot root in ConfiguredRoots)
+        var fullPath = Path.GetFullPath(path);
+        var policy = DomainPolicy.None;
+        foreach (var root in ConfiguredRoots)
         {
             if (FontPathComparison.IsWithin(fullPath, root.Path))
             {
@@ -98,17 +98,17 @@ public sealed class FontDirectoryPolicyResolver
 
     private static void AddPolicy(Dictionary<string, DomainPolicy> policies, string path, DomainPolicy policy)
     {
-        string fullPath = Path.GetFullPath(path.Trim());
+        var fullPath = Path.GetFullPath(path.Trim());
         if (Directory.Exists(fullPath))
         {
-            FileSystemInfo? target = new DirectoryInfo(fullPath).ResolveLinkTarget(returnFinalTarget: true);
+            var target = new DirectoryInfo(fullPath).ResolveLinkTarget(returnFinalTarget: true);
             if (target is not null)
             {
                 fullPath = Path.GetFullPath(target.FullName);
             }
         }
 
-        policies[fullPath] = policies.TryGetValue(fullPath, out DomainPolicy existing) ? existing | policy : policy;
+        policies[fullPath] = policies.TryGetValue(fullPath, out var existing) ? existing | policy : policy;
     }
 
     private static IEnumerable<string> Split(string? paths)
@@ -119,7 +119,7 @@ public sealed class FontDirectoryPolicyResolver
         }
 
         const StringSplitOptions Options = StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries;
-        foreach (string entry in paths.Split(';', Options))
+        foreach (var entry in paths.Split(';', Options))
         {
             // ';' is the documented separator. Older releases also split on ',', so a comma still
             // separates paths unless the entry as a whole names an existing directory.
@@ -129,7 +129,7 @@ public sealed class FontDirectoryPolicyResolver
                 continue;
             }
 
-            foreach (string legacyEntry in entry.Split(',', Options))
+            foreach (var legacyEntry in entry.Split(',', Options))
             {
                 yield return legacyEntry;
             }

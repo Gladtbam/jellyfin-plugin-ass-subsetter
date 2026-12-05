@@ -17,8 +17,8 @@ internal static class FontPathComparison
     /// <returns>Whether the path is the directory or one of its descendants.</returns>
     public static bool IsWithin(string path, string directory)
     {
-        string fullPath = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(path));
-        string root = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(directory));
+        var fullPath = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(path));
+        var root = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(directory));
         return fullPath.Equals(root, Comparison)
             || fullPath.StartsWith(root.EndsWith(System.IO.Path.DirectorySeparatorChar) ? root : root + System.IO.Path.DirectorySeparatorChar, Comparison);
     }

@@ -46,25 +46,25 @@ public sealed class FontDuplicateAnalyzer
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(generationId);
         progress?.Report(0);
-        DateTimeOffset startedUtc = _timeProvider.GetUtcNow();
-        FontAnalysisSnapshot snapshot = await _evidenceSource.LoadAsync(generationId, cancellationToken).ConfigureAwait(false);
-        Dictionary<long, FontFaceEvidence> faces = snapshot.Faces.ToDictionary(face => face.FaceId);
-        FontCandidateGenerationResult candidates = FontCandidateGenerator.Generate(snapshot.Faces);
+        var startedUtc = _timeProvider.GetUtcNow();
+        var snapshot = await _evidenceSource.LoadAsync(generationId, cancellationToken).ConfigureAwait(false);
+        var faces = snapshot.Faces.ToDictionary(face => face.FaceId);
+        var candidates = FontCandidateGenerator.Generate(snapshot.Faces);
         progress?.Report(5);
-        DirectoryPolicySnapshot policy = snapshot.Policy;
+        var policy = snapshot.Policy;
         var relations = new FontRelationRecord[candidates.Pairs.Count];
         if (_evidenceSource is IFontDeepAnalysisEvidenceSource deepSource && candidates.Pairs.Count > 0)
         {
-            Dictionary<long, FontRetentionFile> files = policy.Files.ToDictionary(file => file.FileId);
-            int completedPairs = 0;
-            foreach ((long[] fileIds, int[] pairIndexes) in BuildCandidateBatches(candidates.Pairs, faces))
+            var files = policy.Files.ToDictionary(file => file.FileId);
+            var completedPairs = 0;
+            foreach ((var fileIds, var pairIndexes) in BuildCandidateBatches(candidates.Pairs, faces))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var glyphFaceIds = new HashSet<long>();
-                foreach (int index in pairIndexes)
+                foreach (var index in pairIndexes)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    FontCandidatePair pair = candidates.Pairs[index];
+                    var pair = candidates.Pairs[index];
                     if (FontRelationshipClassifier.ExactMatch(faces[pair.LeftFaceId], faces[pair.RightFaceId]) is null)
                     {
                         glyphFaceIds.Add(pair.LeftFaceId);
@@ -72,30 +72,30 @@ public sealed class FontDuplicateAnalyzer
                     }
                 }
 
-                FontDeepAnalysisEvidence deep = await deepSource.LoadFilesAsync(
+                var deep = await deepSource.LoadFilesAsync(
                     generationId,
                     fileIds,
                     glyphFaceIds,
                     cancellationToken).ConfigureAwait(false);
-                foreach (FontFaceEvidence face in deep.Faces)
+                foreach (var face in deep.Faces)
                 {
                     faces[face.FaceId] = face;
                 }
 
-                foreach (FontRetentionFile file in deep.Files)
+                foreach (var file in deep.Files)
                 {
                     files[file.FileId] = file;
                 }
 
-                foreach (int index in pairIndexes)
+                foreach (var index in pairIndexes)
                 {
-                    FontCandidatePair pair = candidates.Pairs[index];
-                    FontRelationshipResult result = _classifier.Classify(faces[pair.LeftFaceId], faces[pair.RightFaceId]);
+                    var pair = candidates.Pairs[index];
+                    var result = _classifier.Classify(faces[pair.LeftFaceId], faces[pair.RightFaceId]);
                     relations[index] = ToRelation(pair, result, faces[pair.LeftFaceId], faces[pair.RightFaceId]);
                 }
 
                 // Retain only the small fields needed for final scores; glyph evidence belongs to this group.
-                foreach (FontFaceEvidence face in deep.Faces)
+                foreach (var face in deep.Faces)
                 {
                     faces[face.FaceId] = face with
                     {
@@ -114,11 +114,11 @@ public sealed class FontDuplicateAnalyzer
         }
         else
         {
-            for (int index = 0; index < candidates.Pairs.Count; index++)
+            for (var index = 0; index < candidates.Pairs.Count; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                FontCandidatePair pair = candidates.Pairs[index];
-                FontRelationshipResult result = _classifier.Classify(faces[pair.LeftFaceId], faces[pair.RightFaceId]);
+                var pair = candidates.Pairs[index];
+                var result = _classifier.Classify(faces[pair.LeftFaceId], faces[pair.RightFaceId]);
                 relations[index] = ToRelation(pair, result, faces[pair.LeftFaceId], faces[pair.RightFaceId]);
                 progress?.Report(5 + ((index + 1) * 85d / candidates.Pairs.Count));
             }
@@ -126,16 +126,16 @@ public sealed class FontDuplicateAnalyzer
 
         cancellationToken.ThrowIfCancellationRequested();
         progress?.Report(90);
-        RetentionPlan retention = _retentionSelector.Select(relations, policy);
-        DuplicateGroupRecord[] groups = BuildGroups(retention, policy);
+        var retention = _retentionSelector.Select(relations, policy);
+        var groups = BuildGroups(retention, policy);
         progress?.Report(95);
-        FontFaceAnalysisRecord[] faceScores = BuildFaceScores(faces, policy);
-        Dictionary<string, int> classCounts = relations
+        var faceScores = BuildFaceScores(faces, policy);
+        var classCounts = relations
             .GroupBy(relation => relation.RelationshipKind.ToString())
             .OrderBy(group => group.Key, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
-        DateTimeOffset completedUtc = _timeProvider.GetUtcNow();
-        string summaryJson = JsonSerializer.Serialize(
+        var completedUtc = _timeProvider.GetUtcNow();
+        var summaryJson = JsonSerializer.Serialize(
             new
             {
                 evidenceVersion = CurrentEvidenceVersion,
@@ -176,7 +176,7 @@ public sealed class FontDuplicateAnalyzer
         var parents = new Dictionary<long, long>();
         long Find(long fileId)
         {
-            if (!parents.TryGetValue(fileId, out long parent))
+            if (!parents.TryGetValue(fileId, out var parent))
             {
                 parents.Add(fileId, fileId);
                 return fileId;
@@ -190,10 +190,10 @@ public sealed class FontDuplicateAnalyzer
             return parents[fileId];
         }
 
-        foreach (FontCandidatePair pair in pairs)
+        foreach (var pair in pairs)
         {
-            long left = Find(faces[pair.LeftFaceId].FileId);
-            long right = Find(faces[pair.RightFaceId].FileId);
+            var left = Find(faces[pair.LeftFaceId].FileId);
+            var right = Find(faces[pair.RightFaceId].FileId);
             if (left != right)
             {
                 parents[Math.Max(left, right)] = Math.Min(left, right);
@@ -201,10 +201,10 @@ public sealed class FontDuplicateAnalyzer
         }
 
         var groupedIndexes = new Dictionary<long, List<int>>();
-        for (int index = 0; index < pairs.Count; index++)
+        for (var index = 0; index < pairs.Count; index++)
         {
-            long root = Find(faces[pairs[index].LeftFaceId].FileId);
-            if (!groupedIndexes.TryGetValue(root, out List<int>? indexes))
+            var root = Find(faces[pairs[index].LeftFaceId].FileId);
+            if (!groupedIndexes.TryGetValue(root, out var indexes))
             {
                 indexes = [];
                 groupedIndexes.Add(root, indexes);
@@ -227,7 +227,7 @@ public sealed class FontDuplicateAnalyzer
         var batches = new List<(long[] FileIds, int[] PairIndexes)>();
         var batchFiles = new List<long>();
         var batchPairs = new List<int>();
-        foreach ((long[] fileIds, int[] pairIndexes) in components)
+        foreach ((var fileIds, var pairIndexes) in components)
         {
             if (batchFiles.Count > 0 && batchFiles.Count + fileIds.Length > MaxDeepFilesPerBatch)
             {
@@ -250,14 +250,14 @@ public sealed class FontDuplicateAnalyzer
 
     private static FontRelationRecord ToRelation(FontCandidatePair pair, FontRelationshipResult result, FontFaceEvidence left, FontFaceEvidence right)
     {
-        FontReplacementDirection direction = (result.LeftCanReplaceRight, result.RightCanReplaceLeft) switch
+        var direction = (result.LeftCanReplaceRight, result.RightCanReplaceLeft) switch
         {
             (true, true) => FontReplacementDirection.Both,
             (true, false) => FontReplacementDirection.LeftReplacesRight,
             (false, true) => FontReplacementDirection.RightReplacesLeft,
             _ => FontReplacementDirection.None
         };
-        string evidenceJson = JsonSerializer.Serialize(
+        var evidenceJson = JsonSerializer.Serialize(
             new
             {
                 result.EvidenceKeys,
@@ -291,18 +291,18 @@ public sealed class FontDuplicateAnalyzer
 
     private static bool SameSemanticGroup(FontFaceEvidence left, FontFaceEvidence right, FontSemanticGroup group)
     {
-        bool leftHas = left.SemanticFingerprints.TryGetValue(group, out ReadOnlyMemory<byte> leftHash);
-        bool rightHas = right.SemanticFingerprints.TryGetValue(group, out ReadOnlyMemory<byte> rightHash);
+        var leftHas = left.SemanticFingerprints.TryGetValue(group, out var leftHash);
+        var rightHas = right.SemanticFingerprints.TryGetValue(group, out var rightHash);
         return leftHas == rightHas && (!leftHas || leftHash.Span.SequenceEqual(rightHash.Span));
     }
 
     private static FontFaceAnalysisRecord[] BuildFaceScores(IReadOnlyDictionary<long, FontFaceEvidence> faces, DirectoryPolicySnapshot policy)
     {
-        IReadOnlyDictionary<long, RetentionScore> scores = FontRetentionSelector.ScoreFaces(policy);
-        Dictionary<long, FontDirectoryPolicy> directoryPolicies = policy.Files
+        var scores = FontRetentionSelector.ScoreFaces(policy);
+        var directoryPolicies = policy.Files
             .SelectMany(file => file.Faces.Select(face => (face.FaceId, file.DirectoryPolicy)))
             .ToDictionary(pair => pair.FaceId, pair => pair.DirectoryPolicy);
-        Dictionary<string, (int Quality, bool Preferred, int Modified)> best = faces.Values.GroupBy(RuntimeIdentity, StringComparer.Ordinal)
+        var best = faces.Values.GroupBy(RuntimeIdentity, StringComparer.Ordinal)
             .ToDictionary(
                 group => group.Key,
                 group => group.Max(face => FontRetentionSelector.Rank(scores[face.FaceId], directoryPolicies[face.FaceId])),
@@ -311,7 +311,7 @@ public sealed class FontDuplicateAnalyzer
         [
             .. policy.Files.SelectMany(file => file.Faces.Select(face =>
             {
-                FontFaceEvidence evidence = faces[face.FaceId];
+                var evidence = faces[face.FaceId];
                 return new FontFaceAnalysisRecord
                 {
                     FaceId = face.FaceId,
@@ -331,8 +331,8 @@ public sealed class FontDuplicateAnalyzer
 
     private static DuplicateGroupRecord[] BuildGroups(RetentionPlan plan, DirectoryPolicySnapshot snapshot)
     {
-        Dictionary<long, FontRetentionFile> files = snapshot.Files.ToDictionary(file => file.FileId);
-        Dictionary<long, RetentionFileDecision> decisions = plan.RetainedFiles
+        var files = snapshot.Files.ToDictionary(file => file.FileId);
+        var decisions = plan.RetainedFiles
             .Concat(plan.QuarantineFiles)
             .ToDictionary(decision => decision.FileId);
         return
@@ -340,10 +340,10 @@ public sealed class FontDuplicateAnalyzer
             .. plan.Groups.Select(group =>
             {
                 var members = new List<DuplicateGroupMemberRecord>();
-                foreach (long retainedFileId in group.RetainedFileIds)
+                foreach (var retainedFileId in group.RetainedFileIds)
                 {
-                    FontRetentionFile retained = files[retainedFileId];
-                    RetentionFileDecision retainedDecision = decisions[retained.FileId];
+                    var retained = files[retainedFileId];
+                    var retainedDecision = decisions[retained.FileId];
                     members.AddRange(
                         retained.Faces.Select(face => Member(
                             face.FaceId,
@@ -352,10 +352,10 @@ public sealed class FontDuplicateAnalyzer
                             DuplicateGroupMemberDecision.Retained)));
                 }
 
-                foreach (long quarantineFileId in group.QuarantineFileIds)
+                foreach (var quarantineFileId in group.QuarantineFileIds)
                 {
-                    FontRetentionFile quarantine = files[quarantineFileId];
-                    RetentionFileDecision quarantineDecision = decisions[quarantineFileId];
+                    var quarantine = files[quarantineFileId];
+                    var quarantineDecision = decisions[quarantineFileId];
                     members.AddRange(
                         quarantine.Faces.Select(face => Member(
                             face.FaceId,

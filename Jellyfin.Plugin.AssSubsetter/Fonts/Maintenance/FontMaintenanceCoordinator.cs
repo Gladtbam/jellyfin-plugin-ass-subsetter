@@ -29,7 +29,7 @@ public sealed class FontMaintenanceCoordinator
             return true;
         }
 
-        string normalized = Path.GetFullPath(path);
+        var normalized = Path.GetFullPath(path);
         lock (_sync)
         {
             return !_unavailablePaths.Contains(normalized) && !_renamedPaths.Contains(normalized);
@@ -60,7 +60,7 @@ public sealed class FontMaintenanceCoordinator
 
     private void SetPathAvailable(HashSet<string> unavailable, string path, bool available)
     {
-        string normalized = Path.GetFullPath(path);
+        var normalized = Path.GetFullPath(path);
         lock (_sync)
         {
             if (available)
@@ -81,7 +81,7 @@ public sealed class FontMaintenanceCoordinator
     /// <returns>True when the file is in use.</returns>
     public bool IsInUse(string path)
     {
-        PathState state = GetState(path);
+        var state = GetState(path);
         lock (_sync)
         {
             return state.ReaderCount != 0 || state.WriterGate.CurrentCount == 0;
@@ -106,7 +106,7 @@ public sealed class FontMaintenanceCoordinator
     public async Task<FontFileLease> AcquireReadAsync(RuntimeFontFace face, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(face);
-        PathState state = GetState(face.Path);
+        var state = GetState(face.Path);
         await state.WriterGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         lock (_sync)
         {
@@ -134,7 +134,7 @@ public sealed class FontMaintenanceCoordinator
         var acquired = new List<PathState>(states.Length);
         try
         {
-            foreach (PathState state in states)
+            foreach (var state in states)
             {
                 await state.WriterGate.WaitAsync(cancellationToken).ConfigureAwait(false);
                 acquired.Add(state);
@@ -151,7 +151,7 @@ public sealed class FontMaintenanceCoordinator
         }
         catch
         {
-            foreach (PathState state in acquired)
+            foreach (var state in acquired)
             {
                 state.WriterGate.Release();
             }
@@ -162,10 +162,10 @@ public sealed class FontMaintenanceCoordinator
 
     private PathState GetState(string path)
     {
-        string normalized = Path.GetFullPath(path);
+        var normalized = Path.GetFullPath(path);
         lock (_sync)
         {
-            if (!_states.TryGetValue(normalized, out PathState? state))
+            if (!_states.TryGetValue(normalized, out var state))
             {
                 state = new PathState();
                 _states.Add(normalized, state);
@@ -207,10 +207,10 @@ public sealed class FontMaintenanceCoordinator
 
         public ValueTask DisposeAsync()
         {
-            IReadOnlyList<PathState>? statesToRelease = Interlocked.Exchange(ref _states, null);
+            var statesToRelease = Interlocked.Exchange(ref _states, null);
             if (statesToRelease is not null)
             {
-                for (int index = statesToRelease.Count - 1; index >= 0; index--)
+                for (var index = statesToRelease.Count - 1; index >= 0; index--)
                 {
                     statesToRelease[index].WriterGate.Release();
                 }

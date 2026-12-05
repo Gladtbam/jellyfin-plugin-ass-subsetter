@@ -74,11 +74,11 @@ public sealed class FontInventoryScanner : IDisposable
             }
 
             await _repository.InitializeAsync(cancellationToken).ConfigureAwait(false);
-            FontDirectoryPolicyResolver policy = _policyFactory();
-            IReadOnlyList<FontFileRecord> previous = await _repository.LoadPublishedInventoryForReuseAsync(cancellationToken).ConfigureAwait(false);
+            var policy = _policyFactory();
+            var previous = await _repository.LoadPublishedInventoryForReuseAsync(cancellationToken).ConfigureAwait(false);
             var stopwatch = Stopwatch.StartNew();
-            (IReadOnlyList<FontFileRecord> records, int reusedCount) = await ObserveAsync(policy, previous, progress, cancellationToken).ConfigureAwait(false);
-            FontAnalysisInputSnapshot input = FontInventoryInputComparer.Capture(records, policy, PhysicalFontAnalysisEvidenceSource.AnalysisCompatibilityKey);
+            (var records, var reusedCount) = await ObserveAsync(policy, previous, progress, cancellationToken).ConfigureAwait(false);
+            var input = FontInventoryInputComparer.Capture(records, policy, PhysicalFontAnalysisEvidenceSource.AnalysisCompatibilityKey);
             var published = await _repository.GetPublishedAnalysisForReuseAsync(validateFaceScores: true, cancellationToken).ConfigureAwait(false);
             var reasons = FontInventoryInputComparer.GetChangeReasons(published.Input, input).ToList();
 
@@ -93,8 +93,8 @@ public sealed class FontInventoryScanner : IDisposable
             }
 
             progress?.Report(93);
-            bool changed = reasons.Count > 0;
-            long generationId = changed ? await _repository.BeginGenerationAsync(input, reasons, cancellationToken).ConfigureAwait(false) : published.GenerationId!.Value;
+            var changed = reasons.Count > 0;
+            var generationId = changed ? await _repository.BeginGenerationAsync(input, reasons, cancellationToken).ConfigureAwait(false) : published.GenerationId!.Value;
             if (changed)
             {
                 await _repository.WriteInventoryAsync(generationId, [.. records.Select(file => file with { GenerationId = generationId })], cancellationToken).ConfigureAwait(false);
@@ -117,7 +117,7 @@ public sealed class FontInventoryScanner : IDisposable
                 _logger.LogInformation("[AssSubsetter] Font inventory scan completed. GenerationId: {GenerationId}; Files: {FileCount}; Reused: {ReusedCount}; Unclassifiable: {UnclassifiableCount}; HasChanges: {HasChanges}; ChangeReasons: {ChangeReasons}; ElapsedMs: {ElapsedMs}.", generationId, records.Count, reusedCount, records.Count(file => file.Health == FontFileHealth.Unclassifiable), changed, string.Join(",", reasons), stopwatch.ElapsedMilliseconds);
             }
 
-            FontInventoryPublicationSnapshot snapshot = FontInventoryPublicationSnapshot.Capture(generationId, input, records);
+            var snapshot = FontInventoryPublicationSnapshot.Capture(generationId, input, records);
             progress?.Report(100);
             return new(generationId, changed, input, reasons)
             {
@@ -140,15 +140,15 @@ public sealed class FontInventoryScanner : IDisposable
     {
         ArgumentNullException.ThrowIfNull(scan);
         cancellationToken.ThrowIfCancellationRequested();
-        FontDirectoryPolicyResolver policy = _policyFactory();
+        var policy = _policyFactory();
         if (scan.PublicationSnapshot is { } snapshot && snapshot.GenerationId == scan.GenerationId && snapshot.Input == scan.Input)
         {
             await ValidateSnapshotAsync(snapshot, policy, progress, cancellationToken).ConfigureAwait(false);
         }
         else
         {
-            IReadOnlyList<FontFileRecord> files = await _repository.LoadInventoryAsync(scan.GenerationId, cancellationToken).ConfigureAwait(false);
-            (IReadOnlyList<FontFileRecord> observed, _) = await ObserveAsync(policy, files, progress, cancellationToken).ConfigureAwait(false);
+            var files = await _repository.LoadInventoryAsync(scan.GenerationId, cancellationToken).ConfigureAwait(false);
+            (var observed, _) = await ObserveAsync(policy, files, progress, cancellationToken).ConfigureAwait(false);
             if (FontInventoryInputComparer.Capture(observed, policy, PhysicalFontAnalysisEvidenceSource.AnalysisCompatibilityKey) != scan.Input)
             {
                 throw new InvalidOperationException(PublicationInputsChanged);
@@ -161,13 +161,13 @@ public sealed class FontInventoryScanner : IDisposable
     private async Task ValidateSnapshotAsync(
         FontInventoryPublicationSnapshot snapshot, FontDirectoryPolicyResolver policy, IProgress<double>? progress, CancellationToken cancellationToken)
     {
-        (string policyFingerprint, string evidenceFingerprint) = FontInventoryInputComparer.CaptureSettings(policy, PhysicalFontAnalysisEvidenceSource.AnalysisCompatibilityKey);
+        (var policyFingerprint, var evidenceFingerprint) = FontInventoryInputComparer.CaptureSettings(policy, PhysicalFontAnalysisEvidenceSource.AnalysisCompatibilityKey);
         if (policyFingerprint != snapshot.Input.PolicyFingerprint || evidenceFingerprint != snapshot.Input.EvidenceFingerprint)
         {
             throw new InvalidOperationException(PublicationInputsChanged);
         }
 
-        ObservedFile[] observedFiles = DiscoverFiles(policy, snapshot.Files, static file => file.Path, progress, cancellationToken);
+        var observedFiles = DiscoverFiles(policy, snapshot.Files, static file => file.Path, progress, cancellationToken);
         if (observedFiles.Length != snapshot.Files.Count)
         {
             throw new InvalidOperationException(PublicationInputsChanged);
@@ -178,8 +178,8 @@ public sealed class FontInventoryScanner : IDisposable
 
         async ValueTask ValidateFileAsync(int index, CancellationToken token)
         {
-            ObservedFile observed = observedFiles[index];
-            FontInventoryPublicationSnapshot.FileEvidence expected = snapshot.Files[index];
+            var observed = observedFiles[index];
+            var expected = snapshot.Files[index];
             if (observed.Path != expected.Path || observed.PhysicalIdentity != expected.PhysicalIdentity
                 || observed.LinkKind != expected.LinkKind || observed.Policy != expected.Policy
                 || !observed.Aliases.SequenceEqual(expected.Aliases, StringComparer.Ordinal))
@@ -188,14 +188,14 @@ public sealed class FontInventoryScanner : IDisposable
             }
 
             var info = new FileInfo(observed.Path);
-            long size = info.Length;
-            DateTime modified = info.LastWriteTimeUtc;
+            var size = info.Length;
+            var modified = info.LastWriteTimeUtc;
             if (size != expected.Size || new DateTimeOffset(modified) != expected.ModifiedUtc)
             {
                 throw new InvalidOperationException(PublicationInputsChanged);
             }
 
-            byte[] hash = await ReadStableHashAsync(observed, info, size, modified, token).ConfigureAwait(false);
+            var hash = await ReadStableHashAsync(observed, info, size, modified, token).ConfigureAwait(false);
             if (!expected.Sha256.Span.SequenceEqual(hash))
             {
                 throw new InvalidOperationException(PublicationInputsChanged);
@@ -206,19 +206,19 @@ public sealed class FontInventoryScanner : IDisposable
     private async Task<(IReadOnlyList<FontFileRecord> Records, int ReusedCount)> ObserveAsync(
         FontDirectoryPolicyResolver policy, IReadOnlyList<FontFileRecord> previous, IProgress<double>? progress, CancellationToken cancellationToken)
     {
-        ObservedFile[] observedFiles = DiscoverFiles(policy, previous, static file => file.Path, progress, cancellationToken);
-        Dictionary<string, FontFileRecord> reusable = previous.GroupBy(file => file.PhysicalIdentity, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
+        var observedFiles = DiscoverFiles(policy, previous, static file => file.Path, progress, cancellationToken);
+        var reusable = previous.GroupBy(file => file.PhysicalIdentity, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
         var records = new FontFileRecord[observedFiles.Length];
-        int reusedCount = 0;
+        var reusedCount = 0;
         await ForEachObservedFileAsync(observedFiles.Length, ObserveAtIndexAsync, progress, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         return (records, reusedCount);
 
         async ValueTask ObserveAtIndexAsync(int index, CancellationToken token)
         {
-            ObservedFile observed = observedFiles[index];
-            reusable.TryGetValue(observed.PhysicalIdentity, out FontFileRecord? existing);
-            (FontFileRecord record, bool reused) = await ObserveFileAsync(observed, existing, policy, token).ConfigureAwait(false);
+            var observed = observedFiles[index];
+            reusable.TryGetValue(observed.PhysicalIdentity, out var existing);
+            (var record, var reused) = await ObserveFileAsync(observed, existing, policy, token).ConfigureAwait(false);
             records[index] = record;
             if (reused)
             {
@@ -238,7 +238,7 @@ public sealed class FontInventoryScanner : IDisposable
             MaxDegreeOfParallelism = Math.Clamp(_fileConcurrency(), 1, Environment.ProcessorCount),
             CancellationToken = cancellationToken
         };
-        int completed = 0;
+        var completed = 0;
         object progressGate = new();
         return Parallel.ForEachAsync(Enumerable.Range(0, fileCount), options, ProcessFileAsync);
 
@@ -260,8 +260,8 @@ public sealed class FontInventoryScanner : IDisposable
         ObservedFile observed, FontFileRecord? existing, FontDirectoryPolicyResolver policy, CancellationToken cancellationToken)
     {
         var info = new FileInfo(observed.Path);
-        long size = info.Length;
-        DateTime modified = info.LastWriteTimeUtc;
+        var size = info.Length;
+        var modified = info.LastWriteTimeUtc;
         byte[]? streamedHash = null;
         if (existing is { Health: FontFileHealth.Healthy, Faces.Count: > 0 }
             && existing.Size == size && existing.ModifiedUtc == new DateTimeOffset(modified)
@@ -270,20 +270,20 @@ public sealed class FontInventoryScanner : IDisposable
             streamedHash = await ReadStableHashAsync(observed, info, size, modified, cancellationToken).ConfigureAwait(false);
             if (existing.Sha256.Span.SequenceEqual(streamedHash))
             {
-                FontFileRecord reused = CloneForGeneration(existing, observed, 0) with { ModifiedUtc = modified, Sha256 = streamedHash };
+                var reused = CloneForGeneration(existing, observed, 0) with { ModifiedUtc = modified, Sha256 = streamedHash };
                 return (reused, true);
             }
         }
 
-        byte[] data = await File.ReadAllBytesAsync(observed.Path, cancellationToken).ConfigureAwait(false);
-        byte[] hash = SHA256.HashData(data);
+        var data = await File.ReadAllBytesAsync(observed.Path, cancellationToken).ConfigureAwait(false);
+        var hash = SHA256.HashData(data);
         EnsureObservationStable(observed, info, size, modified);
         if (data.LongLength != size || (streamedHash is not null && !streamedHash.AsSpan().SequenceEqual(hash)))
         {
             throw new IOException("Font changed while being scanned: " + observed.Path);
         }
 
-        FontFileRecord record = await InspectFileAsync(observed.Path, observed.PhysicalIdentity, observed.LinkKind, 0, policy, data, cancellationToken).ConfigureAwait(false);
+        var record = await InspectFileAsync(observed.Path, observed.PhysicalIdentity, observed.LinkKind, 0, policy, data, cancellationToken).ConfigureAwait(false);
         if (record.Health == FontFileHealth.Healthy && !record.Sha256.Span.SequenceEqual(hash))
         {
             throw new IOException("Font changed while being inspected: " + observed.Path);
@@ -295,8 +295,8 @@ public sealed class FontInventoryScanner : IDisposable
     private async Task<byte[]> ReadStableHashAsync(ObservedFile observed, FileInfo info, long size, DateTime modified, CancellationToken cancellationToken)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        int bufferSize = (int)Math.Clamp(size, 16 * 1024, MaximumFileHashBufferSize);
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
+        var bufferSize = (int)Math.Clamp(size, 16 * 1024, MaximumFileHashBufferSize);
+        var buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
         try
         {
             using var stream = new FileStream(observed.Path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1, options: FileOptions.Asynchronous | FileOptions.SequentialScan);
@@ -319,7 +319,7 @@ public sealed class FontInventoryScanner : IDisposable
         FontDirectoryPolicyResolver policy, IReadOnlyList<TFile> previous, Func<TFile, string> getPath, IProgress<double>? progress, CancellationToken cancellationToken)
     {
         progress?.Report(0);
-        foreach (FontDirectoryRoot root in policy.ConfiguredRoots)
+        foreach (var root in policy.ConfiguredRoots)
         {
             if (!Directory.Exists(root.Path) && ((root.Policy & FontDirectoryPolicy.Custom) != 0 || previous.Any(file => FontPathComparison.IsWithin(getPath(file), root.Path))))
             {
@@ -329,7 +329,7 @@ public sealed class FontInventoryScanner : IDisposable
 
         string[] paths = [.. EnumerateFiles(policy, cancellationToken).Distinct(FontPathComparison.Comparer).OrderBy(path => path, FontPathComparison.Comparer)];
         progress?.Report(2);
-        ObservedFile[] files = GroupPhysicalFiles(paths, policy);
+        var files = GroupPhysicalFiles(paths, policy);
         progress?.Report(5);
         return files;
     }
@@ -345,10 +345,10 @@ public sealed class FontInventoryScanner : IDisposable
 
     private static IEnumerable<string> EnumerateFiles(FontDirectoryPolicyResolver policy, CancellationToken cancellationToken)
     {
-        foreach (FontDirectoryRoot root in policy.GetScanRoots())
+        foreach (var root in policy.GetScanRoots())
         {
             cancellationToken.ThrowIfCancellationRequested();
-            foreach (string path in Directory.EnumerateFiles(root.Path, "*", SearchOption.AllDirectories))
+            foreach (var path in Directory.EnumerateFiles(root.Path, "*", SearchOption.AllDirectories))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (FontDirectoryPolicyResolver.IsSupportedFont(path))
@@ -372,11 +372,11 @@ public sealed class FontInventoryScanner : IDisposable
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            OpenTypeContainer container = OpenTypeFontReader.Read(data);
+            var container = OpenTypeFontReader.Read(data);
             var faces = new List<FontFaceRecord>(container.Faces.Count);
-            foreach (OpenTypeFace face in container.Faces)
+            foreach (var face in container.Faces)
             {
-                InspectedFontFace inspected = FontFaceInspector.Inspect(path, face);
+                var inspected = FontFaceInspector.Inspect(path, face);
                 if (!inspected.IsClassifiable)
                 {
                     return Task.FromResult(CreateUnclassifiable(path, physicalIdentity, generationId, info, policy, linkKind, inspected.Error ?? "Font Face could not be classified."));
@@ -459,22 +459,22 @@ public sealed class FontInventoryScanner : IDisposable
                 .Select(path =>
                 {
                     var info = new FileInfo(path);
-                    FontLinkKind linkKind = info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0
+                    var linkKind = info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0
                         ? FontLinkKind.SymbolicOrReparsePoint
                         : FontLinkKind.None;
-                    string physicalIdentity = _identityProvider.GetIdentity(path);
-                    string groupingIdentity = linkKind == FontLinkKind.SymbolicOrReparsePoint ? physicalIdentity + "\0" + path : physicalIdentity;
+                    var physicalIdentity = _identityProvider.GetIdentity(path);
+                    var groupingIdentity = linkKind == FontLinkKind.SymbolicOrReparsePoint ? physicalIdentity + "\0" + path : physicalIdentity;
                     return new ObservedPath(path, groupingIdentity, physicalIdentity, linkKind, policy.GetPolicy(path));
                 })
                 .GroupBy(observed => observed.GroupingIdentity, StringComparer.Ordinal)
                 .Select(group =>
                 {
                     ObservedPath[] members = [.. group];
-                    ObservedPath canonical = members
+                    var canonical = members
                         .OrderByDescending(member => (member.Policy & FontDirectoryPolicy.Preferred) != 0)
                         .ThenBy(member => member.Path, FontPathComparison.Comparer)
                         .First();
-                    FontDirectoryPolicy combinedPolicy = members.Aggregate(FontDirectoryPolicy.None, (current, member) => current | member.Policy);
+                    var combinedPolicy = members.Aggregate(FontDirectoryPolicy.None, (current, member) => current | member.Policy);
                     string[] aliases = [.. members.Where(member => member.Path != canonical.Path).Select(member => member.Path).OrderBy(path => path, FontPathComparison.Comparer)];
                     return new ObservedFile(canonical.Path, canonical.PhysicalIdentity, canonical.LinkKind, combinedPolicy, aliases);
                 })

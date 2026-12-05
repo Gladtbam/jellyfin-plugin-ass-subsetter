@@ -16,8 +16,8 @@ public sealed class FontRenameCandidateRefreshExecutionTests
         await using var fixture = await SqliteRenameCandidateTests.Fixture.CreateAsync();
         var queue = new FontRenameCandidateRefreshQueue(fixture.Repository, () => fixture.State.Rules, () => fixture.Requirements, TimeProvider.System);
         var first = await queue.QueueAsync("first", CancellationToken.None);
-        OperationRequest? second = late ? null : await queue.QueueAsync("second", CancellationToken.None);
-        int calculations = 0;
+        var second = late ? null : await queue.QueueAsync("second", CancellationToken.None);
+        var calculations = 0;
         using var executor = Executor(fixture.Repository, fixture.Requirements, async (id, token) =>
         {
             calculations++;

@@ -15,7 +15,7 @@ public sealed class RuntimeFontIndexTests
             Face(2, italic: true, weight: 400, retention: 1)
         ]);
 
-        RuntimeFontFace? result = index.Find(new FontDescriptor("Example", 400, false, true));
+        var result = index.Find(new FontDescriptor("Example", 400, false, true));
 
         Assert.NotNull(result);
         Assert.Equal(2, result.FaceId);
@@ -30,7 +30,7 @@ public sealed class RuntimeFontIndexTests
             Face(2, name: "Example Sans")
         ]);
 
-        RuntimeFontFace? result = index.Find(new FontDescriptor("Example Sans", 400, false, false));
+        var result = index.Find(new FontDescriptor("Example Sans", 400, false, false));
 
         Assert.NotNull(result);
         Assert.Equal(2, result.FaceId);
@@ -41,7 +41,7 @@ public sealed class RuntimeFontIndexTests
     {
         var index = new RuntimeFontIndex([Face(1, name: "Cafe\u0301")]);
 
-        RuntimeFontFace? result = index.Find(new FontDescriptor("Café", 400, false, false));
+        var result = index.Find(new FontDescriptor("Café", 400, false, false));
 
         Assert.NotNull(result);
         Assert.Equal(1, result.FaceId);
@@ -52,7 +52,7 @@ public sealed class RuntimeFontIndexTests
     {
         var index = new RuntimeFontIndex([Face(1, italic: false, weight: 400)]);
 
-        RuntimeFontFace? result = index.Find(new FontDescriptor("Example", 700, true, true));
+        var result = index.Find(new FontDescriptor("Example", 700, true, true));
 
         Assert.NotNull(result);
         Assert.Equal(1, result.FaceId);
@@ -65,7 +65,7 @@ public sealed class RuntimeFontIndexTests
         var collidingFullName = new RuntimeFontFace(2, "/fonts/full.ttf", 0, "Other", "Regular", ["Example"], 400, 5, 0, false, false, "TrueType", 0, false);
         var index = new RuntimeFontIndex([family, collidingFullName]);
 
-        RuntimeFontFace? result = index.Find(new FontDescriptor("Example", 400, false, false));
+        var result = index.Find(new FontDescriptor("Example", 400, false, false));
 
         Assert.Equal(1, result?.FaceId);
     }
@@ -77,7 +77,7 @@ public sealed class RuntimeFontIndexTests
         var fullName = new RuntimeFontFace(2, "/fonts/available.ttf", 0, "Other", "Regular", ["Example"], 400, 5, 0, false, false, "TrueType", 0, false);
         var index = new RuntimeFontIndex([family, fullName]);
 
-        RuntimeFontFace? result = index.Find(new FontDescriptor("Example", 400, false, false), face => face.FaceId != 1);
+        var result = index.Find(new FontDescriptor("Example", 400, false, false), face => face.FaceId != 1);
 
         Assert.Equal(2, result?.FaceId);
     }
@@ -91,7 +91,7 @@ public sealed class RuntimeFontIndexTests
         var preferred = new RuntimeFontFace(2, "/fonts/preferred.ttf", 0, "Example", "Regular", ["Example"], 400, 5, 0, false, false, "TrueType", 90, true);
         var index = new RuntimeFontIndex([newer, preferred]);
 
-        RuntimeFontFace? result = index.Find(new FontDescriptor("Example", 400, false, false));
+        var result = index.Find(new FontDescriptor("Example", 400, false, false));
 
         Assert.Equal(2, result?.FaceId);
     }
@@ -103,7 +103,7 @@ public sealed class RuntimeFontIndexTests
         var italic = new RuntimeFontFace(2, "/fonts/z-italic.ttf", 0, "Example", "Italic", ["Example"], 400, 5, 1, true, false, "TrueType", 0, false);
         var index = new RuntimeFontIndex([oblique, italic]);
 
-        RuntimeFontFace? result = index.Find(new FontDescriptor("Example", 400, false, true));
+        var result = index.Find(new FontDescriptor("Example", 400, false, true));
 
         Assert.Equal(2, result?.FaceId);
     }
@@ -119,7 +119,7 @@ public sealed class RuntimeFontIndexTests
         var target = new RuntimeFontFace(1000, "/fonts/target.ttf", 0, "Example Sans", "Regular", ["Example Sans"], 400, 5, 0, false, false, "TrueType", 0, false);
         var index = new RuntimeFontIndex([.. decoys, target]);
 
-        RuntimeFontFace? result = index.Find(new FontDescriptor("Example Sans Extended", 400, false, false));
+        var result = index.Find(new FontDescriptor("Example Sans Extended", 400, false, false));
 
         Assert.Equal(1000, result?.FaceId);
     }
@@ -135,7 +135,7 @@ public sealed class RuntimeFontIndexTests
         };
         var index = new RuntimeFontIndex([face]);
 
-        RuntimeFontFace? result = index.Find(new FontDescriptor("WWS Family", 400, false, false));
+        var result = index.Find(new FontDescriptor("WWS Family", 400, false, false));
 
         Assert.Equal(1, result?.FaceId);
     }
@@ -147,7 +147,7 @@ public sealed class RuntimeFontIndexTests
         var complete = Face(2, retention: 10) with { UnicodeCoverage = [new UnicodeRange('A', 'B')] };
         var index = new RuntimeFontIndex([partial, complete]);
 
-        RuntimeFontFace? result = index.Find(new FontDescriptor("Example", 400, false, false), requiredCharacters: ['A', 'B']);
+        var result = index.Find(new FontDescriptor("Example", 400, false, false), requiredCharacters: ['A', 'B']);
 
         Assert.Equal(2, result?.FaceId);
     }
@@ -159,7 +159,7 @@ public sealed class RuntimeFontIndexTests
         var partial = Face(2, retention: 10) with { UnicodeCoverage = [new UnicodeRange('A', 'A')] };
         var index = new RuntimeFontIndex([unknown, partial]);
 
-        RuntimeFontFace? result = index.Find(new FontDescriptor("Example", 400, false, false), requiredCharacters: ['A', 'B']);
+        var result = index.Find(new FontDescriptor("Example", 400, false, false), requiredCharacters: ['A', 'B']);
 
         Assert.Equal(1, result?.FaceId);
     }

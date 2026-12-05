@@ -90,8 +90,8 @@ public sealed class FontRenameCandidateRefreshService : BackgroundService
             return;
         }
 
-        bool retry = false;
-        bool recovered = false;
+        var retry = false;
+        var recovered = false;
         while (!stoppingToken.IsCancellationRequested)
         {
             try

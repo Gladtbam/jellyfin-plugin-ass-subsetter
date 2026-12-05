@@ -74,11 +74,11 @@ public class SubtitleInterceptorMiddleware
     {
         ArgumentNullException.ThrowIfNull(context);
 
-        string path = context.Request.Path.Value ?? string.Empty;
+        var path = context.Request.Path.Value ?? string.Empty;
         var match = _subtitleRouteRegex.Match(path);
         var route = context.Request.RouteValues;
-        string? action = Convert.ToString(route["action"], CultureInfo.InvariantCulture);
-        bool selectedSubtitleAction = string.Equals(Convert.ToString(route["controller"], CultureInfo.InvariantCulture), "Subtitle", StringComparison.OrdinalIgnoreCase)
+        var action = Convert.ToString(route["action"], CultureInfo.InvariantCulture);
+        var selectedSubtitleAction = string.Equals(Convert.ToString(route["controller"], CultureInfo.InvariantCulture), "Subtitle", StringComparison.OrdinalIgnoreCase)
             && (string.Equals(action, "GetSubtitle", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(action, "GetSubtitleWithTicks", StringComparison.OrdinalIgnoreCase))
             && string.Equals(Convert.ToString(route["routeFormat"], CultureInfo.InvariantCulture), "ass", StringComparison.OrdinalIgnoreCase);
@@ -87,9 +87,9 @@ public class SubtitleInterceptorMiddleware
         // accepted by host routing, such as trailing slashes or alternate Guid formats.
         if ((selectedSubtitleAction || match.Success) && (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method)))
         {
-            string? itemIdString = selectedSubtitleAction ? Convert.ToString(route["routeItemId"], CultureInfo.InvariantCulture) : match.Groups["ItemId"].Value;
-            string mediaSourceId = (selectedSubtitleAction ? Convert.ToString(route["routeMediaSourceId"], CultureInfo.InvariantCulture) : match.Groups["MediaSourceId"].Value) ?? string.Empty;
-            string? subtitleIndexString = selectedSubtitleAction ? Convert.ToString(route["routeIndex"], CultureInfo.InvariantCulture) : match.Groups["SubtitleIndex"].Value;
+            var itemIdString = selectedSubtitleAction ? Convert.ToString(route["routeItemId"], CultureInfo.InvariantCulture) : match.Groups["ItemId"].Value;
+            var mediaSourceId = (selectedSubtitleAction ? Convert.ToString(route["routeMediaSourceId"], CultureInfo.InvariantCulture) : match.Groups["MediaSourceId"].Value) ?? string.Empty;
+            var subtitleIndexString = selectedSubtitleAction ? Convert.ToString(route["routeIndex"], CultureInfo.InvariantCulture) : match.Groups["SubtitleIndex"].Value;
 
             if (!Guid.TryParse(itemIdString, out _) || !int.TryParse(subtitleIndexString, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
             {
@@ -97,8 +97,8 @@ public class SubtitleInterceptorMiddleware
                 return;
             }
 
-            if (Guid.TryParse(itemIdString, out Guid itemId)
-                && int.TryParse(subtitleIndexString, NumberStyles.Integer, CultureInfo.InvariantCulture, out int subtitleIndex))
+            if (Guid.TryParse(itemIdString, out var itemId)
+                && int.TryParse(subtitleIndexString, NumberStyles.Integer, CultureInfo.InvariantCulture, out var subtitleIndex))
             {
                 if (_logger.IsEnabled(LogLevel.Debug))
                 {
@@ -126,8 +126,8 @@ public class SubtitleInterceptorMiddleware
                 // These claim names match the Jellyfin 12.x authentication contract.
                 // API keys have no user and are unrestricted by Jellyfin's default policy.
                 var principal = authentication.Principal!;
-                bool isApiKey = bool.TryParse(principal.Claims.FirstOrDefault(c => string.Equals(c.Type, "Jellyfin-IsApiKey", StringComparison.OrdinalIgnoreCase))?.Value, out bool apiKey) && apiKey;
-                Guid userId = Guid.Empty;
+                var isApiKey = bool.TryParse(principal.Claims.FirstOrDefault(c => string.Equals(c.Type, "Jellyfin-IsApiKey", StringComparison.OrdinalIgnoreCase))?.Value, out var apiKey) && apiKey;
+                var userId = Guid.Empty;
                 if (!isApiKey && (!Guid.TryParse(principal.Claims.FirstOrDefault(c => string.Equals(c.Type, "Jellyfin-UserId", StringComparison.OrdinalIgnoreCase))?.Value, out userId) || userId == Guid.Empty))
                 {
                     context.Response.StatusCode = StatusCodes.Status403Forbidden;
@@ -153,7 +153,7 @@ public class SubtitleInterceptorMiddleware
                 try
                 {
                     {
-                        string? originalAssPath = await _subtitleStreamResolver.ResolveExternalAssPathAsync(
+                        var originalAssPath = await _subtitleStreamResolver.ResolveExternalAssPathAsync(
                             video,
                             mediaSourceId,
                             subtitleIndex,
@@ -168,8 +168,8 @@ public class SubtitleInterceptorMiddleware
                                 video.Height,
                                 context.RequestAborted).ConfigureAwait(false);
 
-                            string finalPath = result.Path;
-                            string contentType = result.ContentType;
+                            var finalPath = result.Path;
+                            var contentType = result.ContentType;
 
                             if (string.IsNullOrEmpty(finalPath))
                             {

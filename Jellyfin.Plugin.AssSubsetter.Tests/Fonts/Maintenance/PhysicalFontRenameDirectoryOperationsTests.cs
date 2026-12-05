@@ -11,7 +11,7 @@ public sealed class PhysicalFontRenameDirectoryOperationsTests : IDisposable
     [Fact]
     public async Task HiddenFilesRetainDirectoryAndRootCannotBeRemoved()
     {
-        string directory = Path.Combine(_root, "old");
+        var directory = Path.Combine(_root, "old");
         Directory.CreateDirectory(directory);
         await File.WriteAllTextAsync(Path.Combine(directory, ".hidden"), "keep", TestContext.Current.CancellationToken);
         var policy = new FontDirectoryPolicyResolver(_root, null, null, false);
@@ -29,7 +29,7 @@ public sealed class PhysicalFontRenameDirectoryOperationsTests : IDisposable
         Directory.CreateDirectory(_root);
         var policy = new FontDirectoryPolicyResolver(_root, null, null, false);
         var operations = new PhysicalFontRenameDirectoryOperations();
-        string path = Path.Combine(_root, "new");
+        var path = Path.Combine(_root, "new");
         var first = await operations.CreateDirectoryAsync(path, _root, policy, CancellationToken.None);
         var second = await operations.CreateDirectoryAsync(path, _root, policy, CancellationToken.None);
         Assert.True(first.Completed);
@@ -43,7 +43,7 @@ public sealed class PhysicalFontRenameDirectoryOperationsTests : IDisposable
     public void ProbeUsesTheClosestExistingAncestorAndRejectsUnknownFilesystem()
     {
         Directory.CreateDirectory(_root);
-        string source = Path.Combine(_root, "source.ttf");
+        var source = Path.Combine(_root, "source.ttf");
         File.WriteAllText(source, "font");
         Assert.True(new PhysicalFontRenameDirectoryOperations().Probe(source, _root, Path.Combine(_root, "not-created", "child")).IsSameFileSystem);
         Assert.False(new PhysicalFontRenameDirectoryOperations(_ => null).Probe(source, _root, _root).IsSameFileSystem);
@@ -53,9 +53,9 @@ public sealed class PhysicalFontRenameDirectoryOperationsTests : IDisposable
     public void DanglingLinkedTargetIsRejected()
     {
         Directory.CreateDirectory(_root);
-        string source = Path.Combine(_root, "source.ttf");
+        var source = Path.Combine(_root, "source.ttf");
         File.WriteAllText(source, "font");
-        string linked = Path.Combine(_root, "linked");
+        var linked = Path.Combine(_root, "linked");
         CreateDanglingDirectoryLink(linked);
 
         try
@@ -72,8 +72,8 @@ public sealed class PhysicalFontRenameDirectoryOperationsTests : IDisposable
     [Fact]
     public async Task UnconfiguredSubdirectoryCannotBeUsedAsSourceRoot()
     {
-        string fakeRoot = Path.Combine(_root, "child");
-        string target = Path.Combine(fakeRoot, "target");
+        var fakeRoot = Path.Combine(_root, "child");
+        var target = Path.Combine(fakeRoot, "target");
         Directory.CreateDirectory(target);
         var policy = new FontDirectoryPolicyResolver(_root, null, null, false);
         var operations = new PhysicalFontRenameDirectoryOperations();
@@ -87,8 +87,8 @@ public sealed class PhysicalFontRenameDirectoryOperationsTests : IDisposable
     public void PreviewReusesTargetFilesystemEvidenceOnlyWithinOneCalculation()
     {
         Directory.CreateDirectory(_root);
-        string firstPath = Path.Combine(_root, "first.ttf");
-        string secondPath = Path.Combine(_root, "second.ttf");
+        var firstPath = Path.Combine(_root, "first.ttf");
+        var secondPath = Path.Combine(_root, "second.ttf");
         File.WriteAllText(firstPath, "first");
         File.WriteAllText(secondPath, "second");
         var queriedPaths = new List<string>();
@@ -123,8 +123,8 @@ public sealed class PhysicalFontRenameDirectoryOperationsTests : IDisposable
     public void RefreshedPreviewAndExecutionRejectDirectoryReplacedByLink()
     {
         Directory.CreateDirectory(_root);
-        string source = Path.Combine(_root, "source.ttf");
-        string target = Path.Combine(_root, "target");
+        var source = Path.Combine(_root, "source.ttf");
+        var target = Path.Combine(_root, "target");
         File.WriteAllText(source, "font");
         Directory.CreateDirectory(target);
         var operations = new PhysicalFontRenameDirectoryOperations();
@@ -153,7 +153,7 @@ public sealed class PhysicalFontRenameDirectoryOperationsTests : IDisposable
         if (OperatingSystem.IsWindows())
         {
             var start = new System.Diagnostics.ProcessStartInfo("cmd.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
-            foreach (string argument in new[] { "/c", "mklink", "/J", path, Path.Combine(_root, "missing") }) start.ArgumentList.Add(argument);
+            foreach (var argument in new[] { "/c", "mklink", "/J", path, Path.Combine(_root, "missing") }) start.ArgumentList.Add(argument);
             using var process = System.Diagnostics.Process.Start(start)!;
             process.WaitForExit();
             Assert.Equal(0, process.ExitCode);

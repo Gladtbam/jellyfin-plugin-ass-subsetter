@@ -16,8 +16,8 @@ public sealed class FileQuarantineManifestStoreTests
     [InlineData(2, 4)]
     public async Task SaveAsync_ShouldRejectUnsupportedFormatInBothStores(int version, int evidenceVersion)
     {
-        string root = TemporaryRoot();
-        QuarantineManifest manifest = Manifest(root) with { Version = version, EvidenceVersion = evidenceVersion };
+        var root = TemporaryRoot();
+        var manifest = Manifest(root) with { Version = version, EvidenceVersion = evidenceVersion };
 
         await Assert.ThrowsAsync<InvalidDataException>(() => new FileQuarantineManifestStore(root).SaveAsync(manifest, TestContext.Current.CancellationToken));
         await Assert.ThrowsAsync<InvalidDataException>(() => new InMemoryQuarantineManifestStore().SaveAsync(manifest, TestContext.Current.CancellationToken));
@@ -31,8 +31,8 @@ public sealed class FileQuarantineManifestStoreTests
     [InlineData(" ")]
     public async Task SaveAsync_ShouldRejectMissingIdentityInBothStores(string? identity)
     {
-        string root = TemporaryRoot();
-        QuarantineManifest manifest = Manifest(root);
+        var root = TemporaryRoot();
+        var manifest = Manifest(root);
         manifest = manifest with { Items = [manifest.Items[0] with { SourcePhysicalIdentity = identity! }] };
 
         await Assert.ThrowsAsync<InvalidDataException>(() => new FileQuarantineManifestStore(root).SaveAsync(manifest, TestContext.Current.CancellationToken));
@@ -47,14 +47,14 @@ public sealed class FileQuarantineManifestStoreTests
     [InlineData("sourcePhysicalIdentity")]
     public async Task LoadAllAsync_ShouldRejectMissingRequiredFormatField(string field)
     {
-        string root = TemporaryRoot();
+        var root = TemporaryRoot();
         try
         {
             var store = new FileQuarantineManifestStore(root);
             await store.SaveAsync(Manifest(root), TestContext.Current.CancellationToken);
-            string path = Path.Combine(root, "00000000000000000007", "manifest.json");
-            JsonNode json = JsonNode.Parse(await File.ReadAllTextAsync(path, TestContext.Current.CancellationToken))!;
-            JsonObject target = field == "sourcePhysicalIdentity" ? json["items"]![0]!.AsObject() : json.AsObject();
+            var path = Path.Combine(root, "00000000000000000007", "manifest.json");
+            var json = JsonNode.Parse(await File.ReadAllTextAsync(path, TestContext.Current.CancellationToken))!;
+            var target = field == "sourcePhysicalIdentity" ? json["items"]![0]!.AsObject() : json.AsObject();
             Assert.True(target.Remove(field));
             await File.WriteAllTextAsync(path, json.ToJsonString(), TestContext.Current.CancellationToken);
 
@@ -72,20 +72,20 @@ public sealed class FileQuarantineManifestStoreTests
     [Fact]
     public async Task SaveAsync_ShouldRoundTripCurrentEvidenceAndOriginalPathsInBothStores()
     {
-        string root = TemporaryRoot();
+        var root = TemporaryRoot();
         try
         {
             var store = new FileQuarantineManifestStore(root);
-            QuarantineManifest manifest = Manifest(root);
+            var manifest = Manifest(root);
 
             await store.SaveAsync(manifest, TestContext.Current.CancellationToken);
-            QuarantineManifest actual = Assert.Single(await store.LoadAllAsync(TestContext.Current.CancellationToken));
+            var actual = Assert.Single(await store.LoadAllAsync(TestContext.Current.CancellationToken));
 
             Assert.Equal(FontDuplicateAnalyzer.CurrentEvidenceVersion, actual.EvidenceVersion);
             Assert.Equal(manifest.Items[0].SourcePath, actual.Items[0].SourcePath);
             var memory = new InMemoryQuarantineManifestStore();
             await memory.SaveAsync(manifest, TestContext.Current.CancellationToken);
-            QuarantineManifest restored = Assert.Single(await memory.LoadAllAsync(TestContext.Current.CancellationToken));
+            var restored = Assert.Single(await memory.LoadAllAsync(TestContext.Current.CancellationToken));
             Assert.Equal(FontDuplicateAnalyzer.CurrentEvidenceVersion, restored.EvidenceVersion);
             Assert.Equal(manifest.Items[0].SourcePath, restored.Items[0].SourcePath);
             Assert.True(File.Exists(Path.Combine(root, "00000000000000000007", "manifest.json")));
@@ -99,11 +99,11 @@ public sealed class FileQuarantineManifestStoreTests
     [Fact]
     public async Task SaveAsync_ShouldRejectNonGeneratedDestinationPath()
     {
-        string root = TemporaryRoot();
+        var root = TemporaryRoot();
         try
         {
             var store = new FileQuarantineManifestStore(root);
-            QuarantineManifest manifest = Manifest(root);
+            var manifest = Manifest(root);
             manifest = manifest with
             {
                 Items =
@@ -126,13 +126,13 @@ public sealed class FileQuarantineManifestStoreTests
     [Fact]
     public async Task SaveAsync_ShouldSeparateManifestAndQuarantineRoots()
     {
-        string root = TemporaryRoot();
-        string manifestRoot = Path.Combine(root, "manifests");
-        string quarantineRoot = Path.Combine(root, "quarantine");
+        var root = TemporaryRoot();
+        var manifestRoot = Path.Combine(root, "manifests");
+        var quarantineRoot = Path.Combine(root, "quarantine");
         try
         {
             var store = new FileQuarantineManifestStore(manifestRoot, quarantineRoot);
-            QuarantineManifest manifest = Manifest(quarantineRoot);
+            var manifest = Manifest(quarantineRoot);
 
             await store.SaveAsync(manifest, TestContext.Current.CancellationToken);
 
@@ -150,7 +150,7 @@ public sealed class FileQuarantineManifestStoreTests
 
     private static QuarantineManifest Manifest(string root)
     {
-        string itemRoot = Path.Combine(root, "00000000000000000007", "items");
+        var itemRoot = Path.Combine(root, "00000000000000000007", "items");
         return new QuarantineManifest
         {
             Version = 2,

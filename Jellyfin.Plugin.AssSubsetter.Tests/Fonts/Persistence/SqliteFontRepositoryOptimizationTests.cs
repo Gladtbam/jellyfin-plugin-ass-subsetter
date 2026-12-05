@@ -9,17 +9,17 @@ public sealed partial class SqliteFontRepositoryTests
     public async Task OptimizeDatabase_ShouldReclaimFreePagesAndKeepPublishedInventory()
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        CancellationToken token = TestContext.Current.CancellationToken;
-        long publishedGeneration = await SeedCompactionFixtureAsync(fixture, token);
-        FontFileRecord retained = Assert.Single(await fixture.Repository.LoadPublishedInventoryAsync(token));
-        long before = new FileInfo(fixture.Database.DatabasePath).Length;
+        var token = TestContext.Current.CancellationToken;
+        var publishedGeneration = await SeedCompactionFixtureAsync(fixture, token);
+        var retained = Assert.Single(await fixture.Repository.LoadPublishedInventoryAsync(token));
+        var before = new FileInfo(fixture.Database.DatabasePath).Length;
 
         var result = await fixture.Repository.OptimizeDatabaseAsync(token);
 
         Assert.Null(result.DeferredReason);
         Assert.True(result.ReclaimedBytes >= 4L * 1024 * 1024);
         Assert.Equal(result.ReclaimedBytes, before - new FileInfo(fixture.Database.DatabasePath).Length);
-        FontFileRecord file = Assert.Single(await fixture.Repository.LoadPublishedInventoryAsync(token));
+        var file = Assert.Single(await fixture.Repository.LoadPublishedInventoryAsync(token));
         Assert.Equal(retained.Id, file.Id);
         Assert.Equal(publishedGeneration, file.GenerationId);
         Assert.Equal("retained.ttf", file.Path);
@@ -42,7 +42,7 @@ public sealed partial class SqliteFontRepositoryTests
     public async Task OptimizeDatabase_ShouldDeferWhileAReaderPinsTheWal()
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        CancellationToken token = TestContext.Current.CancellationToken;
+        var token = TestContext.Current.CancellationToken;
         await SeedCompactionFixtureAsync(fixture, token);
         await using (var connection = await fixture.Database.OpenConnectionAsync(token))
         {
@@ -67,7 +67,7 @@ public sealed partial class SqliteFontRepositoryTests
 
     private static async Task<long> SeedCompactionFixtureAsync(SqliteRepositoryFixture fixture, CancellationToken token)
     {
-        long generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+        var generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
         await fixture.Repository.WriteInventoryAsync(generation, [CreateFile("retained.ttf", "Retained")], token);
         await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch
         {

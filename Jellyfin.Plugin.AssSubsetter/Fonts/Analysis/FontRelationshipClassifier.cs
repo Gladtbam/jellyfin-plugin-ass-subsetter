@@ -37,7 +37,7 @@ public sealed class FontRelationshipClassifier
             return Result(FontRelationshipKind.Unclassifiable, false, false, "classification.incomplete");
         }
 
-        FontRelationshipKind? exactMatch = ExactMatch(left, right);
+        var exactMatch = ExactMatch(left, right);
         if (exactMatch == FontRelationshipKind.IdenticalFileHash)
         {
             return Result(FontRelationshipKind.IdenticalFileHash, true, true, "container.sha256", "face.index");
@@ -55,17 +55,17 @@ public sealed class FontRelationshipClassifier
 
         if (RenderingAndLayoutEquivalent(left, right))
         {
-            (bool leftReplaces, bool rightReplaces) = ReplacementDirections(left, right);
+            (var leftReplaces, var rightReplaces) = ReplacementDirections(left, right);
             return Result(FontRelationshipKind.RenderingAndLayoutEquivalent, leftReplaces, rightReplaces, "semantics.all");
         }
 
         if (MetadataOnlyDifference(left, right))
         {
-            (bool leftReplaces, bool rightReplaces) = ReplacementDirections(left, right);
+            (var leftReplaces, var rightReplaces) = ReplacementDirections(left, right);
             return Result(FontRelationshipKind.MetadataOnlyDifference, leftReplaces, rightReplaces, "semantics.metadata");
         }
 
-        FontRelationshipResult? superset = CoverageSuperset(left, right);
+        var superset = CoverageSuperset(left, right);
         if (superset is not null)
         {
             return superset;
@@ -76,7 +76,7 @@ public sealed class FontRelationshipClassifier
             return Result(FontRelationshipKind.CoverageVariant, false, false, "coverage.intersection");
         }
 
-        uint[] differingGlyphs = DifferingGlyphs(left, right);
+        var differingGlyphs = DifferingGlyphs(left, right);
         if (SmallGlyphDifference(left, right, differingGlyphs))
         {
             return new FontRelationshipResult(
@@ -172,13 +172,13 @@ public sealed class FontRelationshipClassifier
             return null;
         }
 
-        bool leftContains = right.CharacterFingerprints.Keys.All(left.CharacterFingerprints.ContainsKey)
+        var leftContains = right.CharacterFingerprints.Keys.All(left.CharacterFingerprints.ContainsKey)
             && left.VariationSelectors.IsSupersetOf(right.VariationSelectors)
             && VariationsContain(left, right)
             && (left.CharacterFingerprints.Count > right.CharacterFingerprints.Count
                 || left.VariationSelectors.Count > right.VariationSelectors.Count
                 || left.VariationFingerprints.Count > right.VariationFingerprints.Count);
-        bool rightContains = left.CharacterFingerprints.Keys.All(right.CharacterFingerprints.ContainsKey)
+        var rightContains = left.CharacterFingerprints.Keys.All(right.CharacterFingerprints.ContainsKey)
             && right.VariationSelectors.IsSupersetOf(left.VariationSelectors)
             && VariationsContain(right, left)
             && (right.CharacterFingerprints.Count > left.CharacterFingerprints.Count
@@ -189,7 +189,7 @@ public sealed class FontRelationshipClassifier
             return null;
         }
 
-        (bool leftNames, bool rightNames) = ReplacementDirections(left, right);
+        (var leftNames, var rightNames) = ReplacementDirections(left, right);
         return Result(FontRelationshipKind.CoverageSuperset, leftContains && leftNames, rightContains && rightNames, "coverage.superset", "glyphs.common-equal");
     }
 
@@ -202,21 +202,21 @@ public sealed class FontRelationshipClassifier
             return false;
         }
 
-        bool leftContains = right.CharacterFingerprints.Keys.All(left.CharacterFingerprints.ContainsKey);
-        bool rightContains = left.CharacterFingerprints.Keys.All(right.CharacterFingerprints.ContainsKey);
+        var leftContains = right.CharacterFingerprints.Keys.All(left.CharacterFingerprints.ContainsKey);
+        var rightContains = left.CharacterFingerprints.Keys.All(right.CharacterFingerprints.ContainsKey);
         if (leftContains || rightContains)
         {
             return false;
         }
 
-        IReadOnlyDictionary<uint, ReadOnlyMemory<byte>> smallerEvidence = left.CharacterFingerprints.Count <= right.CharacterFingerprints.Count
+        var smallerEvidence = left.CharacterFingerprints.Count <= right.CharacterFingerprints.Count
             ? left.CharacterFingerprints
             : right.CharacterFingerprints;
-        IReadOnlyDictionary<uint, ReadOnlyMemory<byte>> largerEvidence = ReferenceEquals(smallerEvidence, left.CharacterFingerprints)
+        var largerEvidence = ReferenceEquals(smallerEvidence, left.CharacterFingerprints)
             ? right.CharacterFingerprints
             : left.CharacterFingerprints;
-        int smaller = smallerEvidence.Count;
-        int intersection = smallerEvidence.Keys.Count(largerEvidence.ContainsKey);
+        var smaller = smallerEvidence.Count;
+        var intersection = smallerEvidence.Keys.Count(largerEvidence.ContainsKey);
         return smaller > 0 && intersection * 100L >= smaller * 95L;
     }
 
@@ -225,7 +225,7 @@ public sealed class FontRelationshipClassifier
         FontFaceEvidence right,
         uint[] differingGlyphs)
     {
-        int comparable = left.CharacterFingerprints.Count;
+        var comparable = left.CharacterFingerprints.Count;
         return differingGlyphs.Length is > 0 and <= MaxSmallGlyphDifferences
             && comparable > 0
             && differingGlyphs.Length * 100L <= comparable
@@ -247,8 +247,8 @@ public sealed class FontRelationshipClassifier
 
     private static bool SameIdentity(FontFaceEvidence left, FontFaceEvidence right)
     {
-        FontIdentityEvidence first = left.Identity;
-        FontIdentityEvidence second = right.Identity;
+        var first = left.Identity;
+        var second = right.Identity;
         if (!StructuralFieldsEqual(left, right) || ConflictingOptional(first.VendorId, second.VendorId))
         {
             return false;
@@ -284,8 +284,8 @@ public sealed class FontRelationshipClassifier
         FontFaceEvidence left,
         FontFaceEvidence right)
     {
-        bool leftReplaces = left.Identity.AllNames.IsSupersetOf(right.Identity.AllNames);
-        bool rightReplaces = right.Identity.AllNames.IsSupersetOf(left.Identity.AllNames);
+        var leftReplaces = left.Identity.AllNames.IsSupersetOf(right.Identity.AllNames);
+        var rightReplaces = right.Identity.AllNames.IsSupersetOf(left.Identity.AllNames);
         return (leftReplaces, rightReplaces);
     }
 
@@ -301,7 +301,7 @@ public sealed class FontRelationshipClassifier
         uint[] result =
         [
             .. left.CharacterFingerprints
-                .Where(pair => !right.CharacterFingerprints.TryGetValue(pair.Key, out ReadOnlyMemory<byte> value)
+                .Where(pair => !right.CharacterFingerprints.TryGetValue(pair.Key, out var value)
                     || !Equal(pair.Value, value))
                 .Select(pair => pair.Key)
                 .Take(MaxSmallGlyphDifferences + 1)
@@ -317,20 +317,20 @@ public sealed class FontRelationshipClassifier
 
     private static bool CommonCharactersEqual(FontFaceEvidence left, FontFaceEvidence right)
     {
-        IReadOnlyDictionary<uint, ReadOnlyMemory<byte>> smallerEvidence = left.CharacterFingerprints.Count <= right.CharacterFingerprints.Count
+        var smallerEvidence = left.CharacterFingerprints.Count <= right.CharacterFingerprints.Count
             ? left.CharacterFingerprints
             : right.CharacterFingerprints;
-        IReadOnlyDictionary<uint, ReadOnlyMemory<byte>> largerEvidence = ReferenceEquals(smallerEvidence, left.CharacterFingerprints)
+        var largerEvidence = ReferenceEquals(smallerEvidence, left.CharacterFingerprints)
             ? right.CharacterFingerprints
             : left.CharacterFingerprints;
-        return smallerEvidence.All(pair => !largerEvidence.TryGetValue(pair.Key, out ReadOnlyMemory<byte> value)
+        return smallerEvidence.All(pair => !largerEvidence.TryGetValue(pair.Key, out var value)
             || Equal(pair.Value, value));
     }
 
     private static bool CharacterEvidenceEqual(FontFaceEvidence left, FontFaceEvidence right)
     {
         return left.CharacterFingerprints.Count == right.CharacterFingerprints.Count
-            && left.CharacterFingerprints.All(pair => right.CharacterFingerprints.TryGetValue(pair.Key, out ReadOnlyMemory<byte> value)
+            && left.CharacterFingerprints.All(pair => right.CharacterFingerprints.TryGetValue(pair.Key, out var value)
                 && Equal(pair.Value, value));
     }
 
@@ -343,7 +343,7 @@ public sealed class FontRelationshipClassifier
 
         ulong scalarCount = 0;
         uint? previousEnd = null;
-        foreach (UnicodeRange range in face.UnicodeCoverage)
+        foreach (var range in face.UnicodeCoverage)
         {
             if (range.Start > range.End
                 || range.End > 0x10ffff
@@ -358,7 +358,7 @@ public sealed class FontRelationshipClassifier
                 return false;
             }
 
-            for (uint codePoint = range.Start; codePoint <= range.End; codePoint++)
+            for (var codePoint = range.Start; codePoint <= range.End; codePoint++)
             {
                 if (!face.CharacterFingerprints.ContainsKey(codePoint))
                 {
@@ -382,7 +382,7 @@ public sealed class FontRelationshipClassifier
             && VariationsContain(left, right);
 
     private static bool VariationsContain(FontFaceEvidence replacement, FontFaceEvidence removed)
-        => removed.VariationFingerprints.All(pair => replacement.VariationFingerprints.TryGetValue(pair.Key, out ReadOnlyMemory<byte> value)
+        => removed.VariationFingerprints.All(pair => replacement.VariationFingerprints.TryGetValue(pair.Key, out var value)
             && Equal(pair.Value, value));
 
     private static bool SemanticGroupsEqual(
@@ -393,8 +393,8 @@ public sealed class FontRelationshipClassifier
 
     private static bool SemanticGroupEqual(FontFaceEvidence left, FontFaceEvidence right, FontSemanticGroup group)
     {
-        bool hasLeft = left.SemanticFingerprints.TryGetValue(group, out ReadOnlyMemory<byte> leftValue);
-        bool hasRight = right.SemanticFingerprints.TryGetValue(group, out ReadOnlyMemory<byte> rightValue);
+        var hasLeft = left.SemanticFingerprints.TryGetValue(group, out var leftValue);
+        var hasRight = right.SemanticFingerprints.TryGetValue(group, out var rightValue);
         return hasLeft == hasRight && (!hasLeft || Equal(leftValue, rightValue));
     }
 

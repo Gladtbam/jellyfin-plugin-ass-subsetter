@@ -80,14 +80,14 @@ public sealed class FontQuarantineManager
             throw new ArgumentException("A persisted quarantine request with an analysis batch is required.", nameof(request));
         }
 
-        FontOperationRequestPayload payload = JsonSerializer.Deserialize<FontOperationRequestPayload>(request.RequestJson, _jsonOptions)
+        var payload = JsonSerializer.Deserialize<FontOperationRequestPayload>(request.RequestJson, _jsonOptions)
             ?? throw new InvalidOperationException("The operation request payload is invalid.");
         if (payload.BatchId != request.AnalysisBatchId.Value)
         {
             throw new InvalidOperationException("The immutable payload does not match the referenced analysis batch.");
         }
 
-        AnalysisBatch analysis = await _repository.GetAnalysisBatchAsync(payload.BatchId, cancellationToken).ConfigureAwait(false)
+        var analysis = await _repository.GetAnalysisBatchAsync(payload.BatchId, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException("The referenced analysis batch does not exist.");
         if (analysis.Status != AnalysisBatchStatus.Complete)
         {
@@ -100,21 +100,21 @@ public sealed class FontQuarantineManager
             throw new InvalidOperationException("Unsupported analysis evidence cannot authorize quarantine; run a fresh analysis.");
         }
 
-        IReadOnlyList<FontFileRecord> inventory = await _repository.LoadPublishedInventoryAsync(cancellationToken).ConfigureAwait(false);
+        var inventory = await _repository.LoadPublishedInventoryAsync(cancellationToken).ConfigureAwait(false);
         if (inventory.Count == 0 || inventory.Any(file => file.GenerationId != analysis.GenerationId))
         {
             throw new InvalidOperationException("The published inventory generation no longer matches the analysis batch.");
         }
 
-        Dictionary<long, FontFileRecord> files = inventory.ToDictionary(file => file.Id);
-        QuarantineManifest? existingManifest = (await _manifestStore.LoadAllAsync(cancellationToken).ConfigureAwait(false))
+        var files = inventory.ToDictionary(file => file.Id);
+        var existingManifest = (await _manifestStore.LoadAllAsync(cancellationToken).ConfigureAwait(false))
             .SingleOrDefault(candidate => candidate.OperationRequestId == request.Id);
         MaintenanceBatch batch;
         QuarantineManifest manifest;
         if (existingManifest is null)
         {
             await EnsureSpaceAsync(files, payload.SelectedFileIds, cancellationToken).ConfigureAwait(false);
-            MaintenanceBatch? existingBatch = await _repository.GetMaintenanceBatchByOperationRequestAsync(
+            var existingBatch = await _repository.GetMaintenanceBatchByOperationRequestAsync(
                 request.Id,
                 cancellationToken).ConfigureAwait(false);
             if (existingBatch is null)
@@ -158,25 +158,25 @@ public sealed class FontQuarantineManager
         try
         {
             progress?.Report(0);
-            for (int index = 0; index < manifest.Items.Count; index++)
+            for (var index = 0; index < manifest.Items.Count; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                QuarantineManifestItem item = manifest.Items[index];
+                var item = manifest.Items[index];
                 if (item.Status is not (QuarantineItemStatus.Pending or QuarantineItemStatus.Cancelled))
                 {
                     progress?.Report((index + 1) * 100d / manifest.Items.Count);
                     continue;
                 }
 
-                int currentIndex = index;
-                QuarantineManifestItem result = await QuarantineItemAsync(
+                var currentIndex = index;
+                var result = await QuarantineItemAsync(
                     batch.Id,
                     item,
                     async intermediate =>
                     {
                         manifest = ReplaceItem(manifest, currentIndex, intermediate);
                         await PersistItemAsync(batch, manifest, currentIndex).ConfigureAwait(false);
-                        double stage = intermediate.Status == QuarantineItemStatus.Staged ? 0.4 : 0.8;
+                        var stage = intermediate.Status == QuarantineItemStatus.Staged ? 0.4 : 0.8;
                         progress?.Report((currentIndex + stage) * 100d / manifest.Items.Count);
                     },
                     cancellationToken).ConfigureAwait(false);
@@ -192,7 +192,7 @@ public sealed class FontQuarantineManager
             return batch;
         }
 
-        MaintenanceBatchStatus status = manifest.Items.All(item => item.Status == QuarantineItemStatus.Quarantined)
+        var status = manifest.Items.All(item => item.Status == QuarantineItemStatus.Quarantined)
             ? MaintenanceBatchStatus.Complete
             : MaintenanceBatchStatus.Partial;
         batch = BatchWithManifest(batch, manifest, status, _timeProvider.GetUtcNow());
@@ -206,12 +206,12 @@ public sealed class FontQuarantineManager
     /// <returns>The updated durable quarantine batch.</returns>
     public async Task<MaintenanceBatch> RestoreAsync(OperationRequest request, CancellationToken cancellationToken)
     {
-        FontOperationRequestPayload payload = ReadPayload(request, FontOperationKind.Restore);
-        QuarantineManifest manifest = (await _manifestStore.LoadAllAsync(cancellationToken).ConfigureAwait(false))
+        var payload = ReadPayload(request, FontOperationKind.Restore);
+        var manifest = (await _manifestStore.LoadAllAsync(cancellationToken).ConfigureAwait(false))
             .SingleOrDefault(candidate => candidate.BatchId == payload.BatchId)
             ?? throw new InvalidOperationException("The referenced quarantine manifest does not exist.");
         manifest.ValidateCurrentFormat();
-        MaintenanceBatch batch = await _repository.GetMaintenanceBatchAsync(payload.BatchId, cancellationToken).ConfigureAwait(false)
+        var batch = await _repository.GetMaintenanceBatchAsync(payload.BatchId, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException("The referenced quarantine batch does not exist.");
         HashSet<long> selected = [.. payload.SelectedFileIds];
         if (!selected.IsSubsetOf(manifest.Items.Select(item => item.FileId)))
@@ -220,17 +220,17 @@ public sealed class FontQuarantineManager
         }
 
         await ReplayManifestAsync(batch, manifest, cancellationToken).ConfigureAwait(false);
-        for (int index = 0; index < manifest.Items.Count; index++)
+        for (var index = 0; index < manifest.Items.Count; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            QuarantineManifestItem item = manifest.Items[index];
+            var item = manifest.Items[index];
             if (!selected.Contains(item.FileId)
                 || item.Status is not (QuarantineItemStatus.Quarantined or QuarantineItemStatus.Restoring))
             {
                 continue;
             }
 
-            IAsyncDisposable lease = await _coordinator.AcquireExclusiveAsync(
+            var lease = await _coordinator.AcquireExclusiveAsync(
                 [item.SourcePath, item.QuarantinePath, RestoreStagingPath(manifest.BatchId, item)],
                 cancellationToken).ConfigureAwait(false);
             await using var leaseScope = lease.ConfigureAwait(false);
@@ -268,7 +268,7 @@ public sealed class FontQuarantineManager
             }
             else
             {
-                string restoreStagingPath = RestoreStagingPath(manifest.BatchId, item);
+                var restoreStagingPath = RestoreStagingPath(manifest.BatchId, item);
                 if (!_fileSystem.IsSameVolume(item.QuarantinePath, item.SourcePath)
                     && _fileSystem.FileExists(restoreStagingPath))
                 {
@@ -283,7 +283,7 @@ public sealed class FontQuarantineManager
                     item = item with { Status = QuarantineItemStatus.Restoring, Error = null };
                     manifest = ReplaceItem(manifest, index, item);
                     await PersistItemAsync(batch, manifest, index).ConfigureAwait(false);
-                    bool restored = await RestoreFileAsync(manifest.BatchId, item, cancellationToken).ConfigureAwait(false);
+                    var restored = await RestoreFileAsync(manifest.BatchId, item, cancellationToken).ConfigureAwait(false);
                     result = restored ? Restored(item) : item with { Status = QuarantineItemStatus.EvidenceDrift, Error = "Current path safety changed during restoration." };
                 }
             }
@@ -292,7 +292,7 @@ public sealed class FontQuarantineManager
             await PersistItemAsync(batch, manifest, index).ConfigureAwait(false);
         }
 
-        MaintenanceBatchStatus status = manifest.Items
+        var status = manifest.Items
             .Where(item => selected.Contains(item.FileId))
             .All(item => item.Status == QuarantineItemStatus.Restored)
                 ? MaintenanceBatchStatus.Complete
@@ -309,11 +309,11 @@ public sealed class FontQuarantineManager
     public async Task<int> PurgeExpiredAsync(CancellationToken cancellationToken, IProgress<double>? progress = null)
     {
         progress?.Report(0);
-        DateTimeOffset now = _timeProvider.GetUtcNow();
-        DateTimeOffset threshold = now.AddDays(-30);
-        int purged = 0;
-        IReadOnlyList<QuarantineManifest> manifests = await _manifestStore.LoadAllAsync(cancellationToken).ConfigureAwait(false);
-        long total = manifests.Sum(manifest => (long)manifest.Items.Count);
+        var now = _timeProvider.GetUtcNow();
+        var threshold = now.AddDays(-30);
+        var purged = 0;
+        var manifests = await _manifestStore.LoadAllAsync(cancellationToken).ConfigureAwait(false);
+        var total = manifests.Sum(manifest => (long)manifest.Items.Count);
         long inspected = 0;
         long eligible = 0;
         var blocked = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -322,11 +322,11 @@ public sealed class FontQuarantineManager
             _logger.LogInformation("[AssSubsetter] Quarantine expiry started. Manifests: {ManifestCount}; Items: {ItemCount}; ThresholdUtc: {ThresholdUtc}.", manifests.Count, total, threshold);
         }
 
-        foreach (QuarantineManifest loaded in manifests)
+        foreach (var loaded in manifests)
         {
-            QuarantineManifest manifest = loaded;
+            var manifest = loaded;
             manifest.ValidateCurrentFormat();
-            MaintenanceBatch? batch = await _repository.GetMaintenanceBatchAsync(manifest.BatchId, cancellationToken).ConfigureAwait(false);
+            var batch = await _repository.GetMaintenanceBatchAsync(manifest.BatchId, cancellationToken).ConfigureAwait(false);
             if (batch is null)
             {
                 inspected += manifest.Items.Count;
@@ -337,10 +337,10 @@ public sealed class FontQuarantineManager
 
             await ReplayManifestAsync(batch, manifest, cancellationToken).ConfigureAwait(false);
             // A failed or cancelled transition leaves this item outside the processed count.
-            for (int index = 0; index < manifest.Items.Count; index++, inspected++, progress?.Report(inspected * 100d / Math.Max(1, total)))
+            for (var index = 0; index < manifest.Items.Count; index++, inspected++, progress?.Report(inspected * 100d / Math.Max(1, total)))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                QuarantineManifestItem item = manifest.Items[index];
+                var item = manifest.Items[index];
                 if (item.Status != QuarantineItemStatus.Quarantined
                     || !item.QuarantinedUtc.HasValue
                     || item.QuarantinedUtc.Value > threshold)
@@ -349,7 +349,7 @@ public sealed class FontQuarantineManager
                 }
 
                 eligible++;
-                IAsyncDisposable lease = await _coordinator.AcquireExclusiveAsync(
+                var lease = await _coordinator.AcquireExclusiveAsync(
                     item.Replacements.Select(replacement => replacement.Path).Append(item.QuarantinePath),
                     cancellationToken).ConfigureAwait(false);
                 await using var leaseScope = lease.ConfigureAwait(false);
@@ -364,7 +364,7 @@ public sealed class FontQuarantineManager
                     continue;
                 }
 
-                bool replacementsValid = FaceProofsValid(item) && await ReplacementsMatchAsync(item, cancellationToken).ConfigureAwait(false);
+                var replacementsValid = FaceProofsValid(item) && await ReplacementsMatchAsync(item, cancellationToken).ConfigureAwait(false);
 
                 QuarantineManifestItem result;
                 if (!replacementsValid)
@@ -407,7 +407,7 @@ public sealed class FontQuarantineManager
             }
         }
 
-        foreach ((string reason, int count) in blocked)
+        foreach ((var reason, var count) in blocked)
         {
             _logger.LogWarning("[AssSubsetter] Quarantine expiry blocked. Reason: {Reason}; Items: {ItemCount}.", reason, count);
         }
@@ -426,14 +426,14 @@ public sealed class FontQuarantineManager
     /// <returns>The number of manifest items advanced through a provable transition.</returns>
     public async Task<int> ReconcileAsync(CancellationToken cancellationToken)
     {
-        int reconciled = 0;
-        IReadOnlyList<QuarantineManifest> manifests = await _manifestStore.LoadAllAsync(cancellationToken).ConfigureAwait(false);
-        foreach (QuarantineManifest loaded in manifests)
+        var reconciled = 0;
+        var manifests = await _manifestStore.LoadAllAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var loaded in manifests)
         {
             loaded.ValidateCurrentFormat();
-            MaintenanceBatch batch = await LoadOrImportBatchAsync(loaded, cancellationToken).ConfigureAwait(false);
+            var batch = await LoadOrImportBatchAsync(loaded, cancellationToken).ConfigureAwait(false);
             var manifest = new RecoveringManifest(this, batch, loaded);
-            for (int index = 0; index < loaded.Items.Count; index++)
+            for (var index = 0; index < loaded.Items.Count; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (await ReconcileItemAsync(manifest, index, cancellationToken).ConfigureAwait(false))
@@ -459,7 +459,7 @@ public sealed class FontQuarantineManager
     /// <returns>The manifest's batch.</returns>
     private async Task<MaintenanceBatch> LoadOrImportBatchAsync(QuarantineManifest manifest, CancellationToken cancellationToken)
     {
-        MaintenanceBatch? batch = await _repository.GetMaintenanceBatchAsync(manifest.BatchId, cancellationToken).ConfigureAwait(false);
+        var batch = await _repository.GetMaintenanceBatchAsync(manifest.BatchId, cancellationToken).ConfigureAwait(false);
         if (batch is not null)
         {
             await ReplayManifestAsync(batch, manifest, cancellationToken).ConfigureAwait(false);
@@ -492,18 +492,18 @@ public sealed class FontQuarantineManager
     /// <returns><see langword="true" /> when the item advanced through a provable transition.</returns>
     private async Task<bool> ReconcileItemAsync(RecoveringManifest manifest, int index, CancellationToken cancellationToken)
     {
-        long batchId = manifest.Current.BatchId;
-        QuarantineManifestItem item = manifest.Current.Items[index];
+        var batchId = manifest.Current.BatchId;
+        var item = manifest.Current.Items[index];
         if (item.Status is QuarantineItemStatus.Restored or QuarantineItemStatus.Purged || !RecoveryPathsSafe(batchId, item))
         {
             return false;
         }
 
-        IAsyncDisposable lease = await _coordinator.AcquireExclusiveAsync(RecoveryPaths(batchId, item), cancellationToken).ConfigureAwait(false);
+        var lease = await _coordinator.AcquireExclusiveAsync(RecoveryPaths(batchId, item), cancellationToken).ConfigureAwait(false);
         await using var leaseScope = lease.ConfigureAwait(false);
         if (item.Status == QuarantineItemStatus.Restoring)
         {
-            QuarantineManifestItem restored = await ReconcileRestoreItemAsync(batchId, item, cancellationToken).ConfigureAwait(false);
+            var restored = await ReconcileRestoreItemAsync(batchId, item, cancellationToken).ConfigureAwait(false);
             return await manifest.SaveIfChangedAsync(index, restored).ConfigureAwait(false);
         }
 
@@ -526,9 +526,9 @@ public sealed class FontQuarantineManager
             return false;
         }
 
-        bool sourceValid = await MatchesAsync(item.SourcePath, item.Size, item.Sha256, item.ModifiedUtc, cancellationToken).ConfigureAwait(false);
-        bool stagingValid = await MatchesAsync(item.StagingPath, item.Size, item.Sha256, null, cancellationToken).ConfigureAwait(false);
-        bool quarantineValid = await MatchesAsync(item.QuarantinePath, item.Size, item.Sha256, null, cancellationToken).ConfigureAwait(false);
+        var sourceValid = await MatchesAsync(item.SourcePath, item.Size, item.Sha256, item.ModifiedUtc, cancellationToken).ConfigureAwait(false);
+        var stagingValid = await MatchesAsync(item.StagingPath, item.Size, item.Sha256, null, cancellationToken).ConfigureAwait(false);
+        var quarantineValid = await MatchesAsync(item.QuarantinePath, item.Size, item.Sha256, null, cancellationToken).ConfigureAwait(false);
         if (_fileSystem.FileExists(item.StagingPath) && !stagingValid)
         {
             return await manifest.SaveIfChangedAsync(
@@ -540,7 +540,7 @@ public sealed class FontQuarantineManager
                 }).ConfigureAwait(false);
         }
 
-        bool replacementsValid = FaceProofsValid(item) && await ReplacementsMatchAsync(item, cancellationToken).ConfigureAwait(false);
+        var replacementsValid = FaceProofsValid(item) && await ReplacementsMatchAsync(item, cancellationToken).ConfigureAwait(false);
         if (replacementsValid && quarantineValid)
         {
             return await FinishVerifiedQuarantineCopyAsync(manifest, index, cancellationToken).ConfigureAwait(false);
@@ -564,9 +564,9 @@ public sealed class FontQuarantineManager
     /// <returns><see langword="true" /> when the item advanced through a provable transition.</returns>
     private async Task<bool> FinishVerifiedQuarantineCopyAsync(RecoveringManifest manifest, int index, CancellationToken cancellationToken)
     {
-        long batchId = manifest.Current.BatchId;
-        QuarantineManifestItem item = manifest.Current.Items[index];
-        QuarantineManifestItem result = item;
+        var batchId = manifest.Current.BatchId;
+        var item = manifest.Current.Items[index];
+        var result = item;
         if (item.Status != QuarantineItemStatus.Quarantined)
         {
             if (item.Status != QuarantineItemStatus.Promoted)
@@ -574,7 +574,7 @@ public sealed class FontQuarantineManager
                 item = await manifest.SaveAsync(index, item with { Status = QuarantineItemStatus.Promoted, Error = null }).ConfigureAwait(false);
             }
 
-            bool sourceStillValid = await MatchesAsync(item.SourcePath, item.Size, item.Sha256, item.ModifiedUtc, cancellationToken).ConfigureAwait(false);
+            var sourceStillValid = await MatchesAsync(item.SourcePath, item.Size, item.Sha256, item.ModifiedUtc, cancellationToken).ConfigureAwait(false);
             if (!await ReplacementsMatchAsync(item, cancellationToken).ConfigureAwait(false))
             {
                 result = item with
@@ -620,8 +620,8 @@ public sealed class FontQuarantineManager
     /// <returns><see langword="true" /> when the item advanced through a provable transition.</returns>
     private async Task<bool> PromoteVerifiedStagingAsync(RecoveringManifest manifest, int index, CancellationToken cancellationToken)
     {
-        long batchId = manifest.Current.BatchId;
-        QuarantineManifestItem item = manifest.Current.Items[index];
+        var batchId = manifest.Current.BatchId;
+        var item = manifest.Current.Items[index];
         if (!RecoveryPathsSafe(batchId, item))
         {
             return false;
@@ -640,8 +640,8 @@ public sealed class FontQuarantineManager
         }
 
         item = await manifest.SaveAsync(index, item with { Status = QuarantineItemStatus.Promoted, Error = null }).ConfigureAwait(false);
-        bool sourceStillValid = await MatchesAsync(item.SourcePath, item.Size, item.Sha256, item.ModifiedUtc, cancellationToken).ConfigureAwait(false);
-        bool replacementsStillValid = await ReplacementsMatchAsync(item, cancellationToken).ConfigureAwait(false);
+        var sourceStillValid = await MatchesAsync(item.SourcePath, item.Size, item.Sha256, item.ModifiedUtc, cancellationToken).ConfigureAwait(false);
+        var replacementsStillValid = await ReplacementsMatchAsync(item, cancellationToken).ConfigureAwait(false);
         QuarantineManifestItem result;
         if (!sourceStillValid)
         {
@@ -698,7 +698,7 @@ public sealed class FontQuarantineManager
 
     private bool RecoveryPathsSafe(long batchId, QuarantineManifestItem item)
     {
-        FontDirectoryPolicy current = _policy().GetPolicy(item.SourcePath);
+        var current = _policy().GetPolicy(item.SourcePath);
         if ((current & FontDirectoryPolicy.Custom) == 0 || (current & FontDirectoryPolicy.Protected) != 0)
         {
             return false;
@@ -727,7 +727,7 @@ public sealed class FontQuarantineManager
         [
             .. selectedFileIds.Distinct().Order().Select(fileId =>
             {
-                if (!files.TryGetValue(fileId, out FontFileRecord? file))
+                if (!files.TryGetValue(fileId, out var file))
                 {
                     throw new InvalidOperationException($"Selected physical Font File {fileId} is not in the published inventory.");
                 }
@@ -775,8 +775,8 @@ public sealed class FontQuarantineManager
                     throw new InvalidOperationException($"Selected physical Font File {fileId} has no retained replacement.");
                 }
 
-                string itemDirectory = Path.Combine(BatchDirectory(batch.Id), "items");
-                string stem = fileId.ToString("D20", CultureInfo.InvariantCulture);
+                var itemDirectory = Path.Combine(BatchDirectory(batch.Id), "items");
+                var stem = fileId.ToString("D20", CultureInfo.InvariantCulture);
                 return new QuarantineManifestItem
                 {
                     FileId = fileId,
@@ -812,18 +812,18 @@ public sealed class FontQuarantineManager
         IReadOnlyList<FontFileRecord> retainedFiles,
         Dictionary<(long Left, long Right), FontRelationRecord> relations)
     {
-        foreach (FontFileRecord retainedFile in retainedFiles)
+        foreach (var retainedFile in retainedFiles)
         {
-            foreach (FontFaceRecord replacement in retainedFile.Faces)
+            foreach (var replacement in retainedFile.Faces)
             {
                 if (!string.Equals(replacement.Technology, target.Technology, StringComparison.Ordinal))
                 {
                     continue;
                 }
 
-                long left = Math.Min(replacement.Id, target.Id);
-                long right = Math.Max(replacement.Id, target.Id);
-                if (!relations.TryGetValue((left, right), out FontRelationRecord? relation)
+                var left = Math.Min(replacement.Id, target.Id);
+                var right = Math.Max(replacement.Id, target.Id);
+                if (!relations.TryGetValue((left, right), out var relation)
                     || !_automaticRelationshipKinds.Contains(relation.RelationshipKind)
                     || (relation.ReplacementDirection != FontReplacementDirection.Both
                         && !(replacement.Id == left && relation.ReplacementDirection == FontReplacementDirection.LeftReplacesRight)
@@ -851,9 +851,9 @@ public sealed class FontQuarantineManager
         CancellationToken cancellationToken)
     {
         long required = 0;
-        foreach (long fileId in selectedFileIds)
+        foreach (var fileId in selectedFileIds)
         {
-            if (!files.TryGetValue(fileId, out FontFileRecord? file))
+            if (!files.TryGetValue(fileId, out var file))
             {
                 throw new InvalidOperationException($"Selected Font File {fileId} is absent from the published inventory.");
             }
@@ -869,7 +869,7 @@ public sealed class FontQuarantineManager
             return;
         }
 
-        long available = await _fileSystem.GetAvailableSpaceAsync(_quarantineRoot, cancellationToken).ConfigureAwait(false);
+        var available = await _fileSystem.GetAvailableSpaceAsync(_quarantineRoot, cancellationToken).ConfigureAwait(false);
         if (available < required)
         {
             throw new IOException($"Quarantine requires {required} bytes but only {available} bytes are available.");
@@ -883,8 +883,8 @@ public sealed class FontQuarantineManager
         Func<QuarantineManifestItem, Task> persistIntermediateAsync,
         CancellationToken cancellationToken)
     {
-        bool quarantineDestinationExisted = _fileSystem.FileExists(item.QuarantinePath);
-        bool sourceMarkedUnavailable = false;
+        var quarantineDestinationExisted = _fileSystem.FileExists(item.QuarantinePath);
+        var sourceMarkedUnavailable = false;
         IAsyncDisposable? lease = null;
         try
         {
@@ -907,7 +907,7 @@ public sealed class FontQuarantineManager
                 return item with { Status = QuarantineItemStatus.FailedVerification, Error = "The manifest does not prove a direct replacement for every source Face." };
             }
 
-            foreach (QuarantineReplacementEvidence replacement in item.Replacements)
+            foreach (var replacement in item.Replacements)
             {
                 if (!await MatchesAsync(replacement.Path, replacement.Size, replacement.Sha256, null, cancellationToken).ConfigureAwait(false))
                 {
@@ -1013,7 +1013,7 @@ public sealed class FontQuarantineManager
         Exception exception,
         bool mayRemoveFinalCopy)
     {
-        bool sourceValid = await MatchesAsync(item.SourcePath, item.Size, item.Sha256, item.ModifiedUtc, CancellationToken.None).ConfigureAwait(false);
+        var sourceValid = await MatchesAsync(item.SourcePath, item.Size, item.Sha256, item.ModifiedUtc, CancellationToken.None).ConfigureAwait(false);
         if (!sourceValid && !_fileSystem.FileExists(item.SourcePath)
             && await MatchesAsync(item.QuarantinePath, item.Size, item.Sha256, null, CancellationToken.None).ConfigureAwait(false))
         {
@@ -1051,7 +1051,7 @@ public sealed class FontQuarantineManager
             _coordinator.SetPathAvailable(item.SourcePath, true);
         }
 
-        string error = exception is UnauthorizedAccessException
+        var error = exception is UnauthorizedAccessException
             ? "permission-denied: Jellyfin cannot move or remove the source font; check write access to its parent directory."
             : "io-failure: " + exception.Message;
         if (cleanupErrors.Count > 0)
@@ -1071,7 +1071,7 @@ public sealed class FontQuarantineManager
 
         try
         {
-            QuarantineFileEvidence? current = await _fileSystem.ReadEvidenceAsync(item.SourcePath, cancellationToken).ConfigureAwait(false);
+            var current = await _fileSystem.ReadEvidenceAsync(item.SourcePath, cancellationToken).ConfigureAwait(false);
             return current is not null
                 && current.LinkCount == 1
                 && !string.IsNullOrEmpty(item.SourcePhysicalIdentity)
@@ -1103,7 +1103,7 @@ public sealed class FontQuarantineManager
             return true;
         }
 
-        string stagingPath = RestoreStagingPath(batchId, item);
+        var stagingPath = RestoreStagingPath(batchId, item);
         await _fileSystem.CopyAsync(item.QuarantinePath, stagingPath, cancellationToken).ConfigureAwait(false);
         if (!await MatchesAsync(stagingPath, item.Size, item.Sha256, null, cancellationToken).ConfigureAwait(false))
         {
@@ -1131,13 +1131,13 @@ public sealed class FontQuarantineManager
         QuarantineManifestItem item,
         CancellationToken cancellationToken)
     {
-        string stagingPath = RestoreStagingPath(batchId, item);
-        bool sourceExists = _fileSystem.FileExists(item.SourcePath);
-        bool sourceValid = await MatchesAsync(item.SourcePath, item.Size, item.Sha256, null, cancellationToken).ConfigureAwait(false);
-        bool quarantineExists = _fileSystem.FileExists(item.QuarantinePath);
-        bool quarantineValid = await MatchesAsync(item.QuarantinePath, item.Size, item.Sha256, null, cancellationToken).ConfigureAwait(false);
-        bool stagingExists = _fileSystem.FileExists(stagingPath);
-        bool stagingValid = await MatchesAsync(stagingPath, item.Size, item.Sha256, null, cancellationToken).ConfigureAwait(false);
+        var stagingPath = RestoreStagingPath(batchId, item);
+        var sourceExists = _fileSystem.FileExists(item.SourcePath);
+        var sourceValid = await MatchesAsync(item.SourcePath, item.Size, item.Sha256, null, cancellationToken).ConfigureAwait(false);
+        var quarantineExists = _fileSystem.FileExists(item.QuarantinePath);
+        var quarantineValid = await MatchesAsync(item.QuarantinePath, item.Size, item.Sha256, null, cancellationToken).ConfigureAwait(false);
+        var stagingExists = _fileSystem.FileExists(stagingPath);
+        var stagingValid = await MatchesAsync(stagingPath, item.Size, item.Sha256, null, cancellationToken).ConfigureAwait(false);
         if (sourceExists && !sourceValid)
         {
             return item with { Status = QuarantineItemStatus.DestinationOccupied, Error = "The original path became occupied during restore." };
@@ -1226,7 +1226,7 @@ public sealed class FontQuarantineManager
         QuarantineManifestItem item,
         CancellationToken cancellationToken)
     {
-        foreach (QuarantineReplacementEvidence replacement in item.Replacements)
+        foreach (var replacement in item.Replacements)
         {
             if (!await MatchesAsync(replacement.Path, replacement.Size, replacement.Sha256, null, cancellationToken).ConfigureAwait(false))
             {
@@ -1248,9 +1248,9 @@ public sealed class FontQuarantineManager
         HashSet<long> replacementFileIds = [.. item.Replacements.Select(replacement => replacement.FileId)];
         return item.FaceReplacementProofs.All(proof =>
         {
-            long left = Math.Min(proof.ReplacementFaceId, proof.TargetFaceId);
-            long right = Math.Max(proof.ReplacementFaceId, proof.TargetFaceId);
-            bool directionValid = proof.ReplacementDirection == FontReplacementDirection.Both
+            var left = Math.Min(proof.ReplacementFaceId, proof.TargetFaceId);
+            var right = Math.Max(proof.ReplacementFaceId, proof.TargetFaceId);
+            var directionValid = proof.ReplacementDirection == FontReplacementDirection.Both
                 || (proof.ReplacementFaceId == left && proof.ReplacementDirection == FontReplacementDirection.LeftReplacesRight)
                 || (proof.ReplacementFaceId == right && proof.ReplacementDirection == FontReplacementDirection.RightReplacesLeft);
             return replacementFileIds.Contains(proof.ReplacementFileId)
@@ -1273,7 +1273,7 @@ public sealed class FontQuarantineManager
 
     private static string RestoreStagingPath(long batchId, QuarantineManifestItem item)
     {
-        string sourceDirectory = Path.GetDirectoryName(item.SourcePath)
+        var sourceDirectory = Path.GetDirectoryName(item.SourcePath)
             ?? throw new InvalidOperationException("The original path has no parent directory.");
         return Path.Combine(
             sourceDirectory,
@@ -1290,7 +1290,7 @@ public sealed class FontQuarantineManager
         DateTimeOffset? modifiedUtc,
         CancellationToken cancellationToken)
     {
-        QuarantineFileEvidence? current = await _fileSystem.ReadEvidenceAsync(path, cancellationToken).ConfigureAwait(false);
+        var current = await _fileSystem.ReadEvidenceAsync(path, cancellationToken).ConfigureAwait(false);
         return current is not null
             && current.Size == size
             && (!modifiedUtc.HasValue || current.ModifiedUtc == modifiedUtc.Value)
@@ -1299,7 +1299,7 @@ public sealed class FontQuarantineManager
 
     private QuarantineManifestItem Quarantined(QuarantineManifestItem item)
     {
-        DateTimeOffset quarantinedUtc = item.QuarantinedUtc ?? _timeProvider.GetUtcNow();
+        var quarantinedUtc = item.QuarantinedUtc ?? _timeProvider.GetUtcNow();
         return item with
         {
             Status = QuarantineItemStatus.Quarantined,
@@ -1327,14 +1327,14 @@ public sealed class FontQuarantineManager
     private Task ReplayManifestAsync(MaintenanceBatch batch, QuarantineManifest manifest, CancellationToken cancellationToken)
     {
         // The manifest can be ahead of SQLite after an interrupted write, including for terminal items.
-        Dictionary<long, QuarantineItemRecord> stored = batch.Items.ToDictionary(item => item.FileId);
+        var stored = batch.Items.ToDictionary(item => item.FileId);
         QuarantineItemRecord[] changed =
         [
             .. manifest.Items.Select(item => ToRecord(batch.Id, item)).Where(item =>
-                !stored.TryGetValue(item.FileId, out QuarantineItemRecord? previous)
+                !stored.TryGetValue(item.FileId, out var previous)
                 || !MatchesProjection(previous, item))
         ];
-        MaintenanceBatch next = WithManifestSummary(batch, manifest);
+        var next = WithManifestSummary(batch, manifest);
         return changed.Length == 0 && next.SummaryJson == batch.SummaryJson
             ? Task.CompletedTask
             : _repository.UpdateMaintenanceBatchAsync(next with { Items = changed }, cancellationToken);
@@ -1342,7 +1342,7 @@ public sealed class FontQuarantineManager
 
     private static bool MatchesProjection(QuarantineItemRecord stored, QuarantineItemRecord manifestItem)
     {
-        QuarantineItemRecord projection = stored with { Id = manifestItem.Id, Sha256 = manifestItem.Sha256 };
+        var projection = stored with { Id = manifestItem.Id, Sha256 = manifestItem.Sha256 };
         return projection == manifestItem && stored.Sha256.Span.SequenceEqual(manifestItem.Sha256.Span);
     }
 
@@ -1377,8 +1377,8 @@ public sealed class FontQuarantineManager
 
     private static MaintenanceBatch WithManifestSummary(MaintenanceBatch batch, QuarantineManifest manifest)
     {
-        int quarantined = manifest.Items.Count(item => item.Status == QuarantineItemStatus.Quarantined);
-        string summary = JsonSerializer.Serialize(
+        var quarantined = manifest.Items.Count(item => item.Status == QuarantineItemStatus.Quarantined);
+        var summary = JsonSerializer.Serialize(
             new
             {
                 items = manifest.Items.Count,

@@ -20,7 +20,7 @@ public class MappingFingerprintBenchmarks
     [GlobalSetup]
     public void Setup()
     {
-        byte[] name = new byte[20];
+        var name = new byte[20];
         BinaryPrimitives.WriteUInt16BigEndian(name.AsSpan(2), 1);
         BinaryPrimitives.WriteUInt16BigEndian(name.AsSpan(4), 18);
         BinaryPrimitives.WriteUInt16BigEndian(name.AsSpan(6), 3);
@@ -28,7 +28,7 @@ public class MappingFingerprintBenchmarks
         BinaryPrimitives.WriteUInt16BigEndian(name.AsSpan(12), 1);
         BinaryPrimitives.WriteUInt16BigEndian(name.AsSpan(14), 2);
         name[19] = (byte)'A';
-        byte[] cmap = new byte[40];
+        var cmap = new byte[40];
         BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(2), 1);
         BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(4), 3);
         BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(6), 10);
@@ -41,7 +41,7 @@ public class MappingFingerprintBenchmarks
         var tables = new Dictionary<uint, OpenTypeTable>();
         foreach (var entry in new[] { (Tag: "name", Data: name), (Tag: "cmap", Data: cmap) })
         {
-            uint tag = OpenTypeTag.FromString(entry.Tag);
+            var tag = OpenTypeTag.FromString(entry.Tag);
             tables.Add(tag, new OpenTypeTable(tag, 0, 0, entry.Data.Length, entry.Data));
         }
 

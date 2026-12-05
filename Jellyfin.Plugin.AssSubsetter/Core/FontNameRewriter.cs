@@ -43,32 +43,32 @@ public static class FontNameRewriter
 
         // Parse the offset table (font directory)
         // sfVersion (4 bytes) | numTables (2) | searchRange (2) | entrySelector (2) | rangeShift (2)
-        int sfVersion = BinaryPrimitives.ReadInt32BigEndian(fontData.AsSpan(0, 4));
+        var sfVersion = BinaryPrimitives.ReadInt32BigEndian(fontData.AsSpan(0, 4));
 
         // Accept TrueType (0x00010000 or 'true') and OpenType ('OTTO')
-        bool isTrueType = sfVersion == 0x00010000 || sfVersion == 0x74727565; // 'true'
-        bool isOpenType = sfVersion == 0x4F54544F; // 'OTTO'
+        var isTrueType = sfVersion == 0x00010000 || sfVersion == 0x74727565; // 'true'
+        var isOpenType = sfVersion == 0x4F54544F; // 'OTTO'
         if (!isTrueType && !isOpenType)
         {
             return null;
         }
 
-        ushort numTables = BinaryPrimitives.ReadUInt16BigEndian(fontData.AsSpan(4, 2));
+        var numTables = BinaryPrimitives.ReadUInt16BigEndian(fontData.AsSpan(4, 2));
 
         // Find the 'name' table in the table directory
-        int nameTableOffset = -1;
-        int nameTableLength = -1;
-        int nameTableDirEntryOffset = -1;
+        var nameTableOffset = -1;
+        var nameTableLength = -1;
+        var nameTableDirEntryOffset = -1;
 
-        for (int i = 0; i < numTables; i++)
+        for (var i = 0; i < numTables; i++)
         {
-            int dirOffset = 12 + (i * 16);
+            var dirOffset = 12 + (i * 16);
             if (dirOffset + 16 > fontData.Length)
             {
                 return null;
             }
 
-            uint tag = BinaryPrimitives.ReadUInt32BigEndian(fontData.AsSpan(dirOffset, 4));
+            var tag = BinaryPrimitives.ReadUInt32BigEndian(fontData.AsSpan(dirOffset, 4));
             if (tag == NameTag)
             {
                 nameTableDirEntryOffset = dirOffset;
@@ -91,8 +91,8 @@ public static class FontNameRewriter
             return null;
         }
 
-        ushort nameCount = BinaryPrimitives.ReadUInt16BigEndian(nameSpan.Slice(2, 2));
-        ushort storageOffset = BinaryPrimitives.ReadUInt16BigEndian(nameSpan.Slice(4, 2));
+        var nameCount = BinaryPrimitives.ReadUInt16BigEndian(nameSpan.Slice(2, 2));
+        var storageOffset = BinaryPrimitives.ReadUInt16BigEndian(nameSpan.Slice(4, 2));
 
         ArgumentNullException.ThrowIfNull(newFamilyName);
 
@@ -100,23 +100,23 @@ public static class FontNameRewriter
         var newRecords = new List<NameRecord>();
         var newStringData = new List<byte>();
 
-        for (int i = 0; i < nameCount; i++)
+        for (var i = 0; i < nameCount; i++)
         {
-            int recordOffset = 6 + (i * 12);
+            var recordOffset = 6 + (i * 12);
             if (recordOffset + 12 > nameSpan.Length)
             {
                 break;
             }
 
-            ushort platformId = BinaryPrimitives.ReadUInt16BigEndian(nameSpan.Slice(recordOffset, 2));
-            ushort encodingId = BinaryPrimitives.ReadUInt16BigEndian(nameSpan.Slice(recordOffset + 2, 2));
-            ushort languageId = BinaryPrimitives.ReadUInt16BigEndian(nameSpan.Slice(recordOffset + 4, 2));
-            ushort nameId = BinaryPrimitives.ReadUInt16BigEndian(nameSpan.Slice(recordOffset + 6, 2));
-            ushort length = BinaryPrimitives.ReadUInt16BigEndian(nameSpan.Slice(recordOffset + 8, 2));
-            ushort offset = BinaryPrimitives.ReadUInt16BigEndian(nameSpan.Slice(recordOffset + 10, 2));
+            var platformId = BinaryPrimitives.ReadUInt16BigEndian(nameSpan.Slice(recordOffset, 2));
+            var encodingId = BinaryPrimitives.ReadUInt16BigEndian(nameSpan.Slice(recordOffset + 2, 2));
+            var languageId = BinaryPrimitives.ReadUInt16BigEndian(nameSpan.Slice(recordOffset + 4, 2));
+            var nameId = BinaryPrimitives.ReadUInt16BigEndian(nameSpan.Slice(recordOffset + 6, 2));
+            var length = BinaryPrimitives.ReadUInt16BigEndian(nameSpan.Slice(recordOffset + 8, 2));
+            var offset = BinaryPrimitives.ReadUInt16BigEndian(nameSpan.Slice(recordOffset + 10, 2));
 
             byte[] stringBytes;
-            bool isTargetNameId = Array.IndexOf(_targetNameIds, nameId) >= 0;
+            var isTargetNameId = Array.IndexOf(_targetNameIds, nameId) >= 0;
 
             if (isTargetNameId)
             {
@@ -126,11 +126,11 @@ public static class FontNameRewriter
             else
             {
                 // Keep original string data
-                int srcStart = storageOffset + offset;
+                var srcStart = storageOffset + offset;
                 stringBytes = srcStart + length <= nameSpan.Length ? [.. nameSpan.Slice(srcStart, length)] : [];
             }
 
-            ushort newOffset = (ushort)newStringData.Count;
+            var newOffset = (ushort)newStringData.Count;
             newRecords.Add(new NameRecord
             {
                 _platformId = platformId,
@@ -144,20 +144,20 @@ public static class FontNameRewriter
         }
 
         // Build the new name table
-        int newNameTableSize = 6 + (newRecords.Count * 12) + newStringData.Count;
+        var newNameTableSize = 6 + (newRecords.Count * 12) + newStringData.Count;
         var newNameTable = new byte[newNameTableSize];
         var newNameSpan = newNameTable.AsSpan();
 
         // Header
         BinaryPrimitives.WriteUInt16BigEndian(newNameSpan[..2], 0); // format
         BinaryPrimitives.WriteUInt16BigEndian(newNameSpan.Slice(2, 2), (ushort)newRecords.Count);
-        ushort newStorageOffset = (ushort)(6 + (newRecords.Count * 12));
+        var newStorageOffset = (ushort)(6 + (newRecords.Count * 12));
         BinaryPrimitives.WriteUInt16BigEndian(newNameSpan.Slice(4, 2), newStorageOffset);
 
         // Records
-        for (int i = 0; i < newRecords.Count; i++)
+        for (var i = 0; i < newRecords.Count; i++)
         {
-            int recOff = 6 + (i * 12);
+            var recOff = 6 + (i * 12);
             var rec = newRecords[i];
             BinaryPrimitives.WriteUInt16BigEndian(newNameSpan.Slice(recOff, 2), rec._platformId);
             BinaryPrimitives.WriteUInt16BigEndian(newNameSpan.Slice(recOff + 2, 2), rec._encodingId);
@@ -179,7 +179,7 @@ public static class FontNameRewriter
         if (isPostScript)
         {
             // PostScript names must be ASCII, no spaces, max 63 chars
-            string psName = text.Replace(" ", string.Empty, StringComparison.Ordinal);
+            var psName = text.Replace(" ", string.Empty, StringComparison.Ordinal);
             if (platformId == 3 && (encodingId == 1 || encodingId == 10))
             {
                 return Encoding.BigEndianUnicode.GetBytes(psName);
@@ -213,12 +213,12 @@ public static class FontNameRewriter
         ushort numTables)
     {
         // Pad old and new name tables to 4-byte boundaries
-        int oldPaddedLen = (oldNameTableLength + 3) & ~3;
-        int newPaddedLen = (newNameTable.Length + 3) & ~3;
-        int sizeDelta = newPaddedLen - oldPaddedLen;
+        var oldPaddedLen = (oldNameTableLength + 3) & ~3;
+        var newPaddedLen = (newNameTable.Length + 3) & ~3;
+        var sizeDelta = newPaddedLen - oldPaddedLen;
 
         // Build the new font
-        byte[] newFont = new byte[originalFont.Length + sizeDelta];
+        var newFont = new byte[originalFont.Length + sizeDelta];
 
         // Copy everything before the name table
         Array.Copy(originalFont, 0, newFont, 0, oldNameTableOffset);
@@ -226,13 +226,13 @@ public static class FontNameRewriter
         // Copy new name table (with padding)
         Array.Copy(newNameTable, 0, newFont, oldNameTableOffset, newNameTable.Length);
         // Zero-fill padding
-        for (int i = newNameTable.Length; i < newPaddedLen; i++)
+        for (var i = newNameTable.Length; i < newPaddedLen; i++)
         {
             newFont[oldNameTableOffset + i] = 0;
         }
 
         // Copy everything after the old name table
-        int afterOldNameTable = oldNameTableOffset + oldPaddedLen;
+        var afterOldNameTable = oldNameTableOffset + oldPaddedLen;
         if (afterOldNameTable < originalFont.Length)
         {
             Array.Copy(originalFont, afterOldNameTable, newFont, oldNameTableOffset + newPaddedLen, originalFont.Length - afterOldNameTable);
@@ -242,17 +242,17 @@ public static class FontNameRewriter
         BinaryPrimitives.WriteUInt32BigEndian(newFont.AsSpan(nameTableDirEntryOffset + 12, 4), (uint)newNameTable.Length);
 
         // Update the checksum for the name table entry
-        uint newChecksum = CalcTableChecksum(newFont, oldNameTableOffset, newPaddedLen);
+        var newChecksum = CalcTableChecksum(newFont, oldNameTableOffset, newPaddedLen);
         BinaryPrimitives.WriteUInt32BigEndian(newFont.AsSpan(nameTableDirEntryOffset + 4, 4), newChecksum);
 
         // Update offsets for all tables that come after the name table
-        for (int i = 0; i < numTables; i++)
+        for (var i = 0; i < numTables; i++)
         {
-            int dirOffset = 12 + (i * 16);
-            uint tableOffset = BinaryPrimitives.ReadUInt32BigEndian(newFont.AsSpan(dirOffset + 8, 4));
+            var dirOffset = 12 + (i * 16);
+            var tableOffset = BinaryPrimitives.ReadUInt32BigEndian(newFont.AsSpan(dirOffset + 8, 4));
             if (tableOffset > (uint)oldNameTableOffset)
             {
-                uint adjusted = (uint)((int)tableOffset + sizeDelta);
+                var adjusted = (uint)((int)tableOffset + sizeDelta);
                 BinaryPrimitives.WriteUInt32BigEndian(newFont.AsSpan(dirOffset + 8, 4), adjusted);
             }
         }
@@ -260,21 +260,21 @@ public static class FontNameRewriter
         // Recalculate checksums for tables whose offset changed
         if (sizeDelta != 0)
         {
-            for (int i = 0; i < numTables; i++)
+            for (var i = 0; i < numTables; i++)
             {
-                int dirOffset = 12 + (i * 16);
-                uint tag = BinaryPrimitives.ReadUInt32BigEndian(newFont.AsSpan(dirOffset, 4));
+                var dirOffset = 12 + (i * 16);
+                var tag = BinaryPrimitives.ReadUInt32BigEndian(newFont.AsSpan(dirOffset, 4));
                 if (tag == NameTag)
                 {
                     continue; // Already updated
                 }
 
-                uint tblOffset = BinaryPrimitives.ReadUInt32BigEndian(newFont.AsSpan(dirOffset + 8, 4));
-                uint tblLength = BinaryPrimitives.ReadUInt32BigEndian(newFont.AsSpan(dirOffset + 12, 4));
+                var tblOffset = BinaryPrimitives.ReadUInt32BigEndian(newFont.AsSpan(dirOffset + 8, 4));
+                var tblLength = BinaryPrimitives.ReadUInt32BigEndian(newFont.AsSpan(dirOffset + 12, 4));
 
                 if ((int)tblOffset > oldNameTableOffset && tblOffset + tblLength <= (uint)newFont.Length)
                 {
-                    uint chk = CalcTableChecksum(newFont, (int)tblOffset, (int)((tblLength + 3) & ~3));
+                    var chk = CalcTableChecksum(newFont, (int)tblOffset, (int)((tblLength + 3) & ~3));
                     BinaryPrimitives.WriteUInt32BigEndian(newFont.AsSpan(dirOffset + 4, 4), chk);
                 }
             }
@@ -286,19 +286,19 @@ public static class FontNameRewriter
     private static uint CalcTableChecksum(byte[] data, int offset, int length)
     {
         uint sum = 0;
-        int end = Math.Min(offset + length, data.Length);
-        for (int i = offset; i + 3 < end; i += 4)
+        var end = Math.Min(offset + length, data.Length);
+        for (var i = offset; i + 3 < end; i += 4)
         {
             sum += BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(i, 4));
         }
 
         // Handle remaining bytes (if length not multiple of 4)
-        int remaining = end - (((end - offset) / 4 * 4) + offset);
+        var remaining = end - (((end - offset) / 4 * 4) + offset);
         if (remaining > 0)
         {
-            int lastStart = end - remaining;
+            var lastStart = end - remaining;
             uint val = 0;
-            for (int i = 0; i < remaining; i++)
+            for (var i = 0; i < remaining; i++)
             {
                 val |= (uint)data[lastStart + i] << (24 - (i * 8));
             }

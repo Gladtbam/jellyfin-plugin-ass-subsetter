@@ -20,9 +20,9 @@ public class CandidateGenerationBenchmarks
     {
         _faces = SyntheticInventory.CreateEvidence();
         _duplicateFaces = new FontFaceEvidence[2_000];
-        for (int index = 0; index < _duplicateFaces.Length; index++)
+        for (var index = 0; index < _duplicateFaces.Length; index++)
         {
-            FontFaceEvidence template = _faces[index / 200];
+            var template = _faces[index / 200];
             _duplicateFaces[index] = template with
             {
                 FaceId = index + 1,

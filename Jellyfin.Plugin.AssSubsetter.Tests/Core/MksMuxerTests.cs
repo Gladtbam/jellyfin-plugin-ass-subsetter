@@ -23,7 +23,7 @@ public sealed class MksMuxerTests : IDisposable
             new SubsetFontAttachment("C.otf", "font/otf", [2])
         };
 
-        IReadOnlyList<string> args = MksMuxer.BuildArguments(
+        var args = MksMuxer.BuildArguments(
             "C:\\work dir\\sub.ass",
             ["C:\\work dir\\A B.ttf", "C:\\work dir\\C.otf"],
             fonts,
@@ -44,7 +44,7 @@ public sealed class MksMuxerTests : IDisposable
     [Fact]
     public async Task MuxAsync_ShouldPromoteNonEmptyOutput_WhenRunnerSucceeds()
     {
-        string output = Path.Join(_tempPath, "subtitle.mks");
+        var output = Path.Join(_tempPath, "subtitle.mks");
         var artifact = CreateArtifact();
         var muxer = CreateMuxer(async (startInfo, token) =>
         {
@@ -52,7 +52,7 @@ public sealed class MksMuxerTests : IDisposable
             return 0;
         });
 
-        bool result = await muxer.MuxAsync(artifact, output, TestContext.Current.CancellationToken);
+        var result = await muxer.MuxAsync(artifact, output, TestContext.Current.CancellationToken);
 
         Assert.True(result);
         Assert.Equal("mks-data", await File.ReadAllTextAsync(output, TestContext.Current.CancellationToken));
@@ -62,14 +62,14 @@ public sealed class MksMuxerTests : IDisposable
     [Fact]
     public async Task MuxAsync_ShouldNotPromoteOutput_WhenRunnerFails()
     {
-        string output = Path.Join(_tempPath, "subtitle.mks");
+        var output = Path.Join(_tempPath, "subtitle.mks");
         var muxer = CreateMuxer(async (startInfo, token) =>
         {
             await File.WriteAllTextAsync(startInfo.ArgumentList[^1], "partial-data", token);
             return 1;
         });
 
-        bool result = await muxer.MuxAsync(CreateArtifact(), output, TestContext.Current.CancellationToken);
+        var result = await muxer.MuxAsync(CreateArtifact(), output, TestContext.Current.CancellationToken);
 
         Assert.False(result);
         Assert.False(File.Exists(output));
@@ -79,10 +79,10 @@ public sealed class MksMuxerTests : IDisposable
     [Fact]
     public async Task MuxAsync_ShouldCleanUp_WhenCancelled()
     {
-        string output = Path.Join(_tempPath, "subtitle.mks");
+        var output = Path.Join(_tempPath, "subtitle.mks");
         var muxer = CreateMuxer((_, token) => Task.FromCanceled<int>(new CancellationToken(true)));
 
-        bool result = await muxer.MuxAsync(CreateArtifact(), output, new CancellationToken(true));
+        var result = await muxer.MuxAsync(CreateArtifact(), output, new CancellationToken(true));
 
         Assert.False(result);
         Assert.False(File.Exists(output));
@@ -108,7 +108,7 @@ public sealed class MksMuxerTests : IDisposable
         {
             arguments = [.. startInfo.ArgumentList];
             assContent = await File.ReadAllTextAsync(arguments[Array.IndexOf(arguments, "-i") + 1], token);
-            for (int index = 0; index < arguments.Length; index++)
+            for (var index = 0; index < arguments.Length; index++)
             {
                 if (arguments[index] == "-attach")
                 {
@@ -125,10 +125,10 @@ public sealed class MksMuxerTests : IDisposable
         Assert.Equal(artifact.AssContent, assContent);
         Assert.Equal(2, paths.Distinct(StringComparer.OrdinalIgnoreCase).Count());
         Assert.Equal(2, payloads.Count);
-        for (int index = 0; index < artifact.Fonts.Count; index++)
+        for (var index = 0; index < artifact.Fonts.Count; index++)
         {
             Assert.Equal(artifact.Fonts[index].Data, payloads[index]);
-            int metadataIndex = Array.IndexOf(arguments, $"-metadata:s:t:{index}");
+            var metadataIndex = Array.IndexOf(arguments, $"-metadata:s:t:{index}");
             Assert.True(metadataIndex >= 0);
             Assert.Equal($"filename={artifact.Fonts[index].FileName}", arguments[metadataIndex + 1]);
             Assert.Equal($"-metadata:s:t:{index}", arguments[metadataIndex + 2]);

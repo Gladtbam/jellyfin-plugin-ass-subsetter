@@ -44,8 +44,8 @@ public sealed class FontRenamePlanner
         ArgumentNullException.ThrowIfNull(files);
         ArgumentNullException.ThrowIfNull(quarantineCandidateFileIds);
         ArgumentNullException.ThrowIfNull(policy);
-        FontNamingCompilation fileProgram = FontNamingTemplate.Compile(rules.FileNameTemplate, FontTemplateKind.FileName);
-        FontNamingCompilation folderProgram = FontNamingTemplate.Compile(rules.FolderTemplate, FontTemplateKind.Folder);
+        var fileProgram = FontNamingTemplate.Compile(rules.FileNameTemplate, FontTemplateKind.FileName);
+        var folderProgram = FontNamingTemplate.Compile(rules.FolderTemplate, FontTemplateKind.Folder);
         if (rules.FormatVersion != FontNamingRules.CurrentFormatVersion || fileProgram.Program is null || folderProgram.Program is null)
         {
             throw new ArgumentException("Invalid font naming rules.", nameof(rules));
@@ -54,11 +54,11 @@ public sealed class FontRenamePlanner
         var directories = _directories.CreatePreviewScope();
         var items = new Dictionary<long, FontRenameCandidate>();
         var proposals = new List<Proposal>();
-        foreach (FontFileRecord file in files)
+        foreach (var file in files)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            string? root = policy.GetOwningCustomRoot(file.Path);
-            string? reason = root is null || (file.DirectoryPolicy & FontDirectoryPolicy.Protected) != 0
+            var root = policy.GetOwningCustomRoot(file.Path);
+            var reason = root is null || (file.DirectoryPolicy & FontDirectoryPolicy.Protected) != 0
                 ? "protected-or-not-custom"
                 : file.Health != FontFileHealth.Healthy || file.Faces.Count == 0 || file.LinkKind != FontLinkKind.None || file.PathAliases.Count != 0
                     ? "unclassifiable-or-link"
@@ -71,8 +71,8 @@ public sealed class FontRenamePlanner
             }
 
             var fields = FontNamingFieldResolver.Resolve(file);
-            FontTemplateResult name = FontNamingTemplate.Expand(fileProgram.Program, fields);
-            FontTemplateResult folder = FontNamingTemplate.Expand(folderProgram.Program, fields);
+            var name = FontNamingTemplate.Expand(fileProgram.Program, fields);
+            var folder = FontNamingTemplate.Expand(folderProgram.Program, fields);
             item = item with
             {
                 NamingEvidence = new([.. name.Evidence.Fields.Concat(folder.Evidence.Fields).Concat(fields.Get("version").Evidence).Distinct()], [.. name.Evidence.Selections.Concat(folder.Evidence.Selections).Distinct()]),
@@ -84,7 +84,7 @@ public sealed class FontRenamePlanner
                 continue;
             }
 
-            string parent = folder.PreserveSourceDirectory ? Path.GetDirectoryName(file.Path)! : folder.Components.Aggregate(root!, Path.Combine);
+            var parent = folder.PreserveSourceDirectory ? Path.GetDirectoryName(file.Path)! : folder.Components.Aggregate(root!, Path.Combine);
             if (!FontPathComparison.IsWithin(parent, root!))
             {
                 items[file.Id] = item with { SkipReason = "outside-source-root" };
@@ -103,7 +103,7 @@ public sealed class FontRenamePlanner
                 continue;
             }
 
-            string extension = Path.GetExtension(file.Path).ToLowerInvariant();
+            var extension = Path.GetExtension(file.Path).ToLowerInvariant();
             if (extension is not ".ttf" and not ".otf" and not ".ttc" and not ".otc")
             {
                 items[file.Id] = item with { SkipReason = "unsupported-container" };
@@ -116,15 +116,15 @@ public sealed class FontRenamePlanner
                 continue;
             }
 
-            FontRenameDirectoryProbe probe = directories.Probe(file.Path, root!, parent);
+            var probe = directories.Probe(file.Path, root!, parent);
             if (!probe.IsSafe || !probe.IsSameFileSystem)
             {
                 items[file.Id] = item with { SkipReason = probe.Error ?? "different-filesystem" };
                 continue;
             }
 
-            string stem = name.Components.Single();
-            string? candidate = Bound(parent, stem, name.ProtectedSuffix, extension, null);
+            var stem = name.Components.Single();
+            var candidate = Bound(parent, stem, name.ProtectedSuffix, extension, null);
             if (candidate is null)
             {
                 items[file.Id] = item with { SkipReason = "path-too-long-or-unsafe-name" };
@@ -161,7 +161,7 @@ public sealed class FontRenamePlanner
         {
             cancellationToken.ThrowIfCancellationRequested();
             var fingerprint = proposal.Fields.Get("fingerprint");
-            string? candidate = fingerprint.BlocksWhenReferenced ? null : Bound(proposal.Parent, proposal.Stem, proposal.ProtectedSuffix, proposal.Extension, fingerprint.Text);
+            var candidate = fingerprint.BlocksWhenReferenced ? null : Bound(proposal.Parent, proposal.Stem, proposal.ProtectedSuffix, proposal.Extension, fingerprint.Text);
             if (candidate is not null && FontPathComparison.Comparer.Equals(candidate, items[proposal.FileId].File.Path))
             {
                 fingerprintOwners.Add(proposal.FileId, (proposal, candidate, fingerprint.Text));
@@ -169,7 +169,7 @@ public sealed class FontRenamePlanner
         }
 
         var ownersToReserve = new Queue<long>(fingerprintOwners.Keys.Where(id => baseWinners[fingerprintOwners[id].Proposal.BasePath].FileId != id));
-        while (ownersToReserve.TryDequeue(out long id))
+        while (ownersToReserve.TryDequeue(out var id))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var owner = fingerprintOwners[id];
@@ -206,7 +206,7 @@ public sealed class FontRenamePlanner
                 continue;
             }
 
-            string? candidate = Bound(proposal.Parent, proposal.Stem, proposal.ProtectedSuffix, proposal.Extension, fingerprint.Text);
+            var candidate = Bound(proposal.Parent, proposal.Stem, proposal.ProtectedSuffix, proposal.Extension, fingerprint.Text);
             if (candidate is null)
             {
                 items[proposal.FileId] = items[proposal.FileId] with { SkipReason = "path-too-long-or-unsafe-name" };
@@ -220,7 +220,7 @@ public sealed class FontRenamePlanner
         foreach (var collision in collisions.OrderByDescending(collision => FontPathComparison.Comparer.Equals(collision.Path, items[collision.Proposal.FileId].File.Path)))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            long id = collision.Proposal.FileId;
+            var id = collision.Proposal.FileId;
             if (occupied.TryAdd(collision.Path, id))
             {
                 assigned.Add(id, (collision.Path, collision.Fingerprint));
@@ -235,10 +235,10 @@ public sealed class FontRenamePlanner
         {
             cancellationToken.ThrowIfCancellationRequested();
             var item = items[assignment.Key];
-            string candidate = assignment.Value.Path;
-            bool self = FontPathComparison.Comparer.Equals(candidate, item.File.Path);
-            bool knownOther = knownPaths.TryGetValue(candidate, out long[]? owners) && owners.Any(id => id != item.File.Id);
-            string? reason = (File.Exists(candidate) || Directory.Exists(candidate) || knownOther) && !self
+            var candidate = assignment.Value.Path;
+            var self = FontPathComparison.Comparer.Equals(candidate, item.File.Path);
+            var knownOther = knownPaths.TryGetValue(candidate, out var owners) && owners.Any(id => id != item.File.Id);
+            var reason = (File.Exists(candidate) || Directory.Exists(candidate) || knownOther) && !self
                 ? "target-occupied"
                 : string.Equals(item.File.Path, candidate, StringComparison.Ordinal) ? "already-normalized" : null;
             items[assignment.Key] = item with
@@ -257,22 +257,22 @@ public sealed class FontRenamePlanner
 
     private static string? Bound(string parent, string stem, string protectedSuffix, string extension, string? fingerprint)
     {
-        int budget = GetBudget(parent);
-        string collisionSuffix = fingerprint is null ? string.Empty : "-" + fingerprint;
+        var budget = GetBudget(parent);
+        var collisionSuffix = fingerprint is null ? string.Empty : "-" + fingerprint;
         if (Encoding.UTF8.GetByteCount(stem + collisionSuffix + extension) <= budget)
         {
             return Path.Combine(parent, stem + collisionSuffix + extension);
         }
 
-        string suffix = protectedSuffix + collisionSuffix;
+        var suffix = protectedSuffix + collisionSuffix;
         if (budget <= Encoding.UTF8.GetByteCount(extension + suffix))
         {
             return null;
         }
 
-        string body = stem[..(stem.Length - protectedSuffix.Length)];
-        string bounded = FilenameSanitizer.LimitPath(body, extension, suffix, budget);
-        string boundedStem = Path.GetFileNameWithoutExtension(bounded);
+        var body = stem[..(stem.Length - protectedSuffix.Length)];
+        var bounded = FilenameSanitizer.LimitPath(body, extension, suffix, budget);
+        var boundedStem = Path.GetFileNameWithoutExtension(bounded);
         if (boundedStem.Length <= suffix.Length || !FontNamingComponent.IsSafe(boundedStem) || Encoding.UTF8.GetByteCount(bounded) > budget)
         {
             return null;

@@ -10,12 +10,12 @@ public sealed class FontFingerprintBuilderTests
     [InlineData(20000, true)]
     public void BuildFace_ShouldPreserveCanonicalMappingByteFormat(int count, bool variations)
     {
-        byte[] bytes = TestFontBuilder.Sfnt().WithName("Mapping")
+        var bytes = TestFontBuilder.Sfnt().WithName("Mapping")
             .WithCmapFormat12And14(0, (uint)(count - 1), 0xfe0f).Build();
-        OpenTypeFace face = OpenTypeFontReader.Read(bytes).Faces[0];
+        var face = OpenTypeFontReader.Read(bytes).Faces[0];
         if (variations)
         {
-            byte[] cmap = new byte[86];
+            var cmap = new byte[86];
             face.Tables[OpenTypeTag.FromString("cmap")].Data.Span.CopyTo(cmap);
             System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(cmap.AsSpan(50), 38);
             System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(cmap.AsSpan(61), 21);
@@ -50,13 +50,13 @@ public sealed class FontFingerprintBuilderTests
 
         writer.Write(1); // One variation selector.
         writer.Write(0xfe0fU);
-        byte[] canonical = stream.ToArray();
-        byte[] hashInput = new byte[8 + canonical.Length];
+        var canonical = stream.ToArray();
+        var hashInput = new byte[8 + canonical.Length];
         "cmap"u8.CopyTo(hashInput);
         System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(hashInput.AsSpan(4), canonical.Length);
         canonical.CopyTo(hashInput, 8);
 
-        FontFaceFingerprints result = FontFingerprintBuilder.BuildFace(face);
+        var result = FontFingerprintBuilder.BuildFace(face);
 
         Assert.True(result.IsSemanticEvidenceComplete);
         Assert.Equal(System.Security.Cryptography.SHA256.HashData(hashInput), result.SemanticFingerprints[FontSemanticGroup.Mapping].ToArray());
@@ -65,13 +65,13 @@ public sealed class FontFingerprintBuilderTests
     [Fact]
     public void BuildFace_ShouldNotAllocateInProportionToUnmodifiedTableSize()
     {
-        byte[] bytes = TestFontBuilder.Sfnt().WithTable("GPOS", new byte[1024 * 1024]).Build();
-        OpenTypeFace face = OpenTypeFontReader.Read(bytes).Faces[0];
-        FontFaceFingerprints expected = FontFingerprintBuilder.BuildFace(face);
+        var bytes = TestFontBuilder.Sfnt().WithTable("GPOS", new byte[1024 * 1024]).Build();
+        var face = OpenTypeFontReader.Read(bytes).Faces[0];
+        var expected = FontFingerprintBuilder.BuildFace(face);
 
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        FontFaceFingerprints actual = FontFingerprintBuilder.BuildFace(face);
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var actual = FontFingerprintBuilder.BuildFace(face);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         Assert.Equal(expected.StrictFingerprint.ToArray(), actual.StrictFingerprint.ToArray());
         Assert.Equal(actual.StrictFingerprint.ToArray(), actual.SemanticFingerprints[FontSemanticGroup.Layout].ToArray());
@@ -81,13 +81,13 @@ public sealed class FontFingerprintBuilderTests
     [Fact]
     public void BuildFace_ShouldPreserveInputWhenNormalizingMetadata()
     {
-        byte[] bytes = TestFontBuilder.Sfnt().WithHead(123)
+        var bytes = TestFontBuilder.Sfnt().WithHead(123)
             .WithStyleMetadata(400, 5, false, false).WithName("Example").Build();
         byte[] original = [.. bytes];
-        OpenTypeFace face = OpenTypeFontReader.Read(bytes).Faces[0];
+        var face = OpenTypeFontReader.Read(bytes).Faces[0];
 
-        FontFaceFingerprints first = FontFingerprintBuilder.BuildFace(face);
-        FontFaceFingerprints second = FontFingerprintBuilder.BuildFace(face);
+        var first = FontFingerprintBuilder.BuildFace(face);
+        var second = FontFingerprintBuilder.BuildFace(face);
 
         Assert.Equal(original, bytes);
         Assert.Equal(first.StrictFingerprint.ToArray(), second.StrictFingerprint.ToArray());
@@ -100,11 +100,11 @@ public sealed class FontFingerprintBuilderTests
     [Fact]
     public void BuildFace_ShouldIgnoreContainerOffsetsAndHeadChecksumAdjustment()
     {
-        byte[] first = TestFontBuilder.Sfnt().WithHead(1).WithName("Example").Build();
-        byte[] second = TestFontBuilder.Sfnt().WithHead(9).WithName("Example").PadTablesBy(32).Build();
+        var first = TestFontBuilder.Sfnt().WithHead(1).WithName("Example").Build();
+        var second = TestFontBuilder.Sfnt().WithHead(9).WithName("Example").PadTablesBy(32).Build();
 
-        FontFaceFingerprints firstFingerprint = FontFingerprintBuilder.BuildFace(OpenTypeFontReader.Read(first).Faces[0]);
-        FontFaceFingerprints secondFingerprint = FontFingerprintBuilder.BuildFace(OpenTypeFontReader.Read(second).Faces[0]);
+        var firstFingerprint = FontFingerprintBuilder.BuildFace(OpenTypeFontReader.Read(first).Faces[0]);
+        var secondFingerprint = FontFingerprintBuilder.BuildFace(OpenTypeFontReader.Read(second).Faces[0]);
 
         Assert.Equal(firstFingerprint.StrictFingerprint.ToArray(), secondFingerprint.StrictFingerprint.ToArray());
     }
@@ -112,11 +112,11 @@ public sealed class FontFingerprintBuilderTests
     [Fact]
     public void BuildFace_ShouldSeparateMetadataFromEqualLayoutEvidence()
     {
-        byte[] first = TestFontBuilder.Sfnt().WithName("First").WithTable("GPOS", [1, 2, 3]).Build();
-        byte[] second = TestFontBuilder.Sfnt().WithName("Second").WithTable("GPOS", [1, 2, 3]).Build();
+        var first = TestFontBuilder.Sfnt().WithName("First").WithTable("GPOS", [1, 2, 3]).Build();
+        var second = TestFontBuilder.Sfnt().WithName("Second").WithTable("GPOS", [1, 2, 3]).Build();
 
-        FontFaceFingerprints firstFingerprint = FontFingerprintBuilder.BuildFace(OpenTypeFontReader.Read(first).Faces[0]);
-        FontFaceFingerprints secondFingerprint = FontFingerprintBuilder.BuildFace(OpenTypeFontReader.Read(second).Faces[0]);
+        var firstFingerprint = FontFingerprintBuilder.BuildFace(OpenTypeFontReader.Read(first).Faces[0]);
+        var secondFingerprint = FontFingerprintBuilder.BuildFace(OpenTypeFontReader.Read(second).Faces[0]);
 
         Assert.NotEqual(firstFingerprint.StrictFingerprint.ToArray(), secondFingerprint.StrictFingerprint.ToArray());
         Assert.NotEqual(
@@ -130,12 +130,12 @@ public sealed class FontFingerprintBuilderTests
     [Fact]
     public void BuildFace_ShouldMatchCorrespondingFacesAcrossCollectionContainers()
     {
-        byte[] face = TestFontBuilder.Sfnt().WithHead(123).WithName("Collection Face").Build();
-        OpenTypeFace standalone = OpenTypeFontReader.Read(face).Faces[0];
-        OpenTypeFace collected = OpenTypeFontReader.Read(TestFontBuilder.Collection(face)).Faces[0];
+        var face = TestFontBuilder.Sfnt().WithHead(123).WithName("Collection Face").Build();
+        var standalone = OpenTypeFontReader.Read(face).Faces[0];
+        var collected = OpenTypeFontReader.Read(TestFontBuilder.Collection(face)).Faces[0];
 
-        FontFaceFingerprints standaloneFingerprint = FontFingerprintBuilder.BuildFace(standalone);
-        FontFaceFingerprints collectedFingerprint = FontFingerprintBuilder.BuildFace(collected);
+        var standaloneFingerprint = FontFingerprintBuilder.BuildFace(standalone);
+        var collectedFingerprint = FontFingerprintBuilder.BuildFace(collected);
 
         Assert.Equal(
             standaloneFingerprint.StrictFingerprint.ToArray(),

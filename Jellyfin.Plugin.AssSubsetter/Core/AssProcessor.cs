@@ -75,7 +75,7 @@ public partial class AssProcessor
     [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Returns failure to the caller so subtitle delivery can fall back after native subsetting or output errors.")]
     public async Task<bool> GenerateSubsetFontAsync(string inputAssPath, string outputCachePath, CancellationToken cancellationToken = default)
     {
-        SubsetArtifact? artifact = await GenerateSubsetArtifactAsync(inputAssPath, cancellationToken).ConfigureAwait(false);
+        var artifact = await GenerateSubsetArtifactAsync(inputAssPath, cancellationToken).ConfigureAwait(false);
         if (artifact is null)
         {
             return false;
@@ -83,7 +83,7 @@ public partial class AssProcessor
 
         try
         {
-            bool success = await AtomicCacheFile.WriteAsync(
+            var success = await AtomicCacheFile.WriteAsync(
                 outputCachePath,
                 async (partialPath, token) =>
                 {
@@ -141,7 +141,7 @@ public partial class AssProcessor
                 _logger.LogInformation("[AssSubsetter] Starting font subsetting for {File}...", inputAssPath);
             }
 
-            string originalContent = await File.ReadAllTextAsync(inputAssPath, cancellationToken).ConfigureAwait(false);
+            var originalContent = await File.ReadAllTextAsync(inputAssPath, cancellationToken).ConfigureAwait(false);
             using var reader = new StringReader(originalContent);
             var usedChars = _assParser.ExtractUsedCharacters(reader, cancellationToken);
             if (usedChars.Count == 0)
@@ -157,21 +157,21 @@ public partial class AssProcessor
             var fontNameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var fontPrefixMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var attachments = new List<SubsetFontAttachment>();
-            bool hasMissingFonts = false;
+            var hasMissingFonts = false;
 
             foreach (var kvp in usedChars)
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                FontDescriptor desc = kvp.Key;
-                string fontName = desc.FontName;
-                if (!fontPrefixMap.TryGetValue(fontName, out string? newPrefix))
+                var desc = kvp.Key;
+                var fontName = desc.FontName;
+                if (!fontPrefixMap.TryGetValue(fontName, out var newPrefix))
                 {
                     newPrefix = _generateFontPrefix();
                     fontPrefixMap[fontName] = newPrefix;
                 }
 
-                FontFileLease? lease = await _acquireFont(desc, kvp.Value, cancellationToken).ConfigureAwait(false);
+                var lease = await _acquireFont(desc, kvp.Value, cancellationToken).ConfigureAwait(false);
                 if (lease is null)
                 {
                     _validateFontDependency?.Invoke(desc, kvp.Value, null, null);
@@ -181,32 +181,32 @@ public partial class AssProcessor
                 }
 
                 await using var leaseScope = lease.ConfigureAwait(false);
-                string physicalPath = lease.Path;
-                int faceIndex = lease.FaceIndex;
+                var physicalPath = lease.Path;
+                var faceIndex = lease.FaceIndex;
                 if (_logger.IsEnabled(LogLevel.Debug))
                 {
                     _logger.LogDebug("[AssSubsetter] Subsetting font '{FontName}' from {Path} (Face {FaceIndex}) ({Count} characters)...", fontName, physicalPath, faceIndex, kvp.Value.Count);
                 }
 
-                byte[] fontData = await File.ReadAllBytesAsync(physicalPath, cancellationToken).ConfigureAwait(false);
+                var fontData = await File.ReadAllBytesAsync(physicalPath, cancellationToken).ConfigureAwait(false);
                 _validateFontDependency?.Invoke(desc, kvp.Value, lease, fontData);
-                byte[]? subsetData = HarfBuzzSubsetNative.SubsetFont(fontData, (uint)faceIndex, kvp.Value, _logger);
+                var subsetData = HarfBuzzSubsetNative.SubsetFont(fontData, (uint)faceIndex, kvp.Value, _logger);
                 if (subsetData == null || subsetData.Length == 0)
                 {
                     hasMissingFonts = true;
                     continue;
                 }
 
-                byte[]? rewrittenData = FontNameRewriter.RenameFontFamily(subsetData, newPrefix);
+                var rewrittenData = FontNameRewriter.RenameFontFamily(subsetData, newPrefix);
                 hasMissingFonts |= rewrittenData is null;
-                byte[] renamedData = rewrittenData ?? subsetData;
-                string extension = Path.GetExtension(physicalPath).Equals(".otf", StringComparison.OrdinalIgnoreCase) ? ".otf" : ".ttf";
-                string mimeType = extension == ".otf" ? "font/otf" : "font/ttf";
+                var renamedData = rewrittenData ?? subsetData;
+                var extension = Path.GetExtension(physicalPath).Equals(".otf", StringComparison.OrdinalIgnoreCase) ? ".otf" : ".ttf";
+                var mimeType = extension == ".otf" ? "font/otf" : "font/ttf";
                 attachments.Add(new SubsetFontAttachment($"{newPrefix}_{attachments.Count}{extension}", mimeType, renamedData));
                 fontNameMap[fontName] = newPrefix;
             }
 
-            string rewrittenContent = RewriteAssFontNames(originalContent, fontNameMap);
+            var rewrittenContent = RewriteAssFontNames(originalContent, fontNameMap);
             return new SubsetArtifact(rewrittenContent, attachments) { HasMissingFonts = hasMissingFonts };
         }
         catch (OperationCanceledException)
@@ -241,11 +241,11 @@ public partial class AssProcessor
         await writer.WriteLineAsync().ConfigureAwait(false);
         await writer.WriteLineAsync("[Fonts]").ConfigureAwait(false);
 
-        foreach (SubsetFontAttachment font in fonts)
+        foreach (var font in fonts)
         {
             cancellationToken.ThrowIfCancellationRequested();
             await writer.WriteLineAsync($"fontname: {font.FileName}").ConfigureAwait(false);
-            foreach (string line in EncodeFontToAssLines(font.Data))
+            foreach (var line in EncodeFontToAssLines(font.Data))
             {
                 await writer.WriteLineAsync(line).ConfigureAwait(false);
             }
@@ -271,15 +271,15 @@ public partial class AssProcessor
         var lines = content.Split('\n');
         var result = new StringBuilder(content.Length);
 
-        bool inStyles = false;
-        bool inEvents = false;
+        var inStyles = false;
+        var inEvents = false;
 
-        int styleFontIndex = -1;
+        var styleFontIndex = -1;
 
-        for (int li = 0; li < lines.Length; li++)
+        for (var li = 0; li < lines.Length; li++)
         {
             // Preserve original line endings
-            string line = lines[li].TrimEnd('\r');
+            var line = lines[li].TrimEnd('\r');
 
             var trimmed = line.Trim();
 
@@ -347,14 +347,14 @@ public partial class AssProcessor
     private static string RewriteStyleLine(string line, int fontIndex, Dictionary<string, string> fontNameMap)
     {
         // Style: name,fontname,size,...
-        int colonPos = line.IndexOf(':', StringComparison.Ordinal);
+        var colonPos = line.IndexOf(':', StringComparison.Ordinal);
         if (colonPos < 0)
         {
             return line;
         }
 
-        string prefix = line[..(colonPos + 1)];
-        string rest = line[(colonPos + 1)..];
+        var prefix = line[..(colonPos + 1)];
+        var rest = line[(colonPos + 1)..];
 
         // Split carefully — Style fields are comma-separated
         var parts = rest.Split(',');
@@ -363,22 +363,22 @@ public partial class AssProcessor
             return line;
         }
 
-        string originalFontField = parts[fontIndex];
-        string trimmedFont = originalFontField.Trim();
+        var originalFontField = parts[fontIndex];
+        var trimmedFont = originalFontField.Trim();
 
-        bool hasVerticalPrefix = trimmedFont.StartsWith('@');
-        string lookupName = hasVerticalPrefix ? trimmedFont[1..] : trimmedFont;
+        var hasVerticalPrefix = trimmedFont.StartsWith('@');
+        var lookupName = hasVerticalPrefix ? trimmedFont[1..] : trimmedFont;
 
-        if (fontNameMap.TryGetValue(lookupName, out string? newName))
+        if (fontNameMap.TryGetValue(lookupName, out var newName))
         {
             // Preserve leading whitespace from original field
-            int firstNonSpace = 0;
+            var firstNonSpace = 0;
             while (firstNonSpace < originalFontField.Length && originalFontField[firstNonSpace] == ' ')
             {
                 firstNonSpace++;
             }
 
-            string leadingSpace = firstNonSpace > 0
+            var leadingSpace = firstNonSpace > 0
                 ? originalFontField[..firstNonSpace]
                 : string.Empty;
 
@@ -397,10 +397,10 @@ public partial class AssProcessor
     {
         return FontNameOverrideRegex().Replace(line, match =>
         {
-            string verticalPrefix = match.Groups[1].Value;
-            string fontName = match.Groups[2].Value.Trim();
+            var verticalPrefix = match.Groups[1].Value;
+            var fontName = match.Groups[2].Value.Trim();
 
-            if (fontNameMap.TryGetValue(fontName, out string? newName))
+            if (fontNameMap.TryGetValue(fontName, out var newName))
             {
                 return $"\\fn{verticalPrefix}{newName}";
             }
@@ -423,13 +423,13 @@ public partial class AssProcessor
         var lines = new List<string>();
         var sb = new StringBuilder(80);
 
-        for (int i = 0; i < fileData.Length; i += 3)
+        for (var i = 0; i < fileData.Length; i += 3)
         {
             int b1 = fileData[i];
-            int b2 = i + 1 < fileData.Length ? fileData[i + 1] : 0;
-            int b3 = i + 2 < fileData.Length ? fileData[i + 2] : 0;
+            var b2 = i + 1 < fileData.Length ? fileData[i + 1] : 0;
+            var b3 = i + 2 < fileData.Length ? fileData[i + 2] : 0;
 
-            int val = (b1 << 16) | (b2 << 8) | b3;
+            var val = (b1 << 16) | (b2 << 8) | b3;
 
             sb.Append((char)(((val >> 18) & 0x3F) + 33));
             sb.Append((char)(((val >> 12) & 0x3F) + 33));

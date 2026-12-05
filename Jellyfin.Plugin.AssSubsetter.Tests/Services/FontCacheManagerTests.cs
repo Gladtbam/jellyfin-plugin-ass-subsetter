@@ -19,8 +19,8 @@ public sealed class FontCacheManagerTests
     public async Task CandidateWriteFailureKeepsOldRuntimeAndPublication()
     {
         await using var fixture = await SqliteRenameCandidateTests.Fixture.CreateAsync();
-        string root = Path.GetDirectoryName(fixture.Items[0].File.Path)!;
-        long oldGeneration = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var root = Path.GetDirectoryName(fixture.Items[0].File.Path)!;
+        var oldGeneration = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await fixture.Repository.WriteInventoryAsync(oldGeneration, [RuntimeFile("OldFont", Path.Combine(root, "old.ttf")) with { GenerationId = oldGeneration }], CancellationToken.None);
         var oldFile = Assert.Single(await fixture.Repository.LoadInventoryAsync(oldGeneration, CancellationToken.None));
         var oldPrepared = new FontRenameCandidatePreparation(fixture.State with { GenerationId = oldGeneration, AnalysisBatchId = 0 }, [new FontRenameCandidate { File = oldFile, SourceRoot = root, NewPath = Path.Combine(root, "OldFont.ttf") }]);
@@ -29,7 +29,7 @@ public sealed class FontCacheManagerTests
         var manager = managerFixture.Manager;
         await manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, CancellationToken.None);
         Assert.Equal(oldFile.Path, (await FontCacheManagerFixture.LookupAsync(manager, new FontDescriptor("OldFont", null, false, false)))?.Path);
-        long next = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var next = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await fixture.Repository.WriteInventoryAsync(next, [RuntimeFile("NewFont", Path.Combine(root, "new.ttf")) with { GenerationId = next }], CancellationToken.None);
         var nextFile = Assert.Single(await fixture.Repository.LoadInventoryAsync(next, CancellationToken.None));
         var nextPrepared = new FontRenameCandidatePreparation(fixture.State with { GenerationId = next, AnalysisBatchId = 0 }, [new FontRenameCandidate { File = nextFile, SourceRoot = root, NewPath = Path.Combine(root, "NewFont.ttf") }]);
@@ -58,19 +58,19 @@ public sealed class FontCacheManagerTests
             readStarted.SetResult();
             return releaseRead.Task.WaitAsync(token);
         };
-        Task startup = manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
+        var startup = manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
         await readStarted.Task;
-        Task<FontInventoryScanResult> scan = manager.StageInventoryAsync(cancellationToken: TestContext.Current.CancellationToken);
+        var scan = manager.StageInventoryAsync(cancellationToken: TestContext.Current.CancellationToken);
 
-        long stagedGeneration = (await scan).GenerationId;
+        var stagedGeneration = (await scan).GenerationId;
         Assert.Single(repository.PublishedFiles);
         releaseRead.SetResult();
         await startup;
         Assert.Equal("/fonts/old.ttf", (await FontCacheManagerFixture.LookupAsync(manager, new FontDescriptor("FakeFont", null, false, false)))?.Path);
-        AnalysisBatch analysis = new AnalysisBatch { GenerationId = stagedGeneration, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" };
+        var analysis = new AnalysisBatch { GenerationId = stagedGeneration, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" };
         await manager.PublishAnalyzedGenerationAsync(analysis, TestContext.Current.CancellationToken);
         Assert.Empty(repository.PublishedFiles);
-        await using FontFileLease? lease = await manager.AcquireFontAsync(
+        await using var lease = await manager.AcquireFontAsync(
             new FontDescriptor("FakeFont", null, false, false), [], TestContext.Current.CancellationToken);
         Assert.Null(lease);
     }
@@ -83,7 +83,7 @@ public sealed class FontCacheManagerTests
         using var managerFixture = new FontCacheManagerFixture(repository);
         var manager = managerFixture.Manager;
         await manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
-        long staged = (await manager.StageInventoryAsync(cancellationToken: TestContext.Current.CancellationToken)).GenerationId;
+        var staged = (await manager.StageInventoryAsync(cancellationToken: TestContext.Current.CancellationToken)).GenerationId;
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => manager.PublishAnalyzedGenerationAsync(new AnalysisBatch { GenerationId = staged, Status = AnalysisBatchStatus.Running, SummaryJson = "{}" }, TestContext.Current.CancellationToken));
 
@@ -104,9 +104,9 @@ public sealed class FontCacheManagerTests
         coordinator.SetPathAvailable("/fonts/quarantined.ttf", false);
         Assert.Null(await FontCacheManagerFixture.LookupAsync(manager, new FontDescriptor("FakeFont", null, false, false)));
 
-        long generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+        var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
         await repository.WriteInventoryAsync(generation, [RuntimeFile("FakeFont", "/fonts/new.ttf") with { GenerationId = generation }], TestContext.Current.CancellationToken);
-        AnalysisBatch analysis = new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" };
+        var analysis = new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" };
         await manager.PublishAnalyzedGenerationAsync(analysis, TestContext.Current.CancellationToken);
 
         Assert.True(coordinator.IsPathAvailable("/fonts/old.ttf"));
@@ -119,15 +119,15 @@ public sealed class FontCacheManagerTests
     {
         var repository = new InMemoryFontRepository();
         await PublishAsync(repository, RuntimeFile("FakeFont", "/fonts/old.ttf"));
-        long generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+        var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
         await repository.WriteInventoryAsync(generation, [RuntimeFile("FakeFont", "/fonts/new.ttf") with { GenerationId = generation }], TestContext.Current.CancellationToken);
-        AnalysisBatch analysis = new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" };
+        var analysis = new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" };
         var coordinator = new FontMaintenanceCoordinator();
         using var managerFixture = new FontCacheManagerFixture(repository, coordinator);
         var manager = managerFixture.Manager;
         var recoveryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseRecovery = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Task startup = manager.LoadPublishedSnapshotAsync(async token =>
+        var startup = manager.LoadPublishedSnapshotAsync(async token =>
         {
             recoveryStarted.SetResult();
             await releaseRecovery.Task.WaitAsync(token);
@@ -152,8 +152,8 @@ public sealed class FontCacheManagerTests
         using var managerFixture = new FontCacheManagerFixture(repository);
         var manager = managerFixture.Manager;
         await manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
-        long generationId = (await manager.StageInventoryAsync(cancellationToken: TestContext.Current.CancellationToken)).GenerationId;
-        AnalysisBatch analysis = new AnalysisBatch { GenerationId = generationId, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" };
+        var generationId = (await manager.StageInventoryAsync(cancellationToken: TestContext.Current.CancellationToken)).GenerationId;
+        var analysis = new AnalysisBatch { GenerationId = generationId, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" };
         var readStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         repository.RuntimeSnapshotReadDelay = token =>
@@ -162,7 +162,7 @@ public sealed class FontCacheManagerTests
             readStarted.SetResult();
             return releaseRead.Task.WaitAsync(token);
         };
-        Task owner = manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
+        var owner = manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
         await readStarted.Task;
         using var cancellation = new CancellationTokenSource();
         Task waiter = manager.PublishAnalyzedGenerationAsync(analysis, cancellation.Token);
@@ -201,8 +201,8 @@ public sealed class FontCacheManagerTests
         using var managerFixture = new FontCacheManagerFixture(repository);
         var manager = managerFixture.Manager;
         await manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
-        long generationId = (await manager.StageInventoryAsync(cancellationToken: TestContext.Current.CancellationToken)).GenerationId;
-        AnalysisBatch analysis = new AnalysisBatch { GenerationId = generationId, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" };
+        var generationId = (await manager.StageInventoryAsync(cancellationToken: TestContext.Current.CancellationToken)).GenerationId;
+        var analysis = new AnalysisBatch { GenerationId = generationId, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" };
         using var cancellation = new CancellationTokenSource();
         var readStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -243,7 +243,7 @@ public sealed class FontCacheManagerTests
         await Assert.ThrowsAsync<IOException>(() => manager.StageInventoryAsync(cancellationToken: TestContext.Current.CancellationToken));
         await AssertPreviousMemoryLookupAsync(manager, repository);
         repository.InitializationDelay = null;
-        Task recovered = manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
+        var recovered = manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
         Assert.True(recovered.IsCompletedSuccessfully);
         await recovered;
         await AssertPreviousMemoryLookupAsync(manager, repository);
@@ -258,7 +258,7 @@ public sealed class FontCacheManagerTests
         var manager = managerFixture.Manager;
         var descriptor = new FontDescriptor("FakeFont", null, false, false);
 
-        await using FontFileLease? lease = await manager.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken);
+        await using var lease = await manager.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken);
         Assert.Null(lease);
         Assert.Equal(0, repository.InitializeCallCount);
         Assert.Equal(0, repository.RuntimeSnapshotLoadCallCount);
@@ -279,7 +279,7 @@ public sealed class FontCacheManagerTests
 
         await startup.StartAsync(TestContext.Current.CancellationToken);
         Assert.True(await readiness.WaitAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
-        (string Path, int FaceIndex)? path = await FontCacheManagerFixture.LookupAsync(manager, new FontDescriptor("FakeFont", null, false, false));
+        var path = await FontCacheManagerFixture.LookupAsync(manager, new FontDescriptor("FakeFont", null, false, false));
 
         Assert.NotNull(path);
         Assert.Equal("/fonts/published.ttf", path.Value.Path);
@@ -290,10 +290,10 @@ public sealed class FontCacheManagerTests
     [Fact]
     public async Task StartupService_ShouldRecheckManifestsWhenAPathAppearsDuringLeaseAcquisition()
     {
-        CancellationToken token = TestContext.Current.CancellationToken;
-        string root = Path.Combine(Path.GetTempPath(), "ass-startup-" + Guid.NewGuid().ToString("N"));
-        FontFileRecord first = RuntimeFile("First", Path.Combine(root, "first.ttf"));
-        FontFileRecord second = RuntimeFile("Second", Path.Combine(root, "second.ttf"));
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.Combine(Path.GetTempPath(), "ass-startup-" + Guid.NewGuid().ToString("N"));
+        var first = RuntimeFile("First", Path.Combine(root, "first.ttf"));
+        var second = RuntimeFile("Second", Path.Combine(root, "second.ttf"));
         var repository = new InMemoryFontRepository();
         await PublishAsync(repository, first, second);
         QuarantineManifest manifest = new()
@@ -304,13 +304,13 @@ public sealed class FontCacheManagerTests
             OperationRequestJson = "{}",
             Items = [ToItem(first)]
         };
-        QuarantineManifest updated = manifest with { Items = [ToItem(first), ToItem(second)] };
+        var updated = manifest with { Items = [ToItem(first), ToItem(second)] };
         var newPathDiscovered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var manifests = new Mock<IQuarantineManifestStore>();
-        int reads = 0;
+        var reads = 0;
         manifests.Setup(store => store.LoadAllAsync(It.IsAny<CancellationToken>())).Returns(() =>
         {
-            int read = Interlocked.Increment(ref reads);
+            var read = Interlocked.Increment(ref reads);
             if (read == 2)
             {
                 newPathDiscovered.TrySetResult();
@@ -355,11 +355,11 @@ public sealed class FontCacheManagerTests
         var checkedStartup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var initializing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var loading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        bool hostStarted = false;
+        var hostStarted = false;
         var host = new Mock<IServerApplicationHost>();
         host.SetupGet(item => item.CoreStartupHasCompleted).Returns(() =>
         {
-            bool started = Volatile.Read(ref hostStarted);
+            var started = Volatile.Read(ref hostStarted);
             checkedStartup.TrySetResult();
             return started;
         });
@@ -378,7 +378,7 @@ public sealed class FontCacheManagerTests
         using var startup = FontCacheManagerFixture.CreateStartupService(manager, repository,
             new FileRenameManifestStore(Path.Combine(Path.GetTempPath(), "ass-startup-" + Guid.NewGuid().ToString("N"))),
             new InMemoryQuarantineManifestStore(), coordinator, readiness, host.Object);
-        Task startupTask = startup.StartAsync(TestContext.Current.CancellationToken);
+        var startupTask = startup.StartAsync(TestContext.Current.CancellationToken);
 
         try
         {
@@ -389,7 +389,7 @@ public sealed class FontCacheManagerTests
             Volatile.Write(ref hostStarted, true);
             await initializing.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
             var descriptor = new FontDescriptor("FakeFont", null, false, false);
-            Task<FontFileLease?> lookup = manager.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken);
+            var lookup = manager.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken);
 
             Assert.True(lookup.IsCompletedSuccessfully);
             Assert.Null(await lookup);
@@ -424,7 +424,7 @@ public sealed class FontCacheManagerTests
         using var startup = FontCacheManagerFixture.CreateStartupService(manager, repository,
             new FileRenameManifestStore(Path.Combine(Path.GetTempPath(), "ass-startup-" + Guid.NewGuid().ToString("N"))),
             new InMemoryQuarantineManifestStore(), coordinator, readiness, host.Object);
-        CancellationToken token = TestContext.Current.CancellationToken;
+        var token = TestContext.Current.CancellationToken;
 
         await startup.StartAsync(token);
         await checkedStartup.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
@@ -447,7 +447,7 @@ public sealed class FontCacheManagerTests
         using var startup = FontCacheManagerFixture.CreateStartupService(manager, repository,
             new FileRenameManifestStore(Path.Combine(Path.GetTempPath(), "ass-startup-" + Guid.NewGuid().ToString("N"))),
             new InMemoryQuarantineManifestStore(), coordinator, readiness, normalizer: normalizer.Object);
-        CancellationToken token = TestContext.Current.CancellationToken;
+        var token = TestContext.Current.CancellationToken;
 
         await startup.StartAsync(token);
 
@@ -466,7 +466,7 @@ public sealed class FontCacheManagerTests
         await manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
         await PublishAsync(repository, RuntimeFile("FakeFont", "/fonts/second.ttf"));
 
-        await using FontFileLease? lease = await manager.AcquireFontAsync(
+        await using var lease = await manager.AcquireFontAsync(
             new FontDescriptor("FakeFont", null, false, false),
             [],
             TestContext.Current.CancellationToken);
@@ -481,8 +481,8 @@ public sealed class FontCacheManagerTests
     public async Task AcquireFontAsync_ShouldChoosePublishedFaceWithRequiredCharacterCoverage()
     {
         var repository = new InMemoryFontRepository();
-        FontFileRecord partial = RuntimeFile("Example", "/fonts/partial.ttf");
-        FontFileRecord complete = RuntimeFile("Example", "/fonts/complete.ttf");
+        var partial = RuntimeFile("Example", "/fonts/partial.ttf");
+        var complete = RuntimeFile("Example", "/fonts/complete.ttf");
         await PublishAsync(
             repository,
             partial with { Faces = [.. partial.Faces.Select(face => face with { UnicodeCoverage = [new UnicodeRange('A', 'A')], RetentionScore = 90 })] },
@@ -491,7 +491,7 @@ public sealed class FontCacheManagerTests
         var manager = managerFixture.Manager;
         await manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
 
-        await using FontFileLease? lease = await manager.AcquireFontAsync(
+        await using var lease = await manager.AcquireFontAsync(
             new FontDescriptor("Example", 400, false, false),
             ['A', 'B'],
             TestContext.Current.CancellationToken);
@@ -510,7 +510,7 @@ public sealed class FontCacheManagerTests
         var manager = managerFixture.Manager;
         await manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
 
-        (string Path, int FaceIndex)? result = await FontCacheManagerFixture.LookupAsync(manager, new FontDescriptor("Comic Sans", null, false, false));
+        var result = await FontCacheManagerFixture.LookupAsync(manager, new FontDescriptor("Comic Sans", null, false, false));
 
         Assert.NotNull(result);
         Assert.Equal("/fonts/comic.ttf", result.Value.Path);
@@ -518,12 +518,12 @@ public sealed class FontCacheManagerTests
 
     private static async Task AssertPreviousMemoryLookupAsync(FontCacheManager manager, InMemoryFontRepository repository)
     {
-        int initialized = repository.InitializeCallCount;
-        int loaded = repository.RuntimeSnapshotLoadCallCount;
+        var initialized = repository.InitializeCallCount;
+        var loaded = repository.RuntimeSnapshotLoadCallCount;
         var descriptor = new FontDescriptor("FakeFont", null, false, false);
-        Task<FontFileLease?> lookup = manager.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken);
+        var lookup = manager.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken);
         Assert.True(lookup.IsCompletedSuccessfully);
-        await using FontFileLease? lease = await lookup;
+        await using var lease = await lookup;
         Assert.NotNull(lease);
         Assert.Equal("/fonts/previous.ttf", lease.Path);
         Assert.Equal(initialized, repository.InitializeCallCount);
@@ -532,7 +532,7 @@ public sealed class FontCacheManagerTests
 
     private static async Task PublishAsync(InMemoryFontRepository repository, params FontFileRecord[] files)
     {
-        long generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+        var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
         await repository.WriteInventoryAsync(generationId, [.. files.Select(file => file with { GenerationId = generationId })], TestContext.Current.CancellationToken);
         await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = generationId, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, TestContext.Current.CancellationToken);
     }

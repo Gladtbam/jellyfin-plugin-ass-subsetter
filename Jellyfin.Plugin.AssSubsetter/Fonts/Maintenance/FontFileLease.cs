@@ -28,7 +28,7 @@ public sealed class FontFileLease : IAsyncDisposable
     /// <returns>A task representing release.</returns>
     public ValueTask DisposeAsync()
     {
-        Func<ValueTask>? release = Interlocked.Exchange(ref _release, null);
+        var release = Interlocked.Exchange(ref _release, null);
         return release is null ? ValueTask.CompletedTask : release();
     }
 }

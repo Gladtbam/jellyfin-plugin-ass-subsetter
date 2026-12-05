@@ -21,11 +21,11 @@ public sealed partial class SqliteFontRepository
     /// <exception cref="InvalidDataException">The persisted Face score data is invalid.</exception>
     public async Task<AnalysisBatch?> GetLatestCompleteAnalysisAsync(CancellationToken cancellationToken)
     {
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
         var transaction = await BeginReadSnapshotAsync(context, cancellationToken).ConfigureAwait(false);
         await using var transactionScope = transaction.ConfigureAwait(false);
-        AnalysisBatchRow? row = await PublishedCompleteAnalysisBatches(context)
+        var row = await PublishedCompleteAnalysisBatches(context)
             .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         return row is null ? null : (await LoadAnalysisRecordsAsync(context, [row], cancellationToken).ConfigureAwait(false))[0];
     }
@@ -37,7 +37,7 @@ public sealed partial class SqliteFontRepository
     public async Task<(long? GenerationId, long? BatchId, int? EvidenceVersion, FontAnalysisInputSnapshot? Input)> GetPublishedAnalysisForReuseAsync(
         bool validateFaceScores, CancellationToken cancellationToken)
     {
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
         var completeBatches = CompleteAnalysisBatches(context);
         var publications = context.Set<SchemaInfoRow>().Where(schema => schema.SingletonId == 1)
@@ -81,11 +81,11 @@ public sealed partial class SqliteFontRepository
     /// <returns>The summary and count from one read snapshot, or <see langword="null"/> when no completed report is published.</returns>
     public async Task<(AnalysisBatchSummary Summary, long EligibleQuarantineCount)?> GetLatestCompleteAnalysisSummaryAsync(CancellationToken cancellationToken)
     {
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
         var transaction = await BeginReadSnapshotAsync(context, cancellationToken).ConfigureAwait(false);
         await using var transactionScope = transaction.ConfigureAwait(false);
-        AnalysisBatchSummary? summary = await SelectAnalysisSummaries(context, PublishedCompleteAnalysisBatches(context))
+        var summary = await SelectAnalysisSummaries(context, PublishedCompleteAnalysisBatches(context))
             .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         if (summary is null)
         {
@@ -96,7 +96,7 @@ public sealed partial class SqliteFontRepository
                              join member in context.Set<GroupMemberRow>() on duplicateGroup.Id equals member.DuplicateGroupId
                              where duplicateGroup.AnalysisBatchId == summary.Id && member.Decision == (int)DuplicateGroupMemberDecision.QuarantineCandidate
                              select member.FileId;
-        long count = await candidateFiles.Distinct().LongCountAsync(cancellationToken).ConfigureAwait(false);
+        var count = await candidateFiles.Distinct().LongCountAsync(cancellationToken).ConfigureAwait(false);
         return (summary, count);
     }
 
@@ -107,7 +107,7 @@ public sealed partial class SqliteFontRepository
     public async Task<(long? GenerationId, long? LatestAnalysisId, FontAnalysisInputSnapshot? Input)> GetPublishedAnalysisStateAsync(
         bool includeInput, CancellationToken cancellationToken)
     {
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
         var completeBatches = CompleteAnalysisBatches(context);
         var state = await context.Set<SchemaInfoRow>().Where(row => row.SingletonId == 1)
@@ -143,7 +143,7 @@ public sealed partial class SqliteFontRepository
     public async Task<AnalysisBatch?> GetAnalysisBatchAsync(long batchId, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batchId);
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
         var transaction = await BeginReadSnapshotAsync(context, cancellationToken).ConfigureAwait(false);
         await using var transactionScope = transaction.ConfigureAwait(false);
@@ -161,12 +161,12 @@ public sealed partial class SqliteFontRepository
     public async Task<FontRepositoryPage<AnalysisBatch>> LoadAnalysisBatchPageAsync(long offset, int pageSize, CancellationToken cancellationToken)
     {
         ValidatePage(offset, pageSize);
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
         var transaction = await BeginReadSnapshotAsync(context, cancellationToken).ConfigureAwait(false);
         await using var transactionScope = transaction.ConfigureAwait(false);
-        long count = await CountVisibleAnalysisBatchesAsync(context, cancellationToken).ConfigureAwait(false);
-        List<AnalysisBatchRow> rows = await SelectAnalysisPage(context, offset, pageSize).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var count = await CountVisibleAnalysisBatchesAsync(context, cancellationToken).ConfigureAwait(false);
+        var rows = await SelectAnalysisPage(context, offset, pageSize).ToListAsync(cancellationToken).ConfigureAwait(false);
         return new FontRepositoryPage<AnalysisBatch>(await LoadAnalysisRecordsAsync(context, rows, cancellationToken).ConfigureAwait(false), count);
     }
 
@@ -179,12 +179,12 @@ public sealed partial class SqliteFontRepository
     public async Task<FontRepositoryPage<AnalysisBatchSummary>> LoadAnalysisSummaryPageAsync(long offset, int pageSize, CancellationToken cancellationToken)
     {
         ValidatePage(offset, pageSize);
-        FontDbContext context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
         var transaction = await BeginReadSnapshotAsync(context, cancellationToken).ConfigureAwait(false);
         await using var transactionScope = transaction.ConfigureAwait(false);
-        long count = await CountVisibleAnalysisBatchesAsync(context, cancellationToken).ConfigureAwait(false);
-        List<AnalysisBatchSummary> summaries = await SelectAnalysisSummaries(context, SelectAnalysisPage(context, offset, pageSize))
+        var count = await CountVisibleAnalysisBatchesAsync(context, cancellationToken).ConfigureAwait(false);
+        var summaries = await SelectAnalysisSummaries(context, SelectAnalysisPage(context, offset, pageSize))
             .ToListAsync(cancellationToken).ConfigureAwait(false);
         return new FontRepositoryPage<AnalysisBatchSummary>(summaries, count);
     }
@@ -229,13 +229,13 @@ public sealed partial class SqliteFontRepository
         }
 
         long[] ids = [.. rows.Select(row => row.Id)];
-        List<FontRelationRow> relations = await context.Set<FontRelationRow>().Where(row => ids.Contains(row.AnalysisBatchId))
+        var relations = await context.Set<FontRelationRow>().Where(row => ids.Contains(row.AnalysisBatchId))
             .OrderBy(row => row.LeftFaceId).ThenBy(row => row.RightFaceId).ToListAsync(cancellationToken).ConfigureAwait(false);
-        IQueryable<DuplicateGroupRow> groupsQuery = context.Set<DuplicateGroupRow>().Where(row => ids.Contains(row.AnalysisBatchId));
-        List<DuplicateGroupRow> groups = await groupsQuery.OrderBy(row => row.Id).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var groupsQuery = context.Set<DuplicateGroupRow>().Where(row => ids.Contains(row.AnalysisBatchId));
+        var groups = await groupsQuery.OrderBy(row => row.Id).ToListAsync(cancellationToken).ConfigureAwait(false);
         // Start from the selected group IDs so SQLite can seek members instead of scanning the history.
-        IQueryable<long> groupIds = groupsQuery.Select(group => group.Id);
-        List<GroupMemberRow> members = await context.Set<GroupMemberRow>()
+        var groupIds = groupsQuery.Select(group => group.Id);
+        var members = await context.Set<GroupMemberRow>()
             .Where(row => groupIds.Contains(row.DuplicateGroupId))
             .OrderBy(row => row.Id).ToListAsync(cancellationToken).ConfigureAwait(false);
         var relationsByBatch = relations.ToLookup(row => row.AnalysisBatchId);
