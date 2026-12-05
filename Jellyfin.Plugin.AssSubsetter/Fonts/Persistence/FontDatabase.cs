@@ -15,6 +15,7 @@ public sealed class FontDatabase : IAsyncDisposable
 {
     private readonly FontStoragePaths _paths;
     private readonly TimeProvider _timeProvider;
+    private readonly string _connectionString;
     private readonly SemaphoreSlim _writerGate = new(1, 1);
     private bool _disposed;
 
@@ -25,6 +26,15 @@ public sealed class FontDatabase : IAsyncDisposable
     {
         _paths = paths;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = paths.DatabasePath,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            // Shared cache exposes table-level SQLITE_LOCKED to readers during staged inventory writes.
+            // WAL with private caches lets the report keep reading the published snapshot.
+            Cache = SqliteCacheMode.Private,
+            Pooling = true
+        }.ToString();
     }
 
     /// <summary>
@@ -65,16 +75,7 @@ public sealed class FontDatabase : IAsyncDisposable
     internal async Task<SqliteConnection> OpenConnectionAsync(CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var builder = new SqliteConnectionStringBuilder
-        {
-            DataSource = _paths.DatabasePath,
-            Mode = SqliteOpenMode.ReadWriteCreate,
-            // Shared cache exposes table-level SQLITE_LOCKED to readers during staged inventory writes.
-            // WAL with private caches lets the report keep reading the published snapshot.
-            Cache = SqliteCacheMode.Private,
-            Pooling = true
-        };
-        var connection = new SqliteConnection(builder.ToString());
+        var connection = new SqliteConnection(_connectionString);
         try
         {
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
@@ -121,13 +122,13 @@ public sealed class FontDatabase : IAsyncDisposable
     }
 
     /// <summary>
-    /// Releases the serialized writer gate and clears SQLite connection pools so catalog files can be moved or removed safely.
+    /// Releases the serialized writer gate and clears this catalog's SQLite connection pool so its files can be moved or removed safely.
     /// </summary>
     /// <returns>A completed value task.</returns>
     public ValueTask DisposeAsync()
     {
         _disposed = true;
-        SqliteConnection.ClearAllPools();
+        ClearOwnPool();
         _writerGate.Dispose();
         return ValueTask.CompletedTask;
     }
@@ -150,9 +151,17 @@ public sealed class FontDatabase : IAsyncDisposable
         await SqliteSchema.EnsureCreatedAsync(connection, cancellationToken).ConfigureAwait(false);
     }
 
+    // ClearAllPools is process-wide: it would also close pooled connections of other catalogs and of the host's own
+    // SQLite databases. Pools are keyed by connection string, so clearing ours releases only this catalog's file handles.
+    private void ClearOwnPool()
+    {
+        using var connection = new SqliteConnection(_connectionString);
+        SqliteConnection.ClearPool(connection);
+    }
+
     private void PreserveCorruptDatabase()
     {
-        SqliteConnection.ClearAllPools();
+        ClearOwnPool();
         var suffix = ".corrupt-" + _timeProvider.GetUtcNow().ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture);
         foreach (var sourcePath in new[] { _paths.DatabasePath, _paths.DatabasePath + "-wal", _paths.DatabasePath + "-shm" })
         {
