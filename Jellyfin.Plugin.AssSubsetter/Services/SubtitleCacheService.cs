@@ -1,7 +1,5 @@
 using System;
-using System.Diagnostics.CodeAnalysis;
 using System.IO;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
@@ -18,15 +16,15 @@ namespace Jellyfin.Plugin.AssSubsetter.Services;
 /// </summary>
 public class SubtitleCacheService : IHostedService, IDisposable
 {
-    private readonly AssProcessor _assProcessor;
     private readonly FontCacheManager? _fontCacheManager;
-    private readonly AssToSupConverter? _assToSupConverter;
     private readonly Func<PluginConfiguration> _configFactory;
+    private readonly SubtitleCacheFormat _subsetting;
+    private readonly SubtitleCacheFormat _sup;
+    private readonly SubtitleCacheFormat _mks;
 
     private readonly AsyncKeyedLocker<string> _fileLocks = new(StringComparer.Ordinal);
     private readonly ILogger<SubtitleCacheService> _logger;
     private readonly SubtitleCacheQuota _quota;
-    private readonly MksMuxer? _mksMuxer;
     private readonly BoundedBackgroundScheduler _scheduler;
     private bool _disposed;
 
@@ -64,9 +62,9 @@ public class SubtitleCacheService : IHostedService, IDisposable
     {
         _configFactory = configFactory;
         _fontCacheManager = fontCacheManager;
-        _assProcessor = assProcessor;
-        _assToSupConverter = assToSupConverter;
-        _mksMuxer = mksMuxer;
+        _subsetting = SubtitleCacheFormat.Subsetting(assProcessor);
+        _sup = SubtitleCacheFormat.Sup(assToSupConverter);
+        _mks = SubtitleCacheFormat.Mks(assProcessor, mksMuxer);
         _logger = logger;
         _scheduler = new BoundedBackgroundScheduler(logger);
         CacheFolderPath = !string.IsNullOrWhiteSpace(cacheFolderPath)
@@ -161,26 +159,27 @@ public class SubtitleCacheService : IHostedService, IDisposable
 
     private async Task<SubtitleResult> GetOrGenerateSubtitleCoreAsync(Guid itemId, string originalAssPath, int videoWidth, int videoHeight, CancellationToken cancellationToken)
     {
-        SubtitleProcessingMode mode = Config.SubtitleMode switch
+        SubtitleCacheFormat format = Config.SubtitleMode switch
         {
-            SubtitleProcessingMode.ConvertToSup => SubtitleProcessingMode.ConvertToSup,
-            SubtitleProcessingMode.GenerateMks => SubtitleProcessingMode.GenerateMks,
-            _ => SubtitleProcessingMode.Subsetting
+            SubtitleProcessingMode.ConvertToSup => _sup,
+            SubtitleProcessingMode.GenerateMks => _mks,
+            _ => _subsetting
         };
-        var request = new CacheRequest(itemId, originalAssPath, mode, videoWidth > 0 ? videoWidth : 1920, videoHeight > 0 ? videoHeight : 1080);
+        var request = new CacheRequest(itemId, originalAssPath, format, videoWidth > 0 ? videoWidth : 1920, videoHeight > 0 ? videoHeight : 1080);
         string cachePath = CaptureCacheIdentity(request).Path;
         if (TryUseCachedFile(request, cachePath))
         {
-            return new SubtitleResult(cachePath, request.Format.ContentType, true);
+            return new SubtitleResult(cachePath, format.ContentType, true);
         }
 
-        if (mode == SubtitleProcessingMode.ConvertToSup)
+        // Rendering SUP can take minutes, so playback waits for it only when configured to.
+        if (format == _sup)
         {
             if (Config.WaitForSupConversion)
             {
                 // Only a failed conversion falls back to the original, as configured.
                 string supPath = await GetOrGenerateSupAsync(itemId, originalAssPath, request.Width, request.Height, cancellationToken).ConfigureAwait(false);
-                return string.IsNullOrEmpty(supPath) ? CreateFallback(originalAssPath) : new SubtitleResult(supPath, request.Format.ContentType, true);
+                return string.IsNullOrEmpty(supPath) ? CreateFallback(originalAssPath) : new SubtitleResult(supPath, format.ContentType, true);
             }
 
             bool scheduled = _scheduler.TryEnqueue(
@@ -195,7 +194,7 @@ public class SubtitleCacheService : IHostedService, IDisposable
         }
 
         string? generatedPath = await GenerateMissingCacheFileAsync(request, cachePath, cancellationToken).ConfigureAwait(false);
-        return generatedPath is null ? CreateFallback(originalAssPath) : new SubtitleResult(generatedPath, request.Format.ContentType, true);
+        return generatedPath is null ? CreateFallback(originalAssPath) : new SubtitleResult(generatedPath, format.ContentType, true);
     }
 
     /// <summary>Gets a cached SUP file or generates it from the source subtitle.</summary>
@@ -204,36 +203,29 @@ public class SubtitleCacheService : IHostedService, IDisposable
     /// <param name="videoWidth">The SUP rendering width.</param>
     /// <param name="videoHeight">The SUP rendering height.</param>
     /// <param name="cancellationToken">Cancels the conversion or its wait for the cache file.</param>
-    /// <returns>The cached SUP path, the configured fallback on conversion failure, or an empty path when the converter is unavailable.</returns>
+    /// <returns>The cached SUP path, or an empty path when the conversion failed or no converter is available.</returns>
     protected virtual async Task<string> GetOrGenerateSupAsync(Guid itemId, string originalAssPath, int videoWidth, int videoHeight, CancellationToken cancellationToken = default)
     {
-        var request = new CacheRequest(itemId, originalAssPath, SubtitleProcessingMode.ConvertToSup, videoWidth, videoHeight);
+        var request = new CacheRequest(itemId, originalAssPath, _sup, videoWidth, videoHeight);
         string cachePath = CaptureCacheIdentity(request).Path;
         if (TryUseCachedFile(request, cachePath))
         {
             return cachePath;
         }
 
-        if (_assToSupConverter is null)
-        {
-            _logger.LogWarning("[AssSubsetter] AssToSupConverter is not available. Cannot convert ASS to SUP.");
-            return string.Empty;
-        }
-
-        string? generatedPath = await GenerateMissingCacheFileAsync(request, cachePath, cancellationToken).ConfigureAwait(false);
-        return generatedPath ?? GetFallbackPath(originalAssPath);
+        // The caller applies the configured fallback, which is the original ASS and must not be served as SUP.
+        return await GenerateMissingCacheFileAsync(request, cachePath, cancellationToken).ConfigureAwait(false) ?? string.Empty;
     }
 
     private (string Path, SubtitleFontDependencies? Dependencies) CaptureCacheIdentity(CacheRequest request)
     {
-        int frameRate = request.Mode == SubtitleProcessingMode.ConvertToSup ? Math.Clamp(Config.AssToSupFrameRate, 10, 60) : 0;
         var dependencies = _fontCacheManager?.GetSubtitleDependencies(request.SourcePath);
         string fingerprint = SubtitleCacheFingerprint.Create(
             request.SourcePath,
-            request.Mode,
+            request.Format.Mode,
             request.Width,
             request.Height,
-            frameRate,
+            request.Format.GetFrameRate(Config),
             dependencies?.Fingerprint ?? string.Empty);
         return (Path.Join(CacheFolderPath, $"{request.ItemId:N}_{fingerprint}{request.Format.Extension}"), dependencies);
     }
@@ -245,7 +237,7 @@ public class SubtitleCacheService : IHostedService, IDisposable
         {
             fileLock = await _fileLocks.LockAsync(cachePath, cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (request.Mode == SubtitleProcessingMode.GenerateMks)
+        catch (OperationCanceledException) when (request.Format.FallsBackWhenCancelled)
         {
             return null;
         }
@@ -257,9 +249,9 @@ public class SubtitleCacheService : IHostedService, IDisposable
                 return cachePath;
             }
 
-            if (request.Mode == SubtitleProcessingMode.GenerateMks && _mksMuxer is null)
+            if (request.Format.MissingGenerator is { } missingGenerator)
             {
-                _logger.LogWarning("[AssSubsetter] MKS muxer is not available for item {ItemId}.", request.ItemId);
+                _logger.LogWarning("[AssSubsetter] {Generator} is not available, so {Mode} cannot be generated for item {ItemId}.", missingGenerator, request.Format.Mode, request.ItemId);
                 return null;
             }
 
@@ -274,49 +266,24 @@ public class SubtitleCacheService : IHostedService, IDisposable
                 cachePath,
                 async (temporaryPath, token) =>
                 {
-                    bool generated = await GenerateCacheArtifactAsync(request, temporaryPath, token).ConfigureAwait(false);
+                    bool generated = await request.Format.GenerateAsync(request.SourcePath, request.Width, request.Height, temporaryPath, EnsureCapacity, token).ConfigureAwait(false);
                     return generated && (validation?.IsComplete ?? true)
-                        && (request.Mode != SubtitleProcessingMode.GenerateMks || IsReadyFile(request, temporaryPath))
+                        && request.Format.IsReady(temporaryPath)
                         && StringComparer.Ordinal.Equals(cachePath, CaptureCacheIdentity(request).Path);
                 },
                 _logger,
                 cancellationToken,
                 (temporaryPath, finalPath, token) => _quota.Publish(temporaryPath, finalPath, CacheCapacityBytes, token)).ConfigureAwait(false);
 
-            if (success && IsReadyFile(request, cachePath))
+            if (success && request.Format.IsReady(cachePath))
             {
                 TouchFile(cachePath);
                 return cachePath;
             }
 
-            _logger.LogWarning("[AssSubsetter] Subtitle cache generation failed in {Mode} for item {ItemId}.", request.Mode, request.ItemId);
+            _logger.LogWarning("[AssSubsetter] Subtitle cache generation failed in {Mode} for item {ItemId}.", request.Format.Mode, request.ItemId);
             return null;
         }
-    }
-
-    private async Task<bool> GenerateCacheArtifactAsync(CacheRequest request, string outputPath, CancellationToken cancellationToken)
-    {
-        if (request.Mode == SubtitleProcessingMode.GenerateMks)
-        {
-            var artifact = await _assProcessor.GenerateSubsetArtifactAsync(request.SourcePath, cancellationToken).ConfigureAwait(false);
-            if (artifact is null)
-            {
-                return false;
-            }
-
-            EnsureCapacity(() => Math.Max(artifact.AssContent.Length + artifact.Fonts.Sum(font => (long)font.Data.Length), 1));
-            return await _mksMuxer!.MuxAsync(artifact, outputPath, cancellationToken).ConfigureAwait(false);
-        }
-
-        EnsureCapacity(() =>
-        {
-            var source = new FileInfo(request.SourcePath);
-            long sourceBytes = source.Exists ? source.Length : 2 * 1024 * 1024;
-            return request.Mode == SubtitleProcessingMode.ConvertToSup ? sourceBytes * 5 : sourceBytes;
-        });
-        return request.Mode == SubtitleProcessingMode.ConvertToSup
-            ? await _assToSupConverter!.ConvertAsync(request.SourcePath, outputPath, request.Width, request.Height, cancellationToken).ConfigureAwait(false)
-            : await _assProcessor.GenerateSubsetFontAsync(request.SourcePath, outputPath, cancellationToken).ConfigureAwait(false);
     }
 
     private void EnsureCapacity(Func<long> estimateBytes)
@@ -333,29 +300,18 @@ public class SubtitleCacheService : IHostedService, IDisposable
 
     private bool TryUseCachedFile(CacheRequest request, string path)
     {
-        if (!IsReadyFile(request, path))
+        if (!request.Format.IsReady(path))
         {
             return false;
         }
 
         if (_logger.IsEnabled(LogLevel.Information))
         {
-            _logger.LogInformation("[AssSubsetter] Subtitle cache hit in {Mode} for item {ItemId}.", request.Mode, request.ItemId);
+            _logger.LogInformation("[AssSubsetter] Subtitle cache hit in {Mode} for item {ItemId}.", request.Format.Mode, request.ItemId);
         }
 
         TouchFile(path);
         return true;
-    }
-
-    private static bool IsReadyFile(CacheRequest request, string path)
-    {
-        if (request.Mode != SubtitleProcessingMode.GenerateMks)
-        {
-            return File.Exists(path);
-        }
-
-        var file = new FileInfo(path);
-        return file.Exists && file.Length > 0;
     }
 
     private static void TouchFile(string path)
@@ -378,13 +334,5 @@ public class SubtitleCacheService : IHostedService, IDisposable
 
     private string GetFallbackPath(string originalAssPath) => Config.FallbackToOriginalOnError ? originalAssPath : string.Empty;
 
-    private readonly record struct CacheRequest(Guid ItemId, string SourcePath, SubtitleProcessingMode Mode, int Width, int Height)
-    {
-        internal (string Extension, string ContentType) Format => Mode switch
-        {
-            SubtitleProcessingMode.ConvertToSup => (".sup", "application/octet-stream"),
-            SubtitleProcessingMode.GenerateMks => (".mks", "video/x-matroska"),
-            _ => (".ass", "text/x-ssa")
-        };
-    }
+    private readonly record struct CacheRequest(Guid ItemId, string SourcePath, SubtitleCacheFormat Format, int Width, int Height);
 }

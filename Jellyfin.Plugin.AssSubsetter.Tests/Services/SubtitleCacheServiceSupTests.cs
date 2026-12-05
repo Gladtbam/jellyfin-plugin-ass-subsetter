@@ -411,6 +411,23 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
     }
 
     [Fact]
+    public async Task GetOrGenerateSubtitleAsync_ShouldServeFallbackAsAss_WhenWaitedSupConversionRunsAndFails()
+    {
+        // Unlike the fixture's missing converter, a converter without an ASS processor runs and then fails to render.
+        _config.WaitForSupConversion = true;
+        string source = Path.Join(_tempDataPath, "waited_render_failure.ass");
+        await File.WriteAllTextAsync(source, "plain", TestContext.Current.CancellationToken);
+        using var converter = new AssToSupConverter(() => _config, NullLogger<AssToSupConverter>.Instance);
+        using var service = new SubtitleCacheService(() => _config, null!, converter, _customCachePath, NullLogger<SubtitleCacheService>.Instance);
+
+        var result = await service.GetOrGenerateSubtitleAsync(Guid.NewGuid(), source, 1920, 1080, TestContext.Current.CancellationToken);
+
+        Assert.Equal(source, result.Path);
+        Assert.Equal("text/x-ssa", result.ContentType);
+        Assert.False(result.IsReady);
+    }
+
+    [Fact]
     public async Task GetOrGenerateSubtitleAsync_ShouldReturnOriginalOnCacheMiss_EvenWhenFallbackIsDisabled()
     {
         // A cache miss is not an error, so only the wait setting decides what the caller receives.
