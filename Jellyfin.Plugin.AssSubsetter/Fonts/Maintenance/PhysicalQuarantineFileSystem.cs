@@ -116,6 +116,32 @@ public sealed class PhysicalQuarantineFileSystem : IQuarantineFileSystem
         return new QuarantineFileEvidence(size, modifiedUtc, digest, physicalIdentity, linkCount);
     }
 
+    /// <summary>Reads current file length, last-write time, physical identity, and link count without reading content.</summary>
+    /// <param name="path">The exact file path.</param>
+    /// <param name="cancellationToken">A token that cancels before the read.</param>
+    /// <returns>The current evidence with an empty SHA-256, or <see langword="null"/> when absent or changing.</returns>
+    public Task<QuarantineFileEvidence?> ReadMetadataAsync(string path, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!File.Exists(path))
+        {
+            return Task.FromResult<QuarantineFileEvidence?>(null);
+        }
+
+        var info = new FileInfo(path);
+        var size = info.Length;
+        DateTimeOffset modifiedUtc = info.LastWriteTimeUtc;
+        var physicalIdentity = _identity.GetIdentity(path);
+        var linkCount = _identity.GetLinkCount(path);
+        info.Refresh();
+        // The identity and link count come from separate calls, so a file swapped between them reads as changing.
+        return Task.FromResult(
+            !info.Exists || info.Length != size || info.LastWriteTimeUtc != modifiedUtc.UtcDateTime
+            || !string.Equals(physicalIdentity, _identity.GetIdentity(path), StringComparison.Ordinal)
+                ? null
+                : new QuarantineFileEvidence(size, modifiedUtc, ReadOnlyMemory<byte>.Empty, physicalIdentity, linkCount));
+    }
+
     /// <summary>Copies a source into a new staging path without overwriting.</summary>
     /// <param name="sourcePath">The source path.</param>
     /// <param name="destinationPath">The new staging path.</param>

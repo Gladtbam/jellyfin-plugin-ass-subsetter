@@ -191,6 +191,88 @@ public class FontFilenameNormalizerTests
     }
 
     [Fact]
+    public async Task AuthorizeAndExecute_ShouldHashEachFileOnce()
+    {
+        await using var fixture = await RenameFixture.CreateAsync();
+        var files = new[] { await fixture.AddAsync(1, "a.ttf"), await fixture.AddAsync(2, "b.ttf") };
+        await fixture.PublishAsync(files);
+        await fixture.SaveAnalysisAsync();
+        await fixture.Candidates.GetCurrentAsync(CancellationToken.None);
+        var request = (await fixture.Normalizer.CreateCurrentRequestAsync(CancellationToken.None))!;
+        // An occupied target leaves its source in place, where the item is checked once more after the attempt.
+        await System.IO.File.WriteAllTextAsync(FontOperationRequestPayloadCodec.ParseRenameExecution(request.RequestJson).Items[0].NewPath, "occupied", TestContext.Current.CancellationToken);
+
+        var batch = await fixture.Normalizer.ExecuteAsync(request, CancellationToken.None);
+
+        Assert.Single(batch.RenameItems, item => item.Status == RenameItemStatus.Renamed);
+        Assert.Single(batch.RenameItems, item => item.Status == RenameItemStatus.DestinationOccupied);
+        Assert.Equal(files.Select(file => file.Path).Order(StringComparer.Ordinal), fixture.FileSystem.HashedPaths.Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExecuteAsync_ShouldReportAFileChangedAfterAuthorizationAsDrift(bool rewriteInPlace)
+    {
+        await using var fixture = await RenameFixture.CreateAsync();
+        var source = await fixture.AddAsync(1, "a.ttf");
+        await fixture.PublishAsync([source]);
+        await fixture.SaveAnalysisAsync();
+        await fixture.Candidates.GetCurrentAsync(CancellationToken.None);
+        var request = (await fixture.Normalizer.CreateCurrentRequestAsync(CancellationToken.None))!;
+        if (rewriteInPlace)
+        {
+            // Same length and modification time: only the content hash under the rename lease can tell.
+            await System.IO.File.WriteAllBytesAsync(source.Path, [1, 9, 9, 9], TestContext.Current.CancellationToken);
+            System.IO.File.SetLastWriteTimeUtc(source.Path, source.ModifiedUtc.UtcDateTime);
+        }
+        else
+        {
+            System.IO.File.SetLastWriteTimeUtc(source.Path, source.ModifiedUtc.UtcDateTime.AddMinutes(1));
+        }
+
+        var batch = await fixture.Normalizer.ExecuteAsync(request, CancellationToken.None);
+
+        Assert.Equal(RenameItemStatus.EvidenceDrift, Assert.Single(batch.RenameItems).Status);
+        Assert.True(System.IO.File.Exists(source.Path));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_ShouldNotMoveAFileTouchedWhileItsTargetDirectoryIsCreated()
+    {
+        await using var fixture = await RenameFixture.CreateAsync();
+        fixture.Rules = new("{family}-{style}", "organized", false);
+        var source = await fixture.AddAsync(1, "old.ttf");
+        await fixture.PublishAsync([source]);
+        await fixture.SaveAnalysisAsync();
+        await fixture.Candidates.GetCurrentAsync(CancellationToken.None);
+        var request = (await fixture.Normalizer.CreateCurrentRequestAsync(CancellationToken.None))!;
+        fixture.Directories.AfterCreate = () => System.IO.File.SetLastWriteTimeUtc(source.Path, source.ModifiedUtc.UtcDateTime.AddMinutes(1));
+
+        var batch = await fixture.Normalizer.ExecuteAsync(request, CancellationToken.None);
+
+        Assert.NotEqual(RenameItemStatus.Renamed, Assert.Single(batch.RenameItems).Status);
+        Assert.True(System.IO.File.Exists(source.Path));
+        Assert.Equal(0, fixture.FileSystem.MoveCount);
+    }
+
+    [Fact]
+    public async Task CreateCurrentRequestAsync_ShouldLeaveOutAFileTouchedAfterCandidateCalculation()
+    {
+        await using var fixture = await RenameFixture.CreateAsync();
+        var touched = await fixture.AddAsync(1, "a.ttf");
+        var unchanged = await fixture.AddAsync(2, "b.ttf");
+        await fixture.PublishAsync([touched, unchanged]);
+        await fixture.SaveAnalysisAsync();
+        await fixture.Candidates.GetCurrentAsync(CancellationToken.None);
+        System.IO.File.SetLastWriteTimeUtc(touched.Path, touched.ModifiedUtc.UtcDateTime.AddMinutes(1));
+
+        var request = (await fixture.Normalizer.CreateCurrentRequestAsync(CancellationToken.None))!;
+
+        Assert.Equal(unchanged.Id, Assert.Single(FontOperationRequestPayloadCodec.ParseRenameExecution(request.RequestJson).Items).FileId);
+    }
+
+    [Fact]
     public async Task ExecuteAsync_ShouldStabilizePartialCancellationAndRetainLaterFiles()
     {
         await using var fixture = await RenameFixture.CreateAsync();
@@ -960,12 +1042,19 @@ public class FontFilenameNormalizerTests
         public Action? BeforeMove { get; set; }
         public Action? AfterMove { get; set; }
         public int MoveCount { get; private set; }
+        public List<string> HashedPaths { get; } = [];
         public bool FileExists(string path) => _physical.FileExists(path);
         public bool IsSameVolume(string sourcePath, string destinationPath) => _physical.IsSameVolume(sourcePath, destinationPath);
         public bool IsPhysicalPath(string path) => _physical.IsPhysicalPath(path);
         public Task<long> GetAvailableSpaceAsync(string path, CancellationToken token) => _physical.GetAvailableSpaceAsync(path, token);
         public Task CreateDirectoryAsync(string path, CancellationToken token) => _physical.CreateDirectoryAsync(path, token);
-        public Task<QuarantineFileEvidence?> ReadEvidenceAsync(string path, CancellationToken token) => _physical.ReadEvidenceAsync(path, token);
+        public Task<QuarantineFileEvidence?> ReadEvidenceAsync(string path, CancellationToken token)
+        {
+            HashedPaths.Add(path);
+            return _physical.ReadEvidenceAsync(path, token);
+        }
+
+        public Task<QuarantineFileEvidence?> ReadMetadataAsync(string path, CancellationToken token) => _physical.ReadMetadataAsync(path, token);
         public Task CopyAsync(string source, string destination, CancellationToken token) => _physical.CopyAsync(source, destination, token);
         public Task DeleteAsync(string path, CancellationToken token) => _physical.DeleteAsync(path, token);
         public async Task MoveAsync(string source, string destination, CancellationToken token)

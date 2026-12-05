@@ -67,6 +67,13 @@ public sealed class FontQuarantineManager
         _policy = policy ?? throw new ArgumentNullException(nameof(policy));
     }
 
+    private enum SourceState
+    {
+        Unchanged,
+        Changed,
+        Unsafe
+    }
+
     /// <summary>Quarantines selected physical Font Files and reports per-file progress.</summary>
     /// <param name="request">The persisted immutable quarantine request.</param>
     /// <param name="progress">Receives percentage progress across the selected files.</param>
@@ -898,14 +905,14 @@ public sealed class FontQuarantineManager
                 item.Replacements.Select(replacement => replacement.Path)
                     .Append(item.SourcePath).Append(item.StagingPath).Append(item.QuarantinePath),
                 cancellationToken).ConfigureAwait(false);
-            if (!await SourceSafetyMatchesAsync(batchId, item, cancellationToken).ConfigureAwait(false))
+            // Content is hashed once under the lease; later checks under the same lease compare metadata only,
+            // except before deleting a cross-volume source, which is the one step that cannot be undone.
+            switch (await CheckSourceAsync(batchId, item, hashContent: true, cancellationToken).ConfigureAwait(false))
             {
-                return item with { Status = QuarantineItemStatus.EvidenceDrift, Error = "Current directory or physical path safety no longer authorizes quarantine." };
-            }
-
-            if (!await MatchesAsync(item.SourcePath, item.Size, item.Sha256, item.ModifiedUtc, cancellationToken).ConfigureAwait(false))
-            {
-                return item with { Status = QuarantineItemStatus.EvidenceDrift, Error = "Source evidence changed after analysis." };
+                case SourceState.Unsafe:
+                    return item with { Status = QuarantineItemStatus.EvidenceDrift, Error = "Current directory or physical path safety no longer authorizes quarantine." };
+                case SourceState.Changed:
+                    return item with { Status = QuarantineItemStatus.EvidenceDrift, Error = "Source evidence changed after analysis." };
             }
 
             if (!FaceProofsValid(item))
@@ -913,22 +920,14 @@ public sealed class FontQuarantineManager
                 return item with { Status = QuarantineItemStatus.FailedVerification, Error = "The manifest does not prove a direct replacement for every source Face." };
             }
 
-            foreach (var replacement in item.Replacements)
-            {
-                if (!await MatchesAsync(replacement.Path, replacement.Size, replacement.Sha256, null, cancellationToken).ConfigureAwait(false))
-                {
-                    return item with { Status = QuarantineItemStatus.ReplacementMissing, Error = "A retained replacement is missing or changed." };
-                }
-            }
-
             if (!await ReplacementsMatchAsync(item, cancellationToken).ConfigureAwait(false))
             {
-                return item with { Status = QuarantineItemStatus.ReplacementMissing, Error = "A retained replacement changed before quarantine mutation." };
+                return item with { Status = QuarantineItemStatus.ReplacementMissing, Error = "A retained replacement is missing or changed." };
             }
 
             if (_fileSystem.IsSameVolume(item.SourcePath, item.QuarantinePath))
             {
-                if (!await SourceSafetyMatchesAsync(batchId, item, cancellationToken).ConfigureAwait(false))
+                if (!await SourceSafetyMatchesAsync(batchId, item, hashContent: false, cancellationToken).ConfigureAwait(false))
                 {
                     return item with { Status = QuarantineItemStatus.EvidenceDrift, Error = "Current path safety changed before quarantine movement." };
                 }
@@ -944,7 +943,7 @@ public sealed class FontQuarantineManager
                 return Quarantined(item);
             }
 
-            if (!await SourceSafetyMatchesAsync(batchId, item, cancellationToken).ConfigureAwait(false))
+            if (!await SourceSafetyMatchesAsync(batchId, item, hashContent: false, cancellationToken).ConfigureAwait(false))
             {
                 return item with { Status = QuarantineItemStatus.EvidenceDrift, Error = "Current path safety changed before quarantine staging." };
             }
@@ -958,7 +957,7 @@ public sealed class FontQuarantineManager
 
             item = item with { Status = QuarantineItemStatus.Staged, Error = null };
             await persistIntermediateAsync(item).ConfigureAwait(false);
-            if (!await SourceSafetyMatchesAsync(batchId, item, cancellationToken).ConfigureAwait(false))
+            if (!await SourceSafetyMatchesAsync(batchId, item, hashContent: false, cancellationToken).ConfigureAwait(false))
             {
                 return item with { Status = QuarantineItemStatus.EvidenceDrift, Error = "Current path safety changed before quarantine promotion." };
             }
@@ -971,9 +970,12 @@ public sealed class FontQuarantineManager
 
             item = item with { Status = QuarantineItemStatus.Promoted, Error = null };
             await persistIntermediateAsync(item).ConfigureAwait(false);
-            if (!await MatchesAsync(item.SourcePath, item.Size, item.Sha256, item.ModifiedUtc, cancellationToken).ConfigureAwait(false))
+            switch (await CheckSourceAsync(batchId, item, hashContent: true, cancellationToken).ConfigureAwait(false))
             {
-                return item with { Status = QuarantineItemStatus.EvidenceDrift, Error = "Source evidence changed during cross-volume quarantine." };
+                case SourceState.Unsafe:
+                    return item with { Status = QuarantineItemStatus.EvidenceDrift, Error = "Current path safety changed before source deletion." };
+                case SourceState.Changed:
+                    return item with { Status = QuarantineItemStatus.EvidenceDrift, Error = "Source evidence changed during cross-volume quarantine." };
             }
 
             if (!await ReplacementsMatchAsync(item, cancellationToken).ConfigureAwait(false))
@@ -981,7 +983,7 @@ public sealed class FontQuarantineManager
                 return item with { Status = QuarantineItemStatus.ReplacementMissing, Error = "A retained replacement changed during cross-volume quarantine." };
             }
 
-            if (!await SourceSafetyMatchesAsync(batchId, item, cancellationToken).ConfigureAwait(false))
+            if (!await SourceSafetyMatchesAsync(batchId, item, hashContent: false, cancellationToken).ConfigureAwait(false))
             {
                 return item with { Status = QuarantineItemStatus.EvidenceDrift, Error = "Current path safety changed before source deletion." };
             }
@@ -1068,28 +1070,43 @@ public sealed class FontQuarantineManager
         return item with { Status = QuarantineItemStatus.FailedIo, Error = error };
     }
 
-    private async Task<bool> SourceSafetyMatchesAsync(long batchId, QuarantineManifestItem item, CancellationToken cancellationToken)
+    private Task<bool> SourceSafetyMatchesAsync(long batchId, QuarantineManifestItem item, CancellationToken cancellationToken)
+        => SourceSafetyMatchesAsync(batchId, item, hashContent: true, cancellationToken);
+
+    private async Task<bool> SourceSafetyMatchesAsync(long batchId, QuarantineManifestItem item, bool hashContent, CancellationToken cancellationToken)
+        => await CheckSourceAsync(batchId, item, hashContent, cancellationToken).ConfigureAwait(false) == SourceState.Unchanged;
+
+    // Without hashContent, a source rewritten in place to the same length and modification time reads as unchanged.
+    private async Task<SourceState> CheckSourceAsync(long batchId, QuarantineManifestItem item, bool hashContent, CancellationToken cancellationToken)
     {
         if (!RecoveryPathsSafe(batchId, item))
         {
-            return false;
+            return SourceState.Unsafe;
         }
 
         try
         {
-            var current = await _fileSystem.ReadEvidenceAsync(item.SourcePath, cancellationToken).ConfigureAwait(false);
-            return current is not null
-                && current.LinkCount == 1
-                && !string.IsNullOrEmpty(item.SourcePhysicalIdentity)
-                && string.Equals(current.PhysicalIdentity, item.SourcePhysicalIdentity, StringComparison.Ordinal)
-                && current.Size == item.Size
+            var current = hashContent
+                ? await _fileSystem.ReadEvidenceAsync(item.SourcePath, cancellationToken).ConfigureAwait(false)
+                : await _fileSystem.ReadMetadataAsync(item.SourcePath, cancellationToken).ConfigureAwait(false);
+            if (current is null
+                || current.LinkCount != 1
+                || string.IsNullOrEmpty(item.SourcePhysicalIdentity)
+                || !string.Equals(current.PhysicalIdentity, item.SourcePhysicalIdentity, StringComparison.Ordinal)
+                || !RecoveryPathsSafe(batchId, item))
+            {
+                return SourceState.Unsafe;
+            }
+
+            return current.Size == item.Size
                 && current.ModifiedUtc == item.ModifiedUtc
-                && current.Sha256.Span.SequenceEqual(item.Sha256.Span)
-                && RecoveryPathsSafe(batchId, item);
+                && (!hashContent || current.Sha256.Span.SequenceEqual(item.Sha256.Span))
+                    ? SourceState.Unchanged
+                    : SourceState.Changed;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            return false;
+            return SourceState.Unsafe;
         }
     }
 

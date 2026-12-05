@@ -318,7 +318,8 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
                                 await PersistItemAsync(manifest, index).ConfigureAwait(false);
                             }
 
-                            if (!await MatchesAsync(item, current).ConfigureAwait(false))
+                            // The content was hashed above under this lease; only metadata is rechecked before the move.
+                            if (!await MatchesAsync(item, current, hashContent: false).ConfigureAwait(false))
                             {
                                 throw new IOException("The file changed before its final move.");
                             }
@@ -344,7 +345,7 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
                     manifest = WithItem(manifest, index, item);
                 }
 
-                if (await MatchesAsync(item, source).ConfigureAwait(false))
+                if (await MatchesAsync(item, source, hashContent: false).ConfigureAwait(false))
                 {
                     _coordinator.SetRenamePathAvailable(source, true);
                 }
@@ -412,16 +413,19 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
                         : null;
     }
 
-    private async Task<bool> MatchesAsync(RenameItemRecord item, string path)
+    // Without hashContent, a file rewritten in place to the same length and modification time reads as unchanged.
+    private async Task<bool> MatchesAsync(RenameItemRecord item, string path, bool hashContent = true)
     {
         if (!_fileSystem.FileExists(path) || SafetyReason(item.Evidence, path, checkInUse: false) is not null)
         {
             return false;
         }
 
-        var evidence = await _fileSystem.ReadEvidenceAsync(path, CancellationToken.None).ConfigureAwait(false);
+        var evidence = hashContent
+            ? await _fileSystem.ReadEvidenceAsync(path, CancellationToken.None).ConfigureAwait(false)
+            : await _fileSystem.ReadMetadataAsync(path, CancellationToken.None).ConfigureAwait(false);
         return evidence is not null && evidence.Size == item.Evidence.Size && evidence.ModifiedUtc == item.Evidence.ModifiedUtc
-            && evidence.Sha256.Span.SequenceEqual(item.Evidence.Sha256.Span)
+            && (!hashContent || evidence.Sha256.Span.SequenceEqual(item.Evidence.Sha256.Span))
             && _identity.GetIdentity(path) == item.Evidence.PhysicalIdentity;
     }
 

@@ -126,6 +126,7 @@ public sealed class FontMaintenanceRuntimeTests
         public Task CopyAsync(string source, string destination, CancellationToken token) => _physical.CopyAsync(source, destination, token);
         public Task MoveAsync(string source, string destination, CancellationToken token) => _physical.MoveAsync(source, destination, token);
         public Task DeleteAsync(string path, CancellationToken token) => _physical.DeleteAsync(path, token);
+        public Task<QuarantineFileEvidence?> ReadMetadataAsync(string path, CancellationToken token) => _physical.ReadMetadataAsync(path, token);
         public async Task<QuarantineFileEvidence?> ReadEvidenceAsync(string path, CancellationToken token)
         {
             if (_pause && path == sourcePath)

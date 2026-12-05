@@ -40,6 +40,12 @@ public interface IQuarantineFileSystem
     /// <returns>The current evidence, or <see langword="null"/> when the file is absent.</returns>
     Task<QuarantineFileEvidence?> ReadEvidenceAsync(string path, CancellationToken cancellationToken);
 
+    /// <summary>Reads current length, modification time, physical identity, and link count without reading content.</summary>
+    /// <param name="path">The exact file path.</param>
+    /// <param name="cancellationToken">A token that cancels before the read.</param>
+    /// <returns>The current evidence with an empty SHA-256, or <see langword="null"/> when the file is absent.</returns>
+    Task<QuarantineFileEvidence?> ReadMetadataAsync(string path, CancellationToken cancellationToken);
+
     /// <summary>Copies a source into a new staging path without overwriting.</summary>
     /// <param name="sourcePath">The exact source path.</param>
     /// <param name="destinationPath">The generated staging path.</param>

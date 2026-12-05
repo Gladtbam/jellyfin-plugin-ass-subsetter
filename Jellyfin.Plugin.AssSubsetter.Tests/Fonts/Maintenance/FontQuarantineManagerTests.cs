@@ -602,6 +602,76 @@ public sealed class FontQuarantineManagerTests
     }
 
     [Fact]
+    public async Task QuarantineAsync_ShouldKeepASourceRewrittenInPlaceDuringCrossVolumeCopy()
+    {
+        var fixture = await QuarantineFixture.CreateAsync(sameVolume: false);
+        // Same length and modification time: only the content hash before deletion can tell.
+        fixture.FileSystem.AfterCopy = () => fixture.FileSystem.Add(fixture.SourcePath, [9, 9, 9, 9], DateTimeOffset.UnixEpoch);
+
+        var result = await fixture.Manager.QuarantineAsync(fixture.Request, null, CancellationToken.None);
+
+        Assert.Equal(QuarantineItemStatus.EvidenceDrift, Assert.Single(result.Items).Status);
+        Assert.Equal(System.Security.Cryptography.SHA256.HashData([9, 9, 9, 9]), (await fixture.FileSystem.ReadEvidenceAsync(fixture.SourcePath, CancellationToken.None))!.Sha256.ToArray());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task QuarantineAsync_ShouldKeepASourceTouchedAfterItsContentWasHashed(bool sameVolume)
+    {
+        var fixture = await QuarantineFixture.CreateAsync(sameVolume);
+        // The replacement is hashed after the source, so a later touch leaves only metadata to tell.
+        fixture.FileSystem.AfterEvidenceRead = path =>
+        {
+            if (string.Equals(path, fixture.RetainedPath, StringComparison.OrdinalIgnoreCase))
+            {
+                fixture.FileSystem.AfterEvidenceRead = null;
+                fixture.FileSystem.Add(fixture.SourcePath, [1, 2, 3, 4], DateTimeOffset.UnixEpoch.AddSeconds(1));
+            }
+        };
+
+        var result = await fixture.Manager.QuarantineAsync(fixture.Request, null, CancellationToken.None);
+
+        Assert.Equal(QuarantineItemStatus.EvidenceDrift, Assert.Single(result.Items).Status);
+        Assert.True(fixture.FileSystem.FileExists(fixture.SourcePath));
+        Assert.Equal(0, fixture.FileSystem.MoveCount);
+        Assert.Equal(0, fixture.FileSystem.CopyCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task QuarantineAsync_ShouldHashEachFileOnceExceptBeforeDeletingACrossVolumeSource(bool sameVolume)
+    {
+        var fixture = await QuarantineFixture.CreateAsync(sameVolume);
+
+        var result = await fixture.Manager.QuarantineAsync(fixture.Request, null, CancellationToken.None);
+
+        var item = Assert.Single(result.Items);
+        Assert.Equal(QuarantineItemStatus.Quarantined, item.Status);
+        var hashes = fixture.FileSystem.HashedPaths.CountBy(path => path).ToDictionary(StringComparer.OrdinalIgnoreCase);
+        var metadata = fixture.FileSystem.MetadataPaths.CountBy(path => path).ToDictionary(StringComparer.OrdinalIgnoreCase);
+        if (sameVolume)
+        {
+            Assert.Equal(2, hashes.Count);
+            Assert.Equal(1, hashes[fixture.SourcePath]);
+            Assert.Equal(1, hashes[fixture.RetainedPath]);
+            Assert.Equal(1, Assert.Single(metadata).Value);
+            Assert.Equal(1, metadata[fixture.SourcePath]);
+        }
+        else
+        {
+            Assert.Equal(4, hashes.Count);
+            Assert.Equal(2, hashes[fixture.SourcePath]);
+            Assert.Equal(1, hashes[item.StagingPath]);
+            Assert.Equal(1, hashes[item.QuarantinePath]);
+            Assert.Equal(2, hashes[fixture.RetainedPath]);
+            Assert.Equal(3, Assert.Single(metadata).Value);
+            Assert.Equal(3, metadata[fixture.SourcePath]);
+        }
+    }
+
+    [Fact]
     public async Task QuarantineAsync_ShouldRejectCollectionWithUncoveredUniqueFace()
     {
         var fixture = await QuarantineFixture.CreateAsync(
@@ -1498,6 +1568,10 @@ public sealed class FontQuarantineManagerTests
 
         public Action<string>? AfterEvidenceRead { get; set; }
 
+        public List<string> HashedPaths { get; } = [];
+
+        public List<string> MetadataPaths { get; } = [];
+
         public void Add(string path, byte[] bytes, DateTimeOffset modifiedUtc)
             => _files[path] = (bytes, modifiedUtc);
 
@@ -1529,8 +1603,23 @@ public sealed class FontQuarantineManagerTests
                 System.Security.Cryptography.SHA256.HashData(file.Bytes),
                 Identities.GetValueOrDefault(path, path),
                 LinkCounts.GetValueOrDefault(path, 1U));
+            HashedPaths.Add(path);
             AfterEvidenceRead?.Invoke(path);
             return Task.FromResult<QuarantineFileEvidence?>(evidence);
+        }
+
+        public Task<QuarantineFileEvidence?> ReadMetadataAsync(string path, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            MetadataPaths.Add(path);
+            return Task.FromResult(_files.TryGetValue(path, out var file)
+                ? new QuarantineFileEvidence(
+                    file.Bytes.Length,
+                    file.ModifiedUtc,
+                    ReadOnlyMemory<byte>.Empty,
+                    Identities.GetValueOrDefault(path, path),
+                    LinkCounts.GetValueOrDefault(path, 1U))
+                : null);
         }
 
         public Task CopyAsync(string sourcePath, string destinationPath, CancellationToken cancellationToken)

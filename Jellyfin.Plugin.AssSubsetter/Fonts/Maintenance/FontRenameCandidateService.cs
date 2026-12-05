@@ -317,9 +317,10 @@ public sealed class FontRenameCandidateService
                 return "in-use";
             }
 
-            var evidence = await _files.ReadEvidenceAsync(path, cancellationToken).ConfigureAwait(false);
+            // The rename itself hashes the content under its lease; authorization compares metadata only.
+            var evidence = await _files.ReadMetadataAsync(path, cancellationToken).ConfigureAwait(false);
             if (evidence is null || evidence.Size != candidate.File.Size || evidence.ModifiedUtc != candidate.File.ModifiedUtc || evidence.LinkCount != 1
-                || evidence.PhysicalIdentity != candidate.File.PhysicalIdentity || !evidence.Sha256.Span.SequenceEqual(candidate.File.Sha256.Span))
+                || evidence.PhysicalIdentity != candidate.File.PhysicalIdentity)
             {
                 return "source-evidence-drift";
             }
