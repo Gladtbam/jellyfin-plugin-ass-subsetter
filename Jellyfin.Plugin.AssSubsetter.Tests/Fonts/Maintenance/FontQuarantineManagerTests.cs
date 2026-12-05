@@ -1192,6 +1192,24 @@ public sealed class FontQuarantineManagerTests
     }
 
     [Fact]
+    public async Task ReconcileAsync_ShouldRemoveLeftoverStagingWithoutCountingACompletedQuarantine()
+    {
+        QuarantineFixture fixture = await QuarantineFixture.CreateAsync(sameVolume: true);
+        await fixture.Manager.QuarantineAsync(fixture.Request, null, CancellationToken.None);
+        QuarantineManifestItem item = Assert.Single(Assert.Single(await fixture.ManifestStore.LoadAllAsync(CancellationToken.None)).Items);
+        Assert.Equal(QuarantineItemStatus.Quarantined, item.Status);
+        fixture.FileSystem.Add(item.StagingPath, [1, 2, 3, 4], DateTimeOffset.UnixEpoch);
+
+        int reconciled = await fixture.Manager.ReconcileAsync(CancellationToken.None);
+
+        QuarantineManifestItem reconciledItem = Assert.Single(Assert.Single(await fixture.ManifestStore.LoadAllAsync(CancellationToken.None)).Items);
+        Assert.Equal(0, reconciled);
+        Assert.Equal(item, reconciledItem);
+        Assert.False(fixture.FileSystem.FileExists(item.StagingPath));
+        Assert.True(fixture.FileSystem.FileExists(item.QuarantinePath));
+    }
+
+    [Fact]
     public async Task ReconcileAsync_ShouldImportManifestAfterDatabaseRebuild()
     {
         QuarantineFixture fixture = await QuarantineFixture.CreateAsync(sameVolume: true);

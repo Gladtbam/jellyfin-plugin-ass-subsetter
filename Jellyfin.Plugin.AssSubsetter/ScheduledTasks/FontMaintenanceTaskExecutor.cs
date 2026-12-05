@@ -190,81 +190,44 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
     {
         ArgumentNullException.ThrowIfNull(progress);
         progress.Report(0);
-        if (!await TryEnterTaskAsync(cancellationToken).ConfigureAwait(false))
-        {
-            return new FontTaskExecutionResult(null, FontTaskOutcome.TaskActive);
-        }
-
-        try
-        {
-            return await RunAnalysisCoreAsync(progress, allowScheduledWork: false, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            ReleaseTask();
-        }
+        return await RunExclusiveAsync(() => RunAnalysisCoreAsync(progress, allowScheduledWork: false, cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<FontTaskExecutionResult> RunAnalysisCoreAsync(IProgress<double> progress, bool allowScheduledWork, CancellationToken cancellationToken)
     {
         await _filenameNormalizer.ReconcileAsync(cancellationToken).ConfigureAwait(false);
         OperationRequest? request = await ClaimAnalysisOrRebuildRequestAsync(allowScheduledWork, cancellationToken).ConfigureAwait(false);
-        if (request is null)
+        return request is null
+            ? new FontTaskExecutionResult(null, FontTaskOutcome.RequestMissing)
+            : await RunClaimedAsync(request, () => AnalyzeClaimedAsync(request, progress, cancellationToken), cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<FontTaskExecutionResult> AnalyzeClaimedAsync(OperationRequest request, IProgress<double> progress, CancellationToken cancellationToken)
+    {
+        var (batchId, batchStatus, scan) = await _workflow.RunForMaintenanceAsync(request.Id, request.Kind == FontOperationKind.RebuildDerivedData, progress, cancellationToken).ConfigureAwait(false);
+        long generationId = scan.GenerationId;
+        OperationRequestStatus status = batchStatus == AnalysisBatchStatus.Complete
+            ? OperationRequestStatus.Complete
+            : OperationRequestStatus.Failed;
+        await CompleteRequestAsync(
+            request with { ResultJson = status == OperationRequestStatus.Complete ? JsonSerializer.Serialize(new FontScanOutcome(generationId, batchId, scan.HasChanges, scan.ChangeReasons), _jsonOptions) : null },
+            status,
+            status == OperationRequestStatus.Failed ? "The analysis batch did not complete." : null).ConfigureAwait(false);
+        if (status == OperationRequestStatus.Complete)
         {
-            return new FontTaskExecutionResult(null, FontTaskOutcome.RequestMissing);
+            progress.Report(100);
         }
 
-        try
-        {
-            var (batchId, batchStatus, scan) = await _workflow.RunForMaintenanceAsync(request.Id, request.Kind == FontOperationKind.RebuildDerivedData, progress, cancellationToken).ConfigureAwait(false);
-            long generationId = scan.GenerationId;
-            OperationRequestStatus status = batchStatus == AnalysisBatchStatus.Complete
-                ? OperationRequestStatus.Complete
-                : OperationRequestStatus.Failed;
-            await CompleteRequestAsync(
-                request with { ResultJson = status == OperationRequestStatus.Complete ? JsonSerializer.Serialize(new FontScanOutcome(generationId, batchId, scan.HasChanges, scan.ChangeReasons), _jsonOptions) : null },
-                status,
-                status == OperationRequestStatus.Failed ? "The analysis batch did not complete." : null).ConfigureAwait(false);
-            if (status == OperationRequestStatus.Complete)
-            {
-                progress.Report(100);
-            }
-
-            return new FontTaskExecutionResult(
-                batchId,
-                status == OperationRequestStatus.Complete ? (scan.HasChanges ? FontTaskOutcome.Analyzed : FontTaskOutcome.NoChanges) : FontTaskExecutionResult.FromBatch(batchStatus),
-                request.Id);
-        }
-        catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
-        {
-            await CompleteRequestAsync(request, OperationRequestStatus.Cancelled, "The scheduled task was cancelled.").ConfigureAwait(false);
-            AddOperationRequestIdentifiers(exception, request);
-            throw;
-        }
-        catch (Exception exception)
-        {
-            await CompleteRequestAsync(request, OperationRequestStatus.Failed, exception.Message).ConfigureAwait(false);
-            AddOperationRequestIdentifiers(exception, request);
-            throw;
-        }
+        return new FontTaskExecutionResult(
+            batchId,
+            status == OperationRequestStatus.Complete ? (scan.HasChanges ? FontTaskOutcome.Analyzed : FontTaskOutcome.NoChanges) : FontTaskExecutionResult.FromBatch(batchStatus),
+            request.Id);
     }
 
     private async Task<FontTaskExecutionResult> RunQuarantineAsync(IProgress<double> progress, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(progress);
-        if (!await TryEnterTaskAsync(cancellationToken).ConfigureAwait(false))
-        {
-            return new FontTaskExecutionResult(null, FontTaskOutcome.TaskActive);
-        }
-
-        try
-        {
-            return await RunQuarantineCoreAsync(progress, allowScheduledWork: false, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            ReleaseTask();
-        }
+        return await RunExclusiveAsync(() => RunQuarantineCoreAsync(progress, allowScheduledWork: false, cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<FontTaskExecutionResult> RunQuarantineCoreAsync(IProgress<double> progress, bool allowScheduledWork, CancellationToken cancellationToken)
@@ -328,19 +291,21 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
             }
         }
 
-        if (!await IsCurrentRequestAnalysisAsync(request, cancellationToken).ConfigureAwait(false))
-        {
-            const string Error = "The request analysis is missing, stale, or no longer matches the published inventory.";
-            await CompleteRequestAsync(request, OperationRequestStatus.Failed, Error).ConfigureAwait(false);
-            var exception = new InvalidOperationException(Error);
-            AddOperationRequestIdentifiers(exception, request);
-            throw exception;
-        }
-
-        progress.Report(5);
-        return await ExecuteRequestAsync(
+        return await RunClaimedAsync(
             request,
-            (operationRequest, token) => _quarantine(operationRequest, new ScaledProgress(progress, 5, 95), token),
+            async () =>
+            {
+                if (!await IsCurrentRequestAnalysisAsync(request, cancellationToken).ConfigureAwait(false))
+                {
+                    throw new InvalidOperationException("The request analysis is missing, stale, or no longer matches the published inventory.");
+                }
+
+                progress.Report(5);
+                return await RunMaintenanceOperationAsync(
+                    request,
+                    (operationRequest, token) => _quarantine(operationRequest, new ScaledProgress(progress, 5, 95), token),
+                    cancellationToken).ConfigureAwait(false);
+            },
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -349,41 +314,22 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
     /// <returns>The maintenance batch or safe-skip summary.</returns>
     public async Task<FontTaskExecutionResult> RestoreQuarantinedFontsAsync(CancellationToken cancellationToken)
     {
-        if (!await TryEnterTaskAsync(cancellationToken).ConfigureAwait(false))
-        {
-            return new FontTaskExecutionResult(null, FontTaskOutcome.TaskActive);
-        }
-
-        try
-        {
-            OperationRequest? request = await _repository.ClaimNextOperationAsync(
-                FontOperationKind.Restore,
-                cancellationToken).ConfigureAwait(false);
-            return request is null
-                ? new FontTaskExecutionResult(null, FontTaskOutcome.RequestMissing)
-                : await ExecuteRequestAsync(request, _restore, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            ReleaseTask();
-        }
+        return await RunExclusiveAsync(
+            async () =>
+            {
+                OperationRequest? request = await _repository.ClaimNextOperationAsync(
+                    FontOperationKind.Restore,
+                    cancellationToken).ConfigureAwait(false);
+                return request is null
+                    ? new FontTaskExecutionResult(null, FontTaskOutcome.RequestMissing)
+                    : await ExecuteRequestAsync(request, _restore, cancellationToken).ConfigureAwait(false);
+            },
+            cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<FontTaskExecutionResult> RunPurgeAsync(IProgress<double> progress, CancellationToken cancellationToken)
     {
-        if (!await TryEnterTaskAsync(cancellationToken).ConfigureAwait(false))
-        {
-            return new FontTaskExecutionResult(null, FontTaskOutcome.TaskActive);
-        }
-
-        try
-        {
-            return await RunPurgeCoreAsync(progress, allowScheduledWork: false, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            ReleaseTask();
-        }
+        return await RunExclusiveAsync(() => RunPurgeCoreAsync(progress, allowScheduledWork: false, cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<FontTaskExecutionResult> RunPurgeCoreAsync(IProgress<double> progress, bool allowScheduledWork, CancellationToken cancellationToken)
@@ -391,58 +337,33 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
         OperationRequest? request = allowScheduledWork
             ? await ClaimOrSynthesizeTaskRequestAsync(FontOperationKind.Purge, cancellationToken).ConfigureAwait(false)
             : await _repository.ClaimNextOperationAsync(FontOperationKind.Purge, cancellationToken).ConfigureAwait(false);
-        if (request is null)
+        return request is null
+            ? new FontTaskExecutionResult(null, FontTaskOutcome.RequestMissing)
+            : await RunClaimedAsync(request, () => PurgeClaimedAsync(request, progress, cancellationToken), cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<FontTaskExecutionResult> PurgeClaimedAsync(OperationRequest request, IProgress<double> progress, CancellationToken cancellationToken)
+    {
+        if (_logger.IsEnabled(LogLevel.Information))
         {
-            return new FontTaskExecutionResult(null, FontTaskOutcome.RequestMissing);
+            _logger.LogInformation("[AssSubsetter] Quarantine purge verification started. RequestId: {RequestId}.", request.Id);
         }
 
-        try
+        progress.Report(5);
+        int purged = await _purge(new ScaledProgress(progress, 5, 95), cancellationToken).ConfigureAwait(false);
+        progress.Report(95);
+        await CompleteRequestAsync(request, OperationRequestStatus.Complete, null).ConfigureAwait(false);
+        if (_logger.IsEnabled(LogLevel.Information))
         {
-            if (_logger.IsEnabled(LogLevel.Information))
-            {
-                _logger.LogInformation("[AssSubsetter] Quarantine purge verification started. RequestId: {RequestId}.", request.Id);
-            }
+            _logger.LogInformation("[AssSubsetter] Quarantine purge completed. RequestId: {RequestId}; PurgedFiles: {PurgedFiles}.", request.Id, purged);
+        }
 
-            progress.Report(5);
-            int purged = await _purge(new ScaledProgress(progress, 5, 95), cancellationToken).ConfigureAwait(false);
-            progress.Report(95);
-            await CompleteRequestAsync(request, OperationRequestStatus.Complete, null).ConfigureAwait(false);
-            if (_logger.IsEnabled(LogLevel.Information))
-            {
-                _logger.LogInformation("[AssSubsetter] Quarantine purge completed. RequestId: {RequestId}; PurgedFiles: {PurgedFiles}.", request.Id, purged);
-            }
-
-            return new FontTaskExecutionResult(null, FontTaskOutcome.Purged, request.Id);
-        }
-        catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
-        {
-            await CompleteRequestAsync(request, OperationRequestStatus.Cancelled, "The scheduled task was cancelled.").ConfigureAwait(false);
-            AddOperationRequestIdentifiers(exception, request);
-            throw;
-        }
-        catch (Exception exception)
-        {
-            await CompleteRequestAsync(request, OperationRequestStatus.Failed, exception.Message).ConfigureAwait(false);
-            AddOperationRequestIdentifiers(exception, request);
-            throw;
-        }
+        return new FontTaskExecutionResult(null, FontTaskOutcome.Purged, request.Id);
     }
 
     private async Task<FontTaskExecutionResult> RunFilenameOperationAsync(IProgress<double> progress, CancellationToken cancellationToken)
     {
-        if (!await TryEnterTaskAsync(cancellationToken).ConfigureAwait(false))
-        {
-            return new FontTaskExecutionResult(null, FontTaskOutcome.TaskActive);
-        }
-
-        try
-        {
-            return await RunFilenameOperationCoreAsync(progress, allowScheduledWork: false, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            ReleaseTask();
-        }
+        return await RunExclusiveAsync(() => RunFilenameOperationCoreAsync(progress, allowScheduledWork: false, cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<FontTaskExecutionResult> RunFilenameOperationCoreAsync(IProgress<double> progress, bool allowScheduledWork, CancellationToken cancellationToken)
@@ -494,6 +415,27 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
 
             _taskActive = true;
             return true;
+        }
+    }
+
+    /// <summary>Runs <paramref name="work"/> while holding the shared execution slot.</summary>
+    /// <param name="work">The font task.</param>
+    /// <param name="cancellationToken">Cancels the wait for catalog recovery.</param>
+    /// <returns>The task result, or <see cref="FontTaskOutcome.TaskActive"/> when another font task holds the slot.</returns>
+    private async Task<FontTaskExecutionResult> RunExclusiveAsync(Func<Task<FontTaskExecutionResult>> work, CancellationToken cancellationToken)
+    {
+        if (!await TryEnterTaskAsync(cancellationToken).ConfigureAwait(false))
+        {
+            return new FontTaskExecutionResult(null, FontTaskOutcome.TaskActive);
+        }
+
+        try
+        {
+            return await work().ConfigureAwait(false);
+        }
+        finally
+        {
+            ReleaseTask();
         }
     }
 
@@ -563,53 +505,75 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
         return IsCurrent(analysis, inventory);
     }
 
-    private async Task<FontTaskExecutionResult> ExecuteRequestAsync(
+    private Task<FontTaskExecutionResult> ExecuteRequestAsync(
+        OperationRequest request,
+        Func<OperationRequest, CancellationToken, Task<MaintenanceBatch>> operation,
+        CancellationToken cancellationToken)
+        => RunClaimedAsync(request, () => RunMaintenanceOperationAsync(request, operation, cancellationToken), cancellationToken);
+
+    private async Task<FontTaskExecutionResult> RunMaintenanceOperationAsync(
         OperationRequest request,
         Func<OperationRequest, CancellationToken, Task<MaintenanceBatch>> operation,
         CancellationToken cancellationToken)
     {
+        if (_logger.IsEnabled(LogLevel.Information))
+        {
+            _logger.LogInformation("[AssSubsetter] File maintenance started. RequestId: {RequestId}; Kind: {Kind}.", request.Id, request.Kind);
+        }
+
+        var stopwatch = Stopwatch.StartNew();
+        MaintenanceBatch batch = await operation(request, cancellationToken).ConfigureAwait(false);
+        LogLevel logLevel = batch.Status == MaintenanceBatchStatus.Complete ? LogLevel.Information : LogLevel.Warning;
+        if (_logger.IsEnabled(logLevel))
+        {
+            string counts = batch.RenameItems.Count > 0
+                ? string.Join(", ", batch.RenameItems.GroupBy(item => item.Status).Select(group => group.Key + ":" + group.Count()))
+                : string.Join(", ", batch.Items.GroupBy(item => item.Status).Select(group => group.Key + ":" + group.Count()));
+            string errors = string.Join("; ", batch.RenameItems.Select(item => item.Error).Concat(batch.Items.Select(item => item.Error))
+                .Where(error => !string.IsNullOrEmpty(error)).GroupBy(error => error).Select(group => group.Key + " (" + group.Count() + ")"));
+            _logger.Log(
+                logLevel,
+                "[AssSubsetter] File maintenance finished. RequestId: {RequestId}; BatchId: {BatchId}; Kind: {Kind}; Status: {Status}; Counts: {Counts}; Reasons: {Reasons}; ElapsedMs: {ElapsedMs}.",
+                request.Id,
+                batch.Id,
+                request.Kind,
+                batch.Status,
+                counts,
+                errors,
+                stopwatch.ElapsedMilliseconds);
+        }
+
+        OperationRequestStatus requestStatus = batch.Status switch
+        {
+            MaintenanceBatchStatus.Cancelled => OperationRequestStatus.Cancelled,
+            MaintenanceBatchStatus.Failed or MaintenanceBatchStatus.Running => OperationRequestStatus.Failed,
+            _ => OperationRequestStatus.Complete
+        };
+        await CompleteRequestAsync(
+            request,
+            requestStatus,
+            requestStatus == OperationRequestStatus.Failed
+                ? batch.Status == MaintenanceBatchStatus.Running ? "The maintenance batch was interrupted; its durable manifest remains recoverable." : "The maintenance batch failed."
+                : null).ConfigureAwait(false);
+        return new FontTaskExecutionResult(batch.Id, FontTaskExecutionResult.FromBatch(batch.Status), request.Id);
+    }
+
+    /// <summary>
+    ///     Runs <paramref name="work"/> for a claimed request. When the work throws, the request is closed as cancelled or
+    ///     failed so it never stays claimed, and the exception carries the request identifiers.
+    /// </summary>
+    /// <param name="request">The claimed request.</param>
+    /// <param name="work">Executes the request and closes it on success.</param>
+    /// <param name="cancellationToken">The token whose cancellation closes the request as cancelled instead of failed.</param>
+    /// <returns>The result of <paramref name="work"/>.</returns>
+    private async Task<FontTaskExecutionResult> RunClaimedAsync(
+        OperationRequest request,
+        Func<Task<FontTaskExecutionResult>> work,
+        CancellationToken cancellationToken)
+    {
         try
         {
-            if (_logger.IsEnabled(LogLevel.Information))
-            {
-                _logger.LogInformation("[AssSubsetter] File maintenance started. RequestId: {RequestId}; Kind: {Kind}.", request.Id, request.Kind);
-            }
-
-            var stopwatch = Stopwatch.StartNew();
-            MaintenanceBatch batch = await operation(request, cancellationToken).ConfigureAwait(false);
-            LogLevel logLevel = batch.Status == MaintenanceBatchStatus.Complete ? LogLevel.Information : LogLevel.Warning;
-            if (_logger.IsEnabled(logLevel))
-            {
-                string counts = batch.RenameItems.Count > 0
-                    ? string.Join(", ", batch.RenameItems.GroupBy(item => item.Status).Select(group => group.Key + ":" + group.Count()))
-                    : string.Join(", ", batch.Items.GroupBy(item => item.Status).Select(group => group.Key + ":" + group.Count()));
-                string errors = string.Join("; ", batch.RenameItems.Select(item => item.Error).Concat(batch.Items.Select(item => item.Error))
-                    .Where(error => !string.IsNullOrEmpty(error)).GroupBy(error => error).Select(group => group.Key + " (" + group.Count() + ")"));
-                _logger.Log(
-                    logLevel,
-                    "[AssSubsetter] File maintenance finished. RequestId: {RequestId}; BatchId: {BatchId}; Kind: {Kind}; Status: {Status}; Counts: {Counts}; Reasons: {Reasons}; ElapsedMs: {ElapsedMs}.",
-                    request.Id,
-                    batch.Id,
-                    request.Kind,
-                    batch.Status,
-                    counts,
-                    errors,
-                    stopwatch.ElapsedMilliseconds);
-            }
-
-            OperationRequestStatus requestStatus = batch.Status switch
-            {
-                MaintenanceBatchStatus.Cancelled => OperationRequestStatus.Cancelled,
-                MaintenanceBatchStatus.Failed or MaintenanceBatchStatus.Running => OperationRequestStatus.Failed,
-                _ => OperationRequestStatus.Complete
-            };
-            await CompleteRequestAsync(
-                request,
-                requestStatus,
-                requestStatus == OperationRequestStatus.Failed
-                    ? batch.Status == MaintenanceBatchStatus.Running ? "The maintenance batch was interrupted; its durable manifest remains recoverable." : "The maintenance batch failed."
-                    : null).ConfigureAwait(false);
-            return new FontTaskExecutionResult(batch.Id, FontTaskExecutionResult.FromBatch(batch.Status), request.Id);
+            return await work().ConfigureAwait(false);
         }
         catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
         {

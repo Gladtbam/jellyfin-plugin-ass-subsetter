@@ -48,12 +48,9 @@ public sealed partial class FontMaintenanceTaskExecutor
             return result;
         }
 
-        if (!await TryEnterTaskAsync(cancellationToken).ConfigureAwait(false))
-        {
-            return new FontTaskExecutionResult(null, FontTaskOutcome.TaskActive);
-        }
+        return await RunExclusiveAsync(RunStagesAsync, cancellationToken).ConfigureAwait(false);
 
-        try
+        async Task<FontTaskExecutionResult> RunStagesAsync()
         {
             int totalSteps = steps.Count + 1;
             for (int index = 0; index < steps.Count; index++)
@@ -94,10 +91,6 @@ public sealed partial class FontMaintenanceTaskExecutor
 
             progress.Report(100);
             return result;
-        }
-        finally
-        {
-            ReleaseTask();
         }
     }
 

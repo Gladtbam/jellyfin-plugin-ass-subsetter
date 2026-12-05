@@ -364,15 +364,7 @@ public sealed class FontQuarantineManager
                     continue;
                 }
 
-                bool replacementsValid = FaceProofsValid(item);
-                foreach (QuarantineReplacementEvidence replacement in item.Replacements)
-                {
-                    if (!await MatchesAsync(replacement.Path, replacement.Size, replacement.Sha256, null, cancellationToken).ConfigureAwait(false))
-                    {
-                        replacementsValid = false;
-                        break;
-                    }
-                }
+                bool replacementsValid = FaceProofsValid(item) && await ReplacementsMatchAsync(item, cancellationToken).ConfigureAwait(false);
 
                 QuarantineManifestItem result;
                 if (!replacementsValid)
@@ -438,294 +430,266 @@ public sealed class FontQuarantineManager
         IReadOnlyList<QuarantineManifest> manifests = await _manifestStore.LoadAllAsync(cancellationToken).ConfigureAwait(false);
         foreach (QuarantineManifest loaded in manifests)
         {
-            QuarantineManifest manifest = loaded;
-            manifest.ValidateCurrentFormat();
-            MaintenanceBatch? batch = await _repository.GetMaintenanceBatchAsync(manifest.BatchId, cancellationToken).ConfigureAwait(false);
-            if (batch is null)
-            {
-                var imported = new MaintenanceBatch
-                {
-                    Id = manifest.BatchId,
-                    OperationRequestId = manifest.OperationRequestId,
-                    Kind = FontOperationKind.Quarantine,
-                    Status = MaintenanceBatchStatus.Partial,
-                    StartedUtc = manifest.CreatedUtc,
-                    SummaryJson = "{}"
-                };
-                batch = BatchWithManifest(imported, manifest, MaintenanceBatchStatus.Partial, null);
-                await _repository.ImportMaintenanceBatchAsync(
-                    batch,
-                    manifest.AnalysisBatchId,
-                    manifest.OperationIdempotencyKey,
-                    manifest.OperationRequestJson,
-                    cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
-                await ReplayManifestAsync(batch, manifest, cancellationToken).ConfigureAwait(false);
-            }
-
-            for (int index = 0; index < manifest.Items.Count; index++)
+            loaded.ValidateCurrentFormat();
+            MaintenanceBatch batch = await LoadOrImportBatchAsync(loaded, cancellationToken).ConfigureAwait(false);
+            var manifest = new RecoveringManifest(this, batch, loaded);
+            for (int index = 0; index < loaded.Items.Count; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                QuarantineManifestItem item = manifest.Items[index];
-                if (item.Status is QuarantineItemStatus.Restored or QuarantineItemStatus.Purged)
+                if (await ReconcileItemAsync(manifest, index, cancellationToken).ConfigureAwait(false))
                 {
-                    continue;
-                }
-
-                if (!RecoveryPathsSafe(manifest.BatchId, item))
-                {
-                    continue;
-                }
-
-                IAsyncDisposable lease = await _coordinator.AcquireExclusiveAsync(
-                    item.Replacements.Select(replacement => replacement.Path)
-                        .Append(item.SourcePath)
-                        .Append(item.StagingPath)
-                        .Append(item.QuarantinePath)
-                        .Append(RestoreStagingPath(manifest.BatchId, item)),
-                    cancellationToken).ConfigureAwait(false);
-                await using var leaseScope = lease.ConfigureAwait(false);
-                if (item.Status == QuarantineItemStatus.Restoring)
-                {
-                    QuarantineManifestItem restored = await ReconcileRestoreItemAsync(
-                        manifest.BatchId,
-                        item,
-                        cancellationToken).ConfigureAwait(false);
-                    if (restored != item)
-                    {
-                        manifest = ReplaceItem(manifest, index, restored);
-                        await PersistItemAsync(batch, manifest, index).ConfigureAwait(false);
-                        reconciled++;
-                    }
-
-                    continue;
-                }
-
-                if (item.Status == QuarantineItemStatus.Cancelled && _fileSystem.FileExists(item.StagingPath))
-                {
-                    QuarantineManifestItem blocked = item with
-                    {
-                        Error = "Recovery was blocked because existing staging ownership for the cancelled item cannot be verified."
-                    };
-                    if (blocked != item)
-                    {
-                        manifest = ReplaceItem(manifest, index, blocked);
-                        await PersistItemAsync(batch, manifest, index).ConfigureAwait(false);
-                        reconciled++;
-                    }
-
-                    continue;
-                }
-
-                if (_fileSystem.FileExists(item.SourcePath)
-                    && !await SourceSafetyMatchesAsync(manifest.BatchId, item, cancellationToken).ConfigureAwait(false))
-                {
-                    item = item with { Status = QuarantineItemStatus.EvidenceDrift, Error = "Current source identity, links, bytes, or policy no longer authorize recovery mutation." };
-                    manifest = ReplaceItem(manifest, index, item);
-                    await PersistItemAsync(batch, manifest, index).ConfigureAwait(false);
-                    continue;
-                }
-
-                bool sourceValid = await MatchesAsync(
-                    item.SourcePath,
-                    item.Size,
-                    item.Sha256,
-                    item.ModifiedUtc,
-                    cancellationToken).ConfigureAwait(false);
-                bool stagingValid = await MatchesAsync(
-                    item.StagingPath,
-                    item.Size,
-                    item.Sha256,
-                    null,
-                    cancellationToken).ConfigureAwait(false);
-                bool quarantineValid = await MatchesAsync(
-                    item.QuarantinePath,
-                    item.Size,
-                    item.Sha256,
-                    null,
-                    cancellationToken).ConfigureAwait(false);
-                if (_fileSystem.FileExists(item.StagingPath) && !stagingValid)
-                {
-                    QuarantineManifestItem blocked = item with
-                    {
-                        Status = QuarantineItemStatus.FailedVerification,
-                        Error = "Unverified staging data was preserved; inspect the existing copy before retrying recovery."
-                    };
-                    if (blocked != item)
-                    {
-                        manifest = ReplaceItem(manifest, index, blocked);
-                        await PersistItemAsync(batch, manifest, index).ConfigureAwait(false);
-                        reconciled++;
-                    }
-
-                    continue;
-                }
-
-                bool replacementsValid = FaceProofsValid(item);
-                foreach (QuarantineReplacementEvidence replacement in item.Replacements)
-                {
-                    if (!await MatchesAsync(replacement.Path, replacement.Size, replacement.Sha256, null, cancellationToken).ConfigureAwait(false))
-                    {
-                        replacementsValid = false;
-                        break;
-                    }
-                }
-
-                QuarantineManifestItem? result = null;
-                if (replacementsValid && quarantineValid)
-                {
-                    if (item.Status == QuarantineItemStatus.Quarantined)
-                    {
-                        result = item;
-                    }
-                    else
-                    {
-                        if (item.Status != QuarantineItemStatus.Promoted)
-                        {
-                            item = item with { Status = QuarantineItemStatus.Promoted, Error = null };
-                            manifest = ReplaceItem(manifest, index, item);
-                            await PersistItemAsync(batch, manifest, index).ConfigureAwait(false);
-                        }
-
-                        bool sourceStillValid = await MatchesAsync(
-                            item.SourcePath,
-                            item.Size,
-                            item.Sha256,
-                            item.ModifiedUtc,
-                            cancellationToken).ConfigureAwait(false);
-                        bool replacementsStillValid = await ReplacementsMatchAsync(item, cancellationToken).ConfigureAwait(false);
-                        if (!replacementsStillValid)
-                        {
-                            result = item with
-                            {
-                                Status = QuarantineItemStatus.ReplacementMissing,
-                                Error = "A retained replacement changed after final quarantine promotion."
-                            };
-                        }
-                        else
-                        {
-                            if (sourceStillValid)
-                            {
-                                if (!await SourceSafetyMatchesAsync(manifest.BatchId, item, cancellationToken).ConfigureAwait(false))
-                                {
-                                    item = item with { Status = QuarantineItemStatus.EvidenceDrift, Error = "Current source safety changed before recovered source deletion." };
-                                    manifest = ReplaceItem(manifest, index, item);
-                                    await PersistItemAsync(batch, manifest, index).ConfigureAwait(false);
-                                    continue;
-                                }
-
-                                _coordinator.SetPathAvailable(item.SourcePath, false);
-                                try
-                                {
-                                    await _fileSystem.DeleteAsync(item.SourcePath, cancellationToken).ConfigureAwait(false);
-                                }
-                                catch (UnauthorizedAccessException exception)
-                                {
-                                    result = await StabilizeIoFailureAsync(item, exception, true).ConfigureAwait(false);
-                                }
-                            }
-
-                            result ??= Quarantined(item);
-                        }
-                    }
-
-                    if (_fileSystem.FileExists(item.StagingPath))
-                    {
-                        if (!RecoveryPathsSafe(manifest.BatchId, item))
-                        {
-                            continue;
-                        }
-
-                        await _fileSystem.DeleteAsync(item.StagingPath, cancellationToken).ConfigureAwait(false);
-                    }
-                }
-                else if (replacementsValid && stagingValid && sourceValid && !_fileSystem.FileExists(item.QuarantinePath))
-                {
-                    if (!RecoveryPathsSafe(manifest.BatchId, item))
-                    {
-                        continue;
-                    }
-
-                    await _fileSystem.MoveAsync(item.StagingPath, item.QuarantinePath, cancellationToken).ConfigureAwait(false);
-                    if (!await MatchesAsync(item.QuarantinePath, item.Size, item.Sha256, null, cancellationToken).ConfigureAwait(false))
-                    {
-                        result = item with
-                        {
-                            Status = QuarantineItemStatus.FailedVerification,
-                            Error = "The reconciled final quarantine copy failed verification."
-                        };
-                    }
-                    else
-                    {
-                        item = item with { Status = QuarantineItemStatus.Promoted, Error = null };
-                        manifest = ReplaceItem(manifest, index, item);
-                        await PersistItemAsync(batch, manifest, index).ConfigureAwait(false);
-                        bool sourceStillValid = await MatchesAsync(
-                            item.SourcePath,
-                            item.Size,
-                            item.Sha256,
-                            item.ModifiedUtc,
-                            cancellationToken).ConfigureAwait(false);
-                        bool replacementsStillValid = await ReplacementsMatchAsync(item, cancellationToken).ConfigureAwait(false);
-                        if (!sourceStillValid)
-                        {
-                            result = item with
-                            {
-                                Status = QuarantineItemStatus.EvidenceDrift,
-                                Error = "Source evidence changed while reconciling a promoted quarantine copy."
-                            };
-                        }
-                        else if (!replacementsStillValid)
-                        {
-                            result = item with
-                            {
-                                Status = QuarantineItemStatus.ReplacementMissing,
-                                Error = "A retained replacement changed while reconciling a promoted quarantine copy."
-                            };
-                        }
-                        else
-                        {
-                            if (!await SourceSafetyMatchesAsync(manifest.BatchId, item, cancellationToken).ConfigureAwait(false))
-                            {
-                                item = item with { Status = QuarantineItemStatus.EvidenceDrift, Error = "Current source safety changed after recovered staging promotion." };
-                                manifest = ReplaceItem(manifest, index, item);
-                                await PersistItemAsync(batch, manifest, index).ConfigureAwait(false);
-                                continue;
-                            }
-
-                            _coordinator.SetPathAvailable(item.SourcePath, false);
-                            try
-                            {
-                                await _fileSystem.DeleteAsync(item.SourcePath, cancellationToken).ConfigureAwait(false);
-                                result = Quarantined(item);
-                            }
-                            catch (UnauthorizedAccessException exception)
-                            {
-                                result = await StabilizeIoFailureAsync(item, exception, true).ConfigureAwait(false);
-                            }
-                        }
-                    }
-                }
-
-                if (result is not null && result != item)
-                {
-                    manifest = ReplaceItem(manifest, index, result);
-                    await PersistItemAsync(batch, manifest, index).ConfigureAwait(false);
                     reconciled++;
                 }
             }
 
             if (batch.Status == MaintenanceBatchStatus.Running
-                && manifest.Items.Any(item => item.Status == QuarantineItemStatus.FailedIo))
+                && manifest.Current.Items.Any(item => item.Status == QuarantineItemStatus.FailedIo))
             {
-                batch = BatchWithManifest(batch, manifest, MaintenanceBatchStatus.Partial, _timeProvider.GetUtcNow());
-                await PersistAsync(batch with { Items = [] }, manifest, CancellationToken.None).ConfigureAwait(false);
+                batch = BatchWithManifest(batch, manifest.Current, MaintenanceBatchStatus.Partial, _timeProvider.GetUtcNow());
+                await PersistAsync(batch with { Items = [] }, manifest.Current, CancellationToken.None).ConfigureAwait(false);
             }
         }
 
         return reconciled;
+    }
+
+    /// <summary>Replays a manifest into its batch, or imports the manifest as a partial batch when the database no longer has it.</summary>
+    /// <param name="manifest">The durable manifest.</param>
+    /// <param name="cancellationToken">Cancels the lookup, replay, or import.</param>
+    /// <returns>The manifest's batch.</returns>
+    private async Task<MaintenanceBatch> LoadOrImportBatchAsync(QuarantineManifest manifest, CancellationToken cancellationToken)
+    {
+        MaintenanceBatch? batch = await _repository.GetMaintenanceBatchAsync(manifest.BatchId, cancellationToken).ConfigureAwait(false);
+        if (batch is not null)
+        {
+            await ReplayManifestAsync(batch, manifest, cancellationToken).ConfigureAwait(false);
+            return batch;
+        }
+
+        var imported = new MaintenanceBatch
+        {
+            Id = manifest.BatchId,
+            OperationRequestId = manifest.OperationRequestId,
+            Kind = FontOperationKind.Quarantine,
+            Status = MaintenanceBatchStatus.Partial,
+            StartedUtc = manifest.CreatedUtc,
+            SummaryJson = "{}"
+        };
+        batch = BatchWithManifest(imported, manifest, MaintenanceBatchStatus.Partial, null);
+        await _repository.ImportMaintenanceBatchAsync(
+            batch,
+            manifest.AnalysisBatchId,
+            manifest.OperationIdempotencyKey,
+            manifest.OperationRequestJson,
+            cancellationToken).ConfigureAwait(false);
+        return batch;
+    }
+
+    /// <summary>Advances one manifest item as far as its files prove, persisting each change as it is made.</summary>
+    /// <param name="manifest">The manifest being reconciled.</param>
+    /// <param name="index">The item's position in the manifest.</param>
+    /// <param name="cancellationToken">Cancels the lease wait or a file verification.</param>
+    /// <returns><see langword="true" /> when the item advanced through a provable transition.</returns>
+    private async Task<bool> ReconcileItemAsync(RecoveringManifest manifest, int index, CancellationToken cancellationToken)
+    {
+        long batchId = manifest.Current.BatchId;
+        QuarantineManifestItem item = manifest.Current.Items[index];
+        if (item.Status is QuarantineItemStatus.Restored or QuarantineItemStatus.Purged || !RecoveryPathsSafe(batchId, item))
+        {
+            return false;
+        }
+
+        IAsyncDisposable lease = await _coordinator.AcquireExclusiveAsync(RecoveryPaths(batchId, item), cancellationToken).ConfigureAwait(false);
+        await using var leaseScope = lease.ConfigureAwait(false);
+        if (item.Status == QuarantineItemStatus.Restoring)
+        {
+            QuarantineManifestItem restored = await ReconcileRestoreItemAsync(batchId, item, cancellationToken).ConfigureAwait(false);
+            return await manifest.SaveIfChangedAsync(index, restored).ConfigureAwait(false);
+        }
+
+        if (item.Status == QuarantineItemStatus.Cancelled && _fileSystem.FileExists(item.StagingPath))
+        {
+            return await manifest.SaveIfChangedAsync(
+                index,
+                item with
+                {
+                    Error = "Recovery was blocked because existing staging ownership for the cancelled item cannot be verified."
+                }).ConfigureAwait(false);
+        }
+
+        if (_fileSystem.FileExists(item.SourcePath)
+            && !await SourceSafetyMatchesAsync(batchId, item, cancellationToken).ConfigureAwait(false))
+        {
+            await manifest.SaveAsync(
+                index,
+                item with { Status = QuarantineItemStatus.EvidenceDrift, Error = "Current source identity, links, bytes, or policy no longer authorize recovery mutation." }).ConfigureAwait(false);
+            return false;
+        }
+
+        bool sourceValid = await MatchesAsync(item.SourcePath, item.Size, item.Sha256, item.ModifiedUtc, cancellationToken).ConfigureAwait(false);
+        bool stagingValid = await MatchesAsync(item.StagingPath, item.Size, item.Sha256, null, cancellationToken).ConfigureAwait(false);
+        bool quarantineValid = await MatchesAsync(item.QuarantinePath, item.Size, item.Sha256, null, cancellationToken).ConfigureAwait(false);
+        if (_fileSystem.FileExists(item.StagingPath) && !stagingValid)
+        {
+            return await manifest.SaveIfChangedAsync(
+                index,
+                item with
+                {
+                    Status = QuarantineItemStatus.FailedVerification,
+                    Error = "Unverified staging data was preserved; inspect the existing copy before retrying recovery."
+                }).ConfigureAwait(false);
+        }
+
+        bool replacementsValid = FaceProofsValid(item) && await ReplacementsMatchAsync(item, cancellationToken).ConfigureAwait(false);
+        if (replacementsValid && quarantineValid)
+        {
+            return await FinishVerifiedQuarantineCopyAsync(manifest, index, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (replacementsValid && stagingValid && sourceValid && !_fileSystem.FileExists(item.QuarantinePath))
+        {
+            return await PromoteVerifiedStagingAsync(manifest, index, cancellationToken).ConfigureAwait(false);
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    ///     Finishes an item whose final quarantine copy and replacements verified: deletes the source while it is still the
+    ///     quarantined file, then removes leftover staging.
+    /// </summary>
+    /// <param name="manifest">The manifest being reconciled.</param>
+    /// <param name="index">The item's position in the manifest.</param>
+    /// <param name="cancellationToken">Cancels a file verification or deletion.</param>
+    /// <returns><see langword="true" /> when the item advanced through a provable transition.</returns>
+    private async Task<bool> FinishVerifiedQuarantineCopyAsync(RecoveringManifest manifest, int index, CancellationToken cancellationToken)
+    {
+        long batchId = manifest.Current.BatchId;
+        QuarantineManifestItem item = manifest.Current.Items[index];
+        QuarantineManifestItem result = item;
+        if (item.Status != QuarantineItemStatus.Quarantined)
+        {
+            if (item.Status != QuarantineItemStatus.Promoted)
+            {
+                item = await manifest.SaveAsync(index, item with { Status = QuarantineItemStatus.Promoted, Error = null }).ConfigureAwait(false);
+            }
+
+            bool sourceStillValid = await MatchesAsync(item.SourcePath, item.Size, item.Sha256, item.ModifiedUtc, cancellationToken).ConfigureAwait(false);
+            if (!await ReplacementsMatchAsync(item, cancellationToken).ConfigureAwait(false))
+            {
+                result = item with
+                {
+                    Status = QuarantineItemStatus.ReplacementMissing,
+                    Error = "A retained replacement changed after final quarantine promotion."
+                };
+            }
+            else if (!sourceStillValid)
+            {
+                result = Quarantined(item);
+            }
+            else if (!await SourceSafetyMatchesAsync(batchId, item, cancellationToken).ConfigureAwait(false))
+            {
+                await manifest.SaveAsync(
+                    index,
+                    item with { Status = QuarantineItemStatus.EvidenceDrift, Error = "Current source safety changed before recovered source deletion." }).ConfigureAwait(false);
+                return false;
+            }
+            else
+            {
+                result = await DeleteRecoveredSourceAsync(item, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        if (_fileSystem.FileExists(item.StagingPath))
+        {
+            if (!RecoveryPathsSafe(batchId, item))
+            {
+                return false;
+            }
+
+            await _fileSystem.DeleteAsync(item.StagingPath, cancellationToken).ConfigureAwait(false);
+        }
+
+        return await manifest.SaveIfChangedAsync(index, result).ConfigureAwait(false);
+    }
+
+    /// <summary>Moves verified staging to the final quarantine path, then deletes the source once it is proven unchanged.</summary>
+    /// <param name="manifest">The manifest being reconciled.</param>
+    /// <param name="index">The item's position in the manifest.</param>
+    /// <param name="cancellationToken">Cancels the move, a file verification, or the deletion.</param>
+    /// <returns><see langword="true" /> when the item advanced through a provable transition.</returns>
+    private async Task<bool> PromoteVerifiedStagingAsync(RecoveringManifest manifest, int index, CancellationToken cancellationToken)
+    {
+        long batchId = manifest.Current.BatchId;
+        QuarantineManifestItem item = manifest.Current.Items[index];
+        if (!RecoveryPathsSafe(batchId, item))
+        {
+            return false;
+        }
+
+        await _fileSystem.MoveAsync(item.StagingPath, item.QuarantinePath, cancellationToken).ConfigureAwait(false);
+        if (!await MatchesAsync(item.QuarantinePath, item.Size, item.Sha256, null, cancellationToken).ConfigureAwait(false))
+        {
+            return await manifest.SaveIfChangedAsync(
+                index,
+                item with
+                {
+                    Status = QuarantineItemStatus.FailedVerification,
+                    Error = "The reconciled final quarantine copy failed verification."
+                }).ConfigureAwait(false);
+        }
+
+        item = await manifest.SaveAsync(index, item with { Status = QuarantineItemStatus.Promoted, Error = null }).ConfigureAwait(false);
+        bool sourceStillValid = await MatchesAsync(item.SourcePath, item.Size, item.Sha256, item.ModifiedUtc, cancellationToken).ConfigureAwait(false);
+        bool replacementsStillValid = await ReplacementsMatchAsync(item, cancellationToken).ConfigureAwait(false);
+        QuarantineManifestItem result;
+        if (!sourceStillValid)
+        {
+            result = item with
+            {
+                Status = QuarantineItemStatus.EvidenceDrift,
+                Error = "Source evidence changed while reconciling a promoted quarantine copy."
+            };
+        }
+        else if (!replacementsStillValid)
+        {
+            result = item with
+            {
+                Status = QuarantineItemStatus.ReplacementMissing,
+                Error = "A retained replacement changed while reconciling a promoted quarantine copy."
+            };
+        }
+        else if (!await SourceSafetyMatchesAsync(batchId, item, cancellationToken).ConfigureAwait(false))
+        {
+            await manifest.SaveAsync(
+                index,
+                item with { Status = QuarantineItemStatus.EvidenceDrift, Error = "Current source safety changed after recovered staging promotion." }).ConfigureAwait(false);
+            return false;
+        }
+        else
+        {
+            result = await DeleteRecoveredSourceAsync(item, cancellationToken).ConfigureAwait(false);
+        }
+
+        return await manifest.SaveIfChangedAsync(index, result).ConfigureAwait(false);
+    }
+
+    /// <summary>Deletes the source of a promoted item whose final quarantine copy verified.</summary>
+    /// <param name="item">The promoted item.</param>
+    /// <param name="cancellationToken">Cancels the deletion.</param>
+    /// <returns>The quarantined item, or its stabilized state when the source could not be deleted.</returns>
+    private async Task<QuarantineManifestItem> DeleteRecoveredSourceAsync(QuarantineManifestItem item, CancellationToken cancellationToken)
+    {
+        _coordinator.SetPathAvailable(item.SourcePath, false);
+        try
+        {
+            await _fileSystem.DeleteAsync(item.SourcePath, cancellationToken).ConfigureAwait(false);
+            return Quarantined(item);
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            return await StabilizeIoFailureAsync(item, exception, true).ConfigureAwait(false);
+        }
     }
 
     private bool PurgePathsSafe(long batchId, QuarantineManifestItem item)
@@ -740,13 +704,15 @@ public sealed class FontQuarantineManager
             return false;
         }
 
-        return item.Replacements.Select(replacement => replacement.Path)
+        return RecoveryPaths(batchId, item).All(_fileSystem.IsPhysicalPath);
+    }
+
+    private static IEnumerable<string> RecoveryPaths(long batchId, QuarantineManifestItem item)
+        => item.Replacements.Select(replacement => replacement.Path)
             .Append(item.SourcePath)
             .Append(item.StagingPath)
             .Append(item.QuarantinePath)
-            .Append(RestoreStagingPath(batchId, item))
-            .All(_fileSystem.IsPhysicalPath);
-    }
+            .Append(RestoreStagingPath(batchId, item));
 
     private QuarantineManifest BuildManifest(
         MaintenanceBatch batch,
@@ -1444,4 +1410,28 @@ public sealed class FontQuarantineManager
 
     private string BatchDirectory(long batchId)
         => Path.Combine(_quarantineRoot, batchId.ToString("D20", CultureInfo.InvariantCulture));
+
+    /// <summary>The latest copy of one manifest during reconciliation. Each item change is persisted before the next step reads it.</summary>
+    private sealed class RecoveringManifest(FontQuarantineManager owner, MaintenanceBatch batch, QuarantineManifest manifest)
+    {
+        public QuarantineManifest Current { get; private set; } = manifest;
+
+        public async Task<QuarantineManifestItem> SaveAsync(int index, QuarantineManifestItem item)
+        {
+            Current = ReplaceItem(Current, index, item);
+            await owner.PersistItemAsync(batch, Current, index).ConfigureAwait(false);
+            return item;
+        }
+
+        public async Task<bool> SaveIfChangedAsync(int index, QuarantineManifestItem item)
+        {
+            if (item == Current.Items[index])
+            {
+                return false;
+            }
+
+            await SaveAsync(index, item).ConfigureAwait(false);
+            return true;
+        }
+    }
 }

@@ -11,81 +11,72 @@ namespace Jellyfin.Plugin.AssSubsetter.ScheduledTasks;
 /// <content>Runs candidate calculation within the existing shared font task gate.</content>
 public sealed partial class FontMaintenanceTaskExecutor
 {
-    private async Task<FontTaskExecutionResult> RunCandidateRefreshAsync(CancellationToken cancellationToken)
+    private Task<FontTaskExecutionResult> RunCandidateRefreshAsync(CancellationToken cancellationToken)
+        => RunExclusiveAsync(() => RefreshClaimedCandidatesAsync(cancellationToken), cancellationToken);
+
+    private async Task<FontTaskExecutionResult> RefreshClaimedCandidatesAsync(CancellationToken cancellationToken)
     {
-        if (!await TryEnterTaskAsync(cancellationToken).ConfigureAwait(false))
+        var group = await _repository.ClaimRenameCandidateRefreshGroupAsync(cancellationToken).ConfigureAwait(false);
+        if (group.Count == 0)
         {
-            return new(null, FontTaskOutcome.TaskActive);
+            return new(null, FontTaskOutcome.RequestMissing);
         }
 
+        var first = group[0];
+        var payload = SqliteFontRepository.ParseRenameRefresh(first.RequestJson);
+        long rootId = payload.CalculationRequestId ?? first.Id;
         try
         {
-            var group = await _repository.ClaimRenameCandidateRefreshGroupAsync(cancellationToken).ConfigureAwait(false);
-            if (group.Count == 0)
+            var requirements = _candidateRequirements?.Invoke() ?? throw new InvalidOperationException("Candidate calculator is unavailable.");
+            var context = await _repository.GetRenameCandidateContextAsync(requirements, cancellationToken).ConfigureAwait(false);
+            if (!SqliteFontRepository.RefreshMatchesPublication(context, payload, requirements) || context.State?.OperationRequestId != rootId)
             {
-                return new(null, FontTaskOutcome.RequestMissing);
-            }
-
-            var first = group[0];
-            var payload = SqliteFontRepository.ParseRenameRefresh(first.RequestJson);
-            long rootId = payload.CalculationRequestId ?? first.Id;
-            try
-            {
-                var requirements = _candidateRequirements?.Invoke() ?? throw new InvalidOperationException("Candidate calculator is unavailable.");
-                var context = await _repository.GetRenameCandidateContextAsync(requirements, cancellationToken).ConfigureAwait(false);
-                if (!SqliteFontRepository.RefreshMatchesPublication(context, payload, requirements) || context.State?.OperationRequestId != rootId)
-                {
-                    await CompleteCandidateGroupAsync(group, OperationRequestStatus.Cancelled, "The candidate refresh was superseded.", null).ConfigureAwait(false);
-                    if (_ensureCandidates is not null)
-                    {
-                        await _ensureCandidates(cancellationToken).ConfigureAwait(false);
-                    }
-
-                    return new(null, FontTaskOutcome.Superseded, first.Id);
-                }
-
-                if (context.IsCurrent)
-                {
-                    await CompleteCandidateGroupAsync(group, OperationRequestStatus.Complete, null, JsonSerializer.Serialize(context.State, _jsonOptions)).ConfigureAwait(false);
-                    return new(null, FontTaskOutcome.ReusedCalculation, first.Id);
-                }
-
-                FontRenameCandidateState state;
-                var root = await _repository.GetOperationRequestAsync(rootId, cancellationToken).ConfigureAwait(false);
-                if (root is not null && root.Status is OperationRequestStatus.Complete or OperationRequestStatus.Failed or OperationRequestStatus.Cancelled)
-                {
-                    await CompleteCandidateGroupAsync(group, root.Status, root.Error, root.ResultJson).ConfigureAwait(false);
-                    return new(null, FontTaskOutcome.ReusedCalculation, first.Id);
-                }
-
-                state = await (_rebuildCandidates ?? throw new InvalidOperationException("Candidate calculator is unavailable."))(rootId, cancellationToken).ConfigureAwait(false);
-                var status = state.Status == FontRenameCandidateGenerationStatus.Ready ? OperationRequestStatus.Complete : OperationRequestStatus.Failed;
-                await CompleteCandidateGroupAsync(group, status, state.Error, JsonSerializer.Serialize(state, _jsonOptions)).ConfigureAwait(false);
-                return new(null, status == OperationRequestStatus.Complete ? FontTaskOutcome.Complete : FontTaskOutcome.Failed, first.Id);
-            }
-            catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
-            {
-                await MarkCandidateFailureAsync(rootId, "The candidate refresh was cancelled.").ConfigureAwait(false);
-                await CompleteCandidateGroupAsync(group, OperationRequestStatus.Cancelled, "The candidate refresh was cancelled.", null).ConfigureAwait(false);
-                AddOperationRequestIdentifiers(exception, first);
-                throw;
-            }
-            catch (Exception exception)
-            {
-                await MarkCandidateFailureAsync(rootId, exception.Message).ConfigureAwait(false);
-                await CompleteCandidateGroupAsync(group, OperationRequestStatus.Failed, exception.Message, null).ConfigureAwait(false);
+                await CompleteCandidateGroupAsync(group, OperationRequestStatus.Cancelled, "The candidate refresh was superseded.", null).ConfigureAwait(false);
                 if (_ensureCandidates is not null)
                 {
-                    await _ensureCandidates(CancellationToken.None).ConfigureAwait(false);
+                    await _ensureCandidates(cancellationToken).ConfigureAwait(false);
                 }
 
-                AddOperationRequestIdentifiers(exception, first);
-                throw;
+                return new(null, FontTaskOutcome.Superseded, first.Id);
             }
+
+            if (context.IsCurrent)
+            {
+                await CompleteCandidateGroupAsync(group, OperationRequestStatus.Complete, null, JsonSerializer.Serialize(context.State, _jsonOptions)).ConfigureAwait(false);
+                return new(null, FontTaskOutcome.ReusedCalculation, first.Id);
+            }
+
+            FontRenameCandidateState state;
+            var root = await _repository.GetOperationRequestAsync(rootId, cancellationToken).ConfigureAwait(false);
+            if (root is not null && root.Status is OperationRequestStatus.Complete or OperationRequestStatus.Failed or OperationRequestStatus.Cancelled)
+            {
+                await CompleteCandidateGroupAsync(group, root.Status, root.Error, root.ResultJson).ConfigureAwait(false);
+                return new(null, FontTaskOutcome.ReusedCalculation, first.Id);
+            }
+
+            state = await (_rebuildCandidates ?? throw new InvalidOperationException("Candidate calculator is unavailable."))(rootId, cancellationToken).ConfigureAwait(false);
+            var status = state.Status == FontRenameCandidateGenerationStatus.Ready ? OperationRequestStatus.Complete : OperationRequestStatus.Failed;
+            await CompleteCandidateGroupAsync(group, status, state.Error, JsonSerializer.Serialize(state, _jsonOptions)).ConfigureAwait(false);
+            return new(null, status == OperationRequestStatus.Complete ? FontTaskOutcome.Complete : FontTaskOutcome.Failed, first.Id);
         }
-        finally
+        catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
         {
-            ReleaseTask();
+            await MarkCandidateFailureAsync(rootId, "The candidate refresh was cancelled.").ConfigureAwait(false);
+            await CompleteCandidateGroupAsync(group, OperationRequestStatus.Cancelled, "The candidate refresh was cancelled.", null).ConfigureAwait(false);
+            AddOperationRequestIdentifiers(exception, first);
+            throw;
+        }
+        catch (Exception exception)
+        {
+            await MarkCandidateFailureAsync(rootId, exception.Message).ConfigureAwait(false);
+            await CompleteCandidateGroupAsync(group, OperationRequestStatus.Failed, exception.Message, null).ConfigureAwait(false);
+            if (_ensureCandidates is not null)
+            {
+                await _ensureCandidates(CancellationToken.None).ConfigureAwait(false);
+            }
+
+            AddOperationRequestIdentifiers(exception, first);
+            throw;
         }
     }
 

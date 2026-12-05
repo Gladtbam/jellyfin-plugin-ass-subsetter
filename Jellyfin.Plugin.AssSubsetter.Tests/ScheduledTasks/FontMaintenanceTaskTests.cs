@@ -684,6 +684,45 @@ public sealed partial class FontMaintenanceTaskTests
     }
 
     [Fact]
+    public async Task PendingQuarantineFailsTheClaimedRequestWhenItsAnalysisIsNotCurrent()
+    {
+        var repository = new InMemoryFontRepository();
+        OperationRequest request = await CreateQuarantineRequestAsync(repository, "stale-quarantine", analysisBatchId: 999);
+        bool quarantined = false;
+        using var executor = CreateExecutor(repository, quarantine: (claimed, _, _) =>
+        {
+            quarantined = true;
+            return Task.FromResult(Maintenance(1, claimed.Id));
+        });
+
+        InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => executor.ExecutePendingOperationAsync(FontOperationKind.Quarantine, new InlineProgress(_ => { }), CancellationToken.None));
+
+        OperationRequest persisted = Assert.Single(repository.OperationRequests);
+        Assert.False(quarantined);
+        Assert.Equal(request.Id, Assert.IsType<long>(exception.Data[FontScheduledTaskExecution.OperationRequestIdDataKey]));
+        Assert.Equal(999, Assert.IsType<long>(exception.Data[FontScheduledTaskExecution.BatchIdDataKey]));
+        Assert.Equal(OperationRequestStatus.Failed, persisted.Status);
+        Assert.Equal("The request analysis is missing, stale, or no longer matches the published inventory.", persisted.Error);
+    }
+
+    [Fact]
+    public async Task PendingQuarantineFailsTheClaimedRequestWhenItsAnalysisCannotBeRead()
+    {
+        var repository = new InMemoryFontRepository();
+        await CreateQuarantineRequestAsync(repository, "unreadable-quarantine", analysisBatchId: 5);
+        repository.ThrowOnFullAnalysisReads = true;
+        using var executor = CreateExecutor(repository);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => executor.ExecutePendingOperationAsync(FontOperationKind.Quarantine, new InlineProgress(_ => { }), CancellationToken.None));
+
+        OperationRequest persisted = Assert.Single(repository.OperationRequests);
+        Assert.Equal(OperationRequestStatus.Failed, persisted.Status);
+        Assert.Equal("Full analysis report loaded during reuse.", persisted.Error);
+    }
+
+    [Fact]
     public async Task ScheduledRename_CreateClaimAndExecuteTheLatestValidPlanRequest()
     {
         var repository = new InMemoryFontRepository();
@@ -849,6 +888,24 @@ public sealed partial class FontMaintenanceTaskTests
             CompletedUtc = DateTimeOffset.UtcNow,
             SummaryJson = "{}"
         };
+    }
+
+    private static Task<OperationRequest> CreateQuarantineRequestAsync(
+        InMemoryFontRepository repository,
+        string idempotencyKey,
+        long analysisBatchId)
+    {
+        return repository.CreateOperationRequestAsync(
+            new OperationRequest
+            {
+                Kind = FontOperationKind.Quarantine,
+                Status = OperationRequestStatus.Pending,
+                IdempotencyKey = idempotencyKey,
+                AnalysisBatchId = analysisBatchId,
+                RequestJson = "{}",
+                CreatedUtc = DateTimeOffset.UtcNow
+            },
+            CancellationToken.None);
     }
 
     private static Task<OperationRequest> CreateTaskRequestAsync(
