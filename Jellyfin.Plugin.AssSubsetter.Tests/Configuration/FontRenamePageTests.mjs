@@ -968,6 +968,7 @@ test('page dropdowns disable empty or single pages and reject invalid or redunda
         p.context.fontManagementState.analysisBatchId = 7;
         p.context.fontManagementState.locale = 'zh';
         const select = p.document.querySelector('#' + view.prefix + 'PageSelect');
+        const next = p.document.querySelector('#' + view.prefix + 'NextPage');
         for (const total of [0, 1, 50]) {
             totalCount = total;
             await p.context[view.load]();
@@ -975,9 +976,14 @@ test('page dropdowns disable empty or single pages and reject invalid or redunda
             assert.equal(select.options[0].textContent, '第 1 页');
             assert.equal(select.value, '1');
             assert.equal(select.disabled, true);
+            assert.equal(next.disabled, true, 'A full last page has no next page');
+            const singlePageReads = p.gets.length;
+            await next.fire('click');
+            assert.equal(p.gets.length, singlePageReads);
         }
         totalCount = 101;
         await p.context[view.load]();
+        assert.equal(next.disabled, false);
         const reads = p.gets.length;
         for (const value of ['', '0', '-1', '4', '1.5', 'NaN', '1']) {
             select.value = value;

@@ -47,7 +47,7 @@ public sealed partial class SqliteFontRepository
     /// <param name="kinds">The optional fixed set of persisted operation kinds to include.</param>
     /// <param name="cancellationToken">A token that cancels the query.</param>
     /// <returns>The page and exact total matching batch count.</returns>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="offset"/> is negative or <paramref name="pageSize"/> is outside 1 through 200.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="offset"/> is negative or <paramref name="pageSize"/> is outside 1 through <see cref="FontPageLimits.MaximumPageSize"/>.</exception>
     public async Task<FontRepositoryPage<MaintenanceBatch>> LoadMaintenanceBatchPageAsync(long offset, int pageSize, IReadOnlySet<FontOperationKind>? kinds, CancellationToken cancellationToken)
     {
         ValidatePage(offset, pageSize);
@@ -72,7 +72,7 @@ public sealed partial class SqliteFontRepository
     /// <param name="kinds">The optional operation kinds to include.</param>
     /// <param name="cancellationToken">Cancels the query.</param>
     /// <returns>The page and its exact total count.</returns>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="offset"/> is negative or <paramref name="pageSize"/> is outside 1 through 200.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="offset"/> is negative or <paramref name="pageSize"/> is outside 1 through <see cref="FontPageLimits.MaximumPageSize"/>.</exception>
     public async Task<FontRepositoryPage<MaintenanceBatchSummary>> LoadMaintenanceBatchSummaryPageAsync(
         long offset, int pageSize, IReadOnlySet<FontOperationKind>? kinds, CancellationToken cancellationToken)
     {
@@ -135,7 +135,7 @@ public sealed partial class SqliteFontRepository
     /// <param name="statuses">The item states included in this view.</param>
     /// <param name="cancellationToken">Cancels the query.</param>
     /// <returns>The matching items and exact total count.</returns>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="offset"/> is negative or <paramref name="pageSize"/> is outside 1 through 200.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="offset"/> is negative or <paramref name="pageSize"/> is outside 1 through <see cref="FontPageLimits.MaximumPageSize"/>.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="statuses"/> is <see langword="null"/>.</exception>
     public async Task<FontRepositoryPage<QuarantineItemRecord>> LoadQuarantineItemPageAsync(long offset, int pageSize, IReadOnlySet<QuarantineItemStatus> statuses, CancellationToken cancellationToken)
     {

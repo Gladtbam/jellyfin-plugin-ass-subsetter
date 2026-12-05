@@ -26,13 +26,13 @@ public sealed class FontRenameStateQuery
     /// <summary>Reads a filtered, bounded page and observable generation state.</summary>
     /// <param name="status">pending, skipped, failed, renamed or rolledback.</param>
     /// <param name="page">The one-based page.</param>
-    /// <param name="pageSize">The page size, bounded to 1–200.</param>
+    /// <param name="pageSize">The page size, bounded to 1 through <see cref="FontPageLimits.MaximumPageSize"/>.</param>
     /// <param name="cancellationToken">Cancels the database read.</param>
     /// <returns>The consistent page, count and authorization availability.</returns>
     public async Task<RenameStatePageDto> GetPageAsync(string status, int page, int pageSize, CancellationToken cancellationToken)
     {
         page = Math.Max(1, page);
-        pageSize = Math.Clamp(pageSize, 1, 200);
+        pageSize = Math.Clamp(pageSize, 1, FontPageLimits.MaximumPageSize);
         var requirements = _candidates.ReadRequirements();
         var result = await _repository.LoadRenameStatePageAsync(status, page, pageSize, requirements, cancellationToken).ConfigureAwait(false);
         bool current = result.Context.IsCurrent && requirements == _candidates.ReadRequirements();

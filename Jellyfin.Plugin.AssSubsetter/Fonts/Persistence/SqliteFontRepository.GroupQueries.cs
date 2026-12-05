@@ -20,7 +20,7 @@ public sealed partial class SqliteFontRepository
     /// <param name="sortByReclaimableBytes">Whether to sort by reclaimable bytes descending before group identifier.</param>
     /// <param name="cancellationToken">Cancels the query.</param>
     /// <returns>The page and exact filtered group count.</returns>
-    /// <exception cref="ArgumentOutOfRangeException">The supplied report identifier is nonpositive, the offset is negative, or the page size is outside 1 through 200.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The supplied report identifier is nonpositive, the offset is negative, or the page size is outside 1 through <see cref="FontPageLimits.MaximumPageSize"/>.</exception>
     public async Task<FontRepositoryPage<DuplicateGroupSummary>> LoadDuplicateGroupPageAsync(
         long? analysisBatchId, long offset, int pageSize, DuplicateGroupMemberDecision? decision, bool sortByReclaimableBytes, CancellationToken cancellationToken)
     {

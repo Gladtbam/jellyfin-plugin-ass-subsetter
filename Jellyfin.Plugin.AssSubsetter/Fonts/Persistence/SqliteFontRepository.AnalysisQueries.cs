@@ -156,7 +156,7 @@ public sealed partial class SqliteFontRepository
     /// <param name="pageSize">The bounded number of reports to load.</param>
     /// <param name="cancellationToken">A token that cancels the query.</param>
     /// <returns>The page and exact total matching report count.</returns>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="offset"/> is negative or <paramref name="pageSize"/> is outside 1 through 200.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="offset"/> is negative or <paramref name="pageSize"/> is outside 1 through <see cref="FontPageLimits.MaximumPageSize"/>.</exception>
     /// <exception cref="InvalidDataException">A selected report contains invalid Face score data.</exception>
     public async Task<FontRepositoryPage<AnalysisBatch>> LoadAnalysisBatchPageAsync(long offset, int pageSize, CancellationToken cancellationToken)
     {
@@ -175,7 +175,7 @@ public sealed partial class SqliteFontRepository
     /// <param name="pageSize">The bounded number of reports to load.</param>
     /// <param name="cancellationToken">Cancels the query.</param>
     /// <returns>The requested page and total count.</returns>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="offset"/> is negative or <paramref name="pageSize"/> is outside 1 through 200.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="offset"/> is negative or <paramref name="pageSize"/> is outside 1 through <see cref="FontPageLimits.MaximumPageSize"/>.</exception>
     public async Task<FontRepositoryPage<AnalysisBatchSummary>> LoadAnalysisSummaryPageAsync(long offset, int pageSize, CancellationToken cancellationToken)
     {
         ValidatePage(offset, pageSize);
@@ -298,6 +298,6 @@ public sealed partial class SqliteFontRepository
     {
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
         ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(pageSize, 200);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(pageSize, FontPageLimits.MaximumPageSize);
     }
 }

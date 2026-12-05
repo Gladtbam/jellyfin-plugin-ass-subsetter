@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text.RegularExpressions;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 
 namespace Jellyfin.Plugin.AssSubsetter.Tests.Configuration;
 
@@ -164,7 +165,7 @@ public class ConfigPageTests
         var html = GetConfigPageAssets();
 
         Assert.Contains("pageSize: 50", html, StringComparison.Ordinal);
-        Assert.Contains("Math.min(200", html, StringComparison.Ordinal);
+        Assert.Contains("var maximumFontPageSize = " + FontPageLimits.MaximumPageSize.ToString(CultureInfo.InvariantCulture) + ";", html, StringComparison.Ordinal);
         Assert.Contains("operations/" , html, StringComparison.Ordinal);
         Assert.Contains("pollOperation", html, StringComparison.Ordinal);
         Assert.Contains("operationStatus", html, StringComparison.Ordinal);

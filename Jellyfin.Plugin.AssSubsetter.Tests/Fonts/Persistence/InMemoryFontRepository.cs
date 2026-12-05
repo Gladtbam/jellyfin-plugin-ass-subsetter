@@ -39,7 +39,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
         cancellationToken.ThrowIfCancellationRequested();
         SqliteFontRepository.ValidateRenameStateFilter(status);
         page = Math.Max(1, page);
-        pageSize = Math.Clamp(pageSize, 1, 200);
+        pageSize = Math.Clamp(pageSize, 1, FontPageLimits.MaximumPageSize);
         lock (_sync)
         {
             var context = RenameContext(requirements);
@@ -586,7 +586,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
     {
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
         ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(pageSize, 200);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(pageSize, FontPageLimits.MaximumPageSize);
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
@@ -1010,7 +1010,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
     {
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
         ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(pageSize, 200);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(pageSize, FontPageLimits.MaximumPageSize);
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
@@ -1043,7 +1043,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
     {
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
         ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(pageSize, 200);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(pageSize, FontPageLimits.MaximumPageSize);
         ArgumentNullException.ThrowIfNull(statuses);
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)

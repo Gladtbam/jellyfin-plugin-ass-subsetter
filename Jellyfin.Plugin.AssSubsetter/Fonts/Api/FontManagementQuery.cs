@@ -16,7 +16,6 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Api;
 /// <summary>Builds safe administrator read models exclusively from persisted font repository data.</summary>
 public sealed class FontManagementQuery
 {
-    private const int MaximumPageSize = 200;
     private static readonly string[] _technologies = ["TrueType", "OpenType", "OpenType CFF", "OpenType CFF2"];
     private readonly IFontManagementReader _repository;
     private readonly Func<FontDirectoryPolicyResolver>? _policy;
@@ -372,7 +371,7 @@ public sealed class FontManagementQuery
     /// <returns>The bounded samples.</returns>
     public async Task<IReadOnlyList<PerformanceSampleDto>> GetPerformanceSamplesAsync(int maximumCount, CancellationToken cancellationToken)
     {
-        IReadOnlyList<PerformanceSample> samples = await _repository.LoadRecentPerformanceSamplesAsync(Math.Clamp(maximumCount, 1, MaximumPageSize), cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<PerformanceSample> samples = await _repository.LoadRecentPerformanceSamplesAsync(Math.Clamp(maximumCount, 1, FontPageLimits.MaximumPageSize), cancellationToken).ConfigureAwait(false);
         return [.. samples.Select(ToDto)];
     }
 
@@ -492,7 +491,7 @@ public sealed class FontManagementQuery
             => [.. faceIds.Where(scoresByFace.ContainsKey).Select(faceId => ToReportScore(scoresByFace[faceId]))];
     }
 
-    private static (int Page, int PageSize) NormalizePage(int page, int pageSize) => (Math.Max(page, 1), Math.Clamp(pageSize, 1, MaximumPageSize));
+    private static (int Page, int PageSize) NormalizePage(int page, int pageSize) => (Math.Max(page, 1), Math.Clamp(pageSize, 1, FontPageLimits.MaximumPageSize));
 
     private static PagedResult<T> Page<T>(IReadOnlyList<T> items, int page, int pageSize)
     {

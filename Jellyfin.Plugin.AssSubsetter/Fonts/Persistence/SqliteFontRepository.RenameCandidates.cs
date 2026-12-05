@@ -259,7 +259,7 @@ public sealed partial class SqliteFontRepository
     /// <summary>Reads one status page, count and authorization context under the same snapshot.</summary>
     /// <param name="status">The status category, one of <c>pending</c>, <c>skipped</c>, <c>failed</c>, <c>renamed</c>, or <c>rolledback</c>.</param>
     /// <param name="page">The one-based page, with smaller values treated as 1.</param>
-    /// <param name="pageSize">The number of rows per page, clamped to the range 1 through 200.</param>
+    /// <param name="pageSize">The number of rows per page, clamped to the range 1 through <see cref="FontPageLimits.MaximumPageSize"/>.</param>
     /// <param name="requirements">Current compatible inputs.</param>
     /// <param name="cancellationToken">Cancels the read.</param>
     /// <returns>Only the requested rows and consistent metadata.</returns>
@@ -268,7 +268,7 @@ public sealed partial class SqliteFontRepository
     {
         ValidateRenameStateFilter(status);
         page = Math.Max(1, page);
-        pageSize = Math.Clamp(pageSize, 1, 200);
+        pageSize = Math.Clamp(pageSize, 1, FontPageLimits.MaximumPageSize);
         SqliteConnection connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var connectionScope = connection.ConfigureAwait(false);
         SqliteTransaction transaction = BeginRenameReadTransaction(connection);

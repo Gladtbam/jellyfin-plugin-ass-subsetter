@@ -837,6 +837,9 @@ Object.assign(i18nStrings.en, {
     "namingFingerprintUnused": "Not used for disambiguation"
 });
 
+// The server never returns more rows per page than FontPageLimits.MaximumPageSize, so page math uses the same bound.
+var maximumFontPageSize = 200;
+
 var fontManagementState = {
     locale: 'en',
     activeView: 'overview',
@@ -1280,8 +1283,12 @@ function formatBytes(value) {
     return (bytes / 1073741824).toFixed(1) + ' GiB';
 }
 
+function fontPageSize() {
+    return Math.min(maximumFontPageSize, fontManagementState.pageSize);
+}
+
 function pageCount(total) {
-    return Math.max(1, Math.ceil(total / Math.min(200, fontManagementState.pageSize)));
+    return Math.max(1, Math.ceil(total / fontPageSize()));
 }
 
 function renderPageStatus(selector, page, total) {
@@ -1300,12 +1307,41 @@ function renderPageStatus(selector, page, total) {
     select.disabled = count <= 1;
 }
 
-function bindPageSelect(selector, pageProperty, totalProperty, load) {
-    document.querySelector(selector).addEventListener('change', function (event) {
-        var page = Number(event.target.value);
-        if (!Number.isInteger(page) || page < 1 || page > pageCount(fontManagementState[totalProperty]) || page === fontManagementState[pageProperty]) return;
-        fontManagementState[pageProperty] = page;
+// Each paged list keeps its page and total in fontManagementState and has #<prefix>PageStatus, #<prefix>PageSelect,
+// #<prefix>PreviousPage and #<prefix>NextPage controls.
+var fontPagers = {
+    report: { prefix: 'Report', page: 'reportPage', total: 'reportTotal' },
+    quarantine: { prefix: 'Quarantine', page: 'quarantinePage', total: 'quarantineTotal' },
+    renameItems: { prefix: 'RenameItems', page: 'renameItemPage', total: 'renameItemTotal' }
+};
+
+function hasNextPage(pager) {
+    return fontManagementState[pager.page] * fontPageSize() < fontManagementState[pager.total];
+}
+
+function renderPager(pager, displayedPage) {
+    var page = fontManagementState[pager.page];
+    renderPageStatus('#' + pager.prefix + 'PageStatus', displayedPage || page, fontManagementState[pager.total]);
+    document.querySelector('#' + pager.prefix + 'PreviousPage').disabled = page <= 1;
+    document.querySelector('#' + pager.prefix + 'NextPage').disabled = !hasNextPage(pager);
+}
+
+function bindPager(pager, load) {
+    function showPage(page) {
+        fontManagementState[pager.page] = page;
         return load();
+    }
+
+    document.querySelector('#' + pager.prefix + 'PageSelect').addEventListener('change', function (event) {
+        var page = Number(event.target.value);
+        if (!Number.isInteger(page) || page < 1 || page > pageCount(fontManagementState[pager.total]) || page === fontManagementState[pager.page]) return;
+        return showPage(page);
+    });
+    document.querySelector('#' + pager.prefix + 'PreviousPage').addEventListener('click', function () {
+        if (fontManagementState[pager.page] > 1) return showPage(fontManagementState[pager.page] - 1);
+    });
+    document.querySelector('#' + pager.prefix + 'NextPage').addEventListener('click', function () {
+        if (hasNextPage(pager)) return showPage(fontManagementState[pager.page] + 1);
     });
 }
 
@@ -1374,7 +1410,7 @@ function populateAnalysisBatches(page) {
 function loadFontAnalysis() {
     var strings = currentStrings();
     setViewState('#FontReportState', 'loading', strings.loadingState);
-    return getFontJson('analysis-batches', { page: 1, pageSize: Math.min(200, fontManagementState.pageSize) }).then(function (page) {
+    return getFontJson('analysis-batches', { page: 1, pageSize: fontPageSize() }).then(function (page) {
         populateAnalysisBatches(page);
         return loadAnalysisReports();
     }).catch(function (error) {
@@ -1589,9 +1625,7 @@ function renderAnalysisReports(page) {
     });
     updateReportSelection();
     fontManagementState.reportTotal = Number(page.totalCount || 0);
-    renderPageStatus('#ReportPageStatus', page.page || fontManagementState.reportPage, fontManagementState.reportTotal);
-    document.querySelector('#ReportPreviousPage').disabled = fontManagementState.reportPage <= 1;
-    document.querySelector('#ReportNextPage').disabled = fontManagementState.reportPage * Math.min(200, fontManagementState.pageSize) >= fontManagementState.reportTotal;
+    renderPager(fontPagers.report, page.page);
     setViewState('#FontReportState', fontManagementState.reportTotal ? 'ready' : 'empty', fontManagementState.reportTotal ? '' : strings.emptyState);
 }
 
@@ -1751,7 +1785,7 @@ function loadAnalysisReports() {
     setViewState('#FontReportState', 'loading', currentStrings().loadingState);
     return getFontJson('reports', {
         page: fontManagementState.reportPage,
-        pageSize: Math.min(200, fontManagementState.pageSize),
+        pageSize: fontPageSize(),
         analysisBatchId: fontManagementState.analysisBatchId,
         relationship: document.querySelector('#ReportRelationshipFilter').value,
         unclassifiable: document.querySelector('#ReportUnclassifiableFilter').value,
@@ -2065,14 +2099,12 @@ function loadFontQuarantine() {
     setViewState('#FontQuarantineState', 'loading', strings.loadingState);
     return getFontJson('quarantine/items', {
         page: fontManagementState.quarantinePage,
-        pageSize: Math.min(200, fontManagementState.pageSize),
+        pageSize: fontPageSize(),
         status: fontManagementState.quarantineStatus
     }).then(function (page) {
         if (loadId !== fontManagementState.quarantineLoadId) return;
         fontManagementState.quarantineTotal = Number(page.totalCount || 0);
-        renderPageStatus('#QuarantinePageStatus', page.page || fontManagementState.quarantinePage, fontManagementState.quarantineTotal);
-        document.querySelector('#QuarantinePreviousPage').disabled = fontManagementState.quarantinePage <= 1;
-        document.querySelector('#QuarantineNextPage').disabled = fontManagementState.quarantinePage * Math.min(200, fontManagementState.pageSize) >= fontManagementState.quarantineTotal;
+        renderPager(fontPagers.quarantine, page.page);
         renderQuarantineItems(page.items || []);
     }).catch(function (error) {
         if (loadId !== fontManagementState.quarantineLoadId) return;
@@ -2317,9 +2349,7 @@ function renderRenameItems(items) {
         }
         list.appendChild(card);
     });
-    renderPageStatus('#RenameItemsPageStatus' , fontManagementState.renameItemPage, fontManagementState.renameItemTotal);
-    document.querySelector('#RenameItemsPreviousPage').disabled = fontManagementState.renameItemPage <= 1;
-    document.querySelector('#RenameItemsNextPage').disabled = fontManagementState.renameItemPage * Math.min(200, fontManagementState.pageSize) >= fontManagementState.renameItemTotal;
+    renderPager(fontPagers.renameItems);
     setViewState('#FontRenameState', fontManagementState.renameItemTotal ? 'ready' : 'empty', fontManagementState.renameItemTotal ? '' : strings.emptyState);
 }
 
@@ -2417,7 +2447,7 @@ function loadFontRename() {
     document.querySelector('#NormalizeSelectedButton').disabled = true;
     setViewState('#FontRenameState', 'loading', currentStrings().loadingState);
     return authenticatedFetch('rename/items', { method: 'GET', signal: controller.signal },
-        { status: status, page: page, pageSize: Math.min(200, fontManagementState.pageSize) }).then(readResponseJson).then(function (result) {
+        { status: status, page: page, pageSize: fontPageSize() }).then(readResponseJson).then(function (result) {
         if (loadId !== fontManagementState.renameLoadId || status !== fontManagementState.renameStatus || page !== fontManagementState.renameItemPage) return;
         fontManagementState.renameCandidateState = result.candidateState || null;
         fontManagementState.renameCanRefresh = result.canRefreshCandidates !== false;
@@ -2561,23 +2591,9 @@ document.querySelector('#ReportApplyFilters').addEventListener('click', function
     loadAnalysisReports();
 });
 
-bindPageSelect('#ReportPageSelect', 'reportPage', 'reportTotal', loadAnalysisReports);
-bindPageSelect('#QuarantinePageSelect', 'quarantinePage', 'quarantineTotal', loadFontQuarantine);
-bindPageSelect('#RenameItemsPageSelect', 'renameItemPage', 'renameItemTotal', loadFontRename);
-
-document.querySelector('#ReportPreviousPage').addEventListener('click', function () {
-    if (fontManagementState.reportPage > 1) {
-        fontManagementState.reportPage--;
-        loadAnalysisReports();
-    }
-});
-
-document.querySelector('#ReportNextPage').addEventListener('click', function () {
-    if (fontManagementState.reportPage * Math.min(200, fontManagementState.pageSize) < fontManagementState.reportTotal) {
-        fontManagementState.reportPage++;
-        loadAnalysisReports();
-    }
-});
+bindPager(fontPagers.report, loadAnalysisReports);
+bindPager(fontPagers.quarantine, loadFontQuarantine);
+bindPager(fontPagers.renameItems, loadFontRename);
 
 document.querySelector('#RefreshQuarantineButton').addEventListener('click', loadFontQuarantine);
 
@@ -2590,20 +2606,6 @@ document.querySelector('#RefreshQuarantineButton').addEventListener('click', loa
     });
 });
 
-document.querySelector('#QuarantinePreviousPage').addEventListener('click', function () {
-    if (fontManagementState.quarantinePage > 1) {
-        fontManagementState.quarantinePage--;
-        loadFontQuarantine();
-    }
-});
-
-document.querySelector('#QuarantineNextPage').addEventListener('click', function () {
-    if (fontManagementState.quarantinePage * Math.min(200, fontManagementState.pageSize) < fontManagementState.quarantineTotal) {
-        fontManagementState.quarantinePage++;
-        loadFontQuarantine();
-    }
-});
-
 ['pending', 'skipped', 'failed', 'renamed', 'rolledback'].forEach(function (status) {
     document.querySelector('#RenameStatus-' + status).addEventListener('click', function () {
         fontManagementState.renameStatus = status;
@@ -2614,14 +2616,6 @@ document.querySelector('#QuarantineNextPage').addEventListener('click', function
         });
         return loadFontRename();
     });
-});
-
-document.querySelector('#RenameItemsPreviousPage').addEventListener('click', function () {
-    if (fontManagementState.renameItemPage > 1) { fontManagementState.renameItemPage--; return loadFontRename(); }
-});
-
-document.querySelector('#RenameItemsNextPage').addEventListener('click', function () {
-    if (fontManagementState.renameItemPage * Math.min(200, fontManagementState.pageSize) < fontManagementState.renameItemTotal) { fontManagementState.renameItemPage++; return loadFontRename(); }
 });
 
 document.querySelector('#AnalyzeFontsButton').addEventListener('click', function () {
