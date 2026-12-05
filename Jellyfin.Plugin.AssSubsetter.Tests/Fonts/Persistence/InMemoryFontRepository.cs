@@ -402,6 +402,15 @@ internal sealed class InMemoryFontRepository : IFontRepository
         return Task.FromResult(metadata);
     }
 
+    public Task<long?> GetPublishedInventoryGenerationAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_sync)
+        {
+            return Task.FromResult(_publishedGenerationId is long generationId && _generations[generationId].Count > 0 ? _publishedGenerationId : null);
+        }
+    }
+
     public Task<(long FileCount, long FaceCount)> GetPublishedInventoryCountsAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();

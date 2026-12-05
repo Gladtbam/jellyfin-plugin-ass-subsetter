@@ -15,6 +15,12 @@ public interface IFontInventoryReader
     /// <returns>The published inputs, or null before initialization.</returns>
     Task<FontAnalysisInputSnapshot?> GetPublishedAnalysisInputAsync(CancellationToken cancellationToken);
 
+    /// <summary>Gets the published inventory generation when it holds at least one physical file.</summary>
+    /// <param name="cancellationToken">Cancels the query.</param>
+    /// <returns>The published generation identifier, or null when nothing is published or the published generation is empty.</returns>
+    /// <remarks>Answers whether an analysis of a generation still matches the published inventory without loading that inventory.</remarks>
+    Task<long?> GetPublishedInventoryGenerationAsync(CancellationToken cancellationToken);
+
     /// <summary>Loads file and Face metadata from the currently published generation without large Unicode coverage arrays.</summary>
     /// <param name="cancellationToken">A token that cancels the query.</param>
     /// <returns>The published physical-file inventory.</returns>

@@ -706,6 +706,44 @@ public sealed partial class FontMaintenanceTaskTests
         Assert.Equal("The request analysis is missing, stale, or no longer matches the published inventory.", persisted.Error);
     }
 
+    [Theory]
+    [InlineData("superseded")]
+    [InlineData("stale")]
+    [InlineData("emptied")]
+    public async Task PendingQuarantineFailsTheClaimedRequestWhenItsAnalysisNoLongerDescribesThePublishedInventory(string change)
+    {
+        var repository = new InMemoryFontRepository();
+        var generationId = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        await repository.WriteInventoryAsync(generationId, change == "emptied" ? [] : [File(10, generationId)], CancellationToken.None);
+        var analysis = await repository.PublishAnalysisAsync(Analysis(generationId), CancellationToken.None);
+        if (change == "superseded")
+        {
+            var next = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+            await repository.WriteInventoryAsync(next, [File(11, next)], CancellationToken.None);
+            await repository.PublishAnalysisAsync(Analysis(next), CancellationToken.None);
+        }
+        else if (change == "stale")
+        {
+            await repository.MarkAnalysisStaleAsync(generationId, CancellationToken.None);
+        }
+
+        await CreateQuarantineRequestAsync(repository, "quarantine-" + change, analysis.Id);
+        var quarantined = false;
+        using var executor = CreateExecutor(repository, quarantine: (claimed, _, _) =>
+        {
+            quarantined = true;
+            return Task.FromResult(Maintenance(1, claimed.Id));
+        });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => executor.ExecutePendingOperationAsync(FontOperationKind.Quarantine, new InlineProgress(_ => { }), CancellationToken.None));
+
+        var persisted = Assert.Single(repository.OperationRequests);
+        Assert.False(quarantined);
+        Assert.Equal(OperationRequestStatus.Failed, persisted.Status);
+        Assert.Equal("The request analysis is missing, stale, or no longer matches the published inventory.", persisted.Error);
+    }
+
     [Fact]
     public async Task PendingQuarantineFailsTheClaimedRequestWhenItsAnalysisCannotBeRead()
     {

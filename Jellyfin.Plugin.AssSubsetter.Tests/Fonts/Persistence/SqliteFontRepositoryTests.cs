@@ -11,6 +11,34 @@ namespace Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Persistence;
 
 public sealed partial class SqliteFontRepositoryTests
 {
+    [Fact]
+    public async Task PublishedInventoryGeneration_ShouldNameOnlyAPublishedGenerationThatHasFiles()
+    {
+        await using var fixture = await SqliteRepositoryFixture.CreateAsync();
+        var repository = fixture.Repository;
+        Task<long?> PublishedAsync() => repository.GetPublishedInventoryGenerationAsync(CancellationToken.None);
+        Task PublishAsync(long generation) => repository.PublishAnalysisAsync(
+            new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, CancellationToken.None);
+        Assert.Null(await PublishedAsync());
+
+        var first = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        await repository.WriteInventoryAsync(first, [CreateFile("first.ttf", "First"), CreateFile("second.ttf", "Second")], CancellationToken.None);
+        Assert.Null(await PublishedAsync());
+        await PublishAsync(first);
+        Assert.Equal(first, await PublishedAsync());
+
+        var second = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        await repository.WriteInventoryAsync(second, [CreateFile("third.ttf", "Third")], CancellationToken.None);
+        Assert.Equal(first, await PublishedAsync());
+        await PublishAsync(second);
+        Assert.Equal(second, await PublishedAsync());
+
+        var empty = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        await repository.WriteInventoryAsync(empty, [], CancellationToken.None);
+        await PublishAsync(empty);
+        Assert.Null(await PublishedAsync());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

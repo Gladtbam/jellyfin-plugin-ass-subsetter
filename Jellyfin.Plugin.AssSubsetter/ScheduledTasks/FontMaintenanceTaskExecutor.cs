@@ -248,8 +248,7 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
                 return new FontTaskExecutionResult(null, FontTaskOutcome.AnalysisMissing);
             }
 
-            var inventory = await _repository.LoadPublishedInventoryAsync(cancellationToken).ConfigureAwait(false);
-            if (!IsCurrent(analysis, inventory))
+            if (!await IsCurrentAsync(analysis, cancellationToken).ConfigureAwait(false))
             {
                 return new FontTaskExecutionResult(analysis.Id, FontTaskOutcome.AnalysisStale);
             }
@@ -481,10 +480,9 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
             : null);
     }
 
-    private static bool IsCurrent(AnalysisBatch analysis, IReadOnlyList<FontFileRecord> inventory)
+    private async Task<bool> IsCurrentAsync(AnalysisBatch analysis, CancellationToken cancellationToken)
         => analysis.Status == AnalysisBatchStatus.Complete
-            && inventory.Count > 0
-            && inventory.All(file => file.GenerationId == analysis.GenerationId);
+            && await _repository.GetPublishedInventoryGenerationAsync(cancellationToken).ConfigureAwait(false) == analysis.GenerationId;
 
     private async Task<bool> IsCurrentRequestAnalysisAsync(OperationRequest request, CancellationToken cancellationToken)
     {
@@ -501,8 +499,7 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
             return false;
         }
 
-        var inventory = await _repository.LoadPublishedInventoryAsync(cancellationToken).ConfigureAwait(false);
-        return IsCurrent(analysis, inventory);
+        return await IsCurrentAsync(analysis, cancellationToken).ConfigureAwait(false);
     }
 
     private Task<FontTaskExecutionResult> ExecuteRequestAsync(

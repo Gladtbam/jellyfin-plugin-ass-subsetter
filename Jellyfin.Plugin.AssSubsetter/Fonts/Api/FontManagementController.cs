@@ -553,23 +553,13 @@ public sealed class FontManagementController : ControllerBase
         }
 
         var batch = await _repository.GetAnalysisBatchAsync(batchId, cancellationToken).ConfigureAwait(false);
-        var inventory = await _repository.LoadPublishedInventoryAsync(cancellationToken).ConfigureAwait(false);
-        return batch is { Status: AnalysisBatchStatus.Complete }
-            && (await _query.GetAnalysisStateAsync(batch, cancellationToken).ConfigureAwait(false)).IsCurrent
-            && inventory.Count > 0
-            && inventory.All(file => file.GenerationId == batch.GenerationId)
-                ? batch
-                : null;
+        return batch is not null && await IsCurrentAnalysisAsync(batch, cancellationToken).ConfigureAwait(false) ? batch : null;
     }
 
     private async Task<bool> IsCurrentAnalysisAsync(AnalysisBatch batch, CancellationToken cancellationToken)
-    {
-        var inventory = await _repository.LoadPublishedInventoryAsync(cancellationToken).ConfigureAwait(false);
-        return batch.Status == AnalysisBatchStatus.Complete
+        => batch.Status == AnalysisBatchStatus.Complete
             && (await _query.GetAnalysisStateAsync(batch, cancellationToken).ConfigureAwait(false)).IsCurrent
-            && inventory.Count > 0
-            && inventory.All(file => file.GenerationId == batch.GenerationId);
-    }
+            && await _repository.GetPublishedInventoryGenerationAsync(cancellationToken).ConfigureAwait(false) == batch.GenerationId;
 
     private static bool IsVerifiedSelection(AnalysisBatch batch, IReadOnlyList<long> selectedFileIds)
     {

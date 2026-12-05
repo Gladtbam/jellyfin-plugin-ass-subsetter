@@ -207,6 +207,34 @@ public sealed class FontManagementControllerTests
         manager.Verify(taskManager => taskManager.Signal(), Times.Exactly(2));
     }
 
+    [Theory]
+    [InlineData("superseded")]
+    [InlineData("stale")]
+    [InlineData("emptied")]
+    public async Task QueueQuarantine_ShouldRejectAnAnalysisThatNoLongerDescribesThePublishedInventory(string change)
+    {
+        var repository = new InMemoryFontRepository();
+        var batchId = await SeedCurrentAnalysisAsync(repository, [3], inventoryFileIds: change == "emptied" ? [] : null);
+        if (change == "superseded")
+        {
+            await SeedCurrentAnalysisAsync(repository, [4]);
+        }
+        else if (change == "stale")
+        {
+            var batch = await repository.GetAnalysisBatchAsync(batchId, CancellationToken.None);
+            await repository.MarkAnalysisStaleAsync(batch!.GenerationId, CancellationToken.None);
+        }
+
+        var controller = CreateController(repository, Mock.Of<IFontOperationRequestDispatcher>());
+
+        var selected = await controller.QueueSelectedQuarantineAsync(new QueueSelectedQuarantineRequest(batchId, [3], "selected-" + change), CancellationToken.None);
+        var allVerified = await controller.QueueAllVerifiedQuarantineAsync(new QueueAllVerifiedQuarantineRequest(batchId, true, "all-verified-" + change), CancellationToken.None);
+
+        Assert.IsType<ConflictObjectResult>(selected.Result);
+        Assert.IsType<ConflictObjectResult>(allVerified.Result);
+        Assert.Empty(repository.OperationRequests);
+    }
+
     [Fact]
     public async Task QueueRestoreAsync_ShouldReturnThePersistedRequestWhenItsSourceBatchNoLongerValidates()
     {
@@ -288,12 +316,12 @@ public sealed class FontManagementControllerTests
         return Assert.IsType<OperationRequestDto>(accepted.Value);
     }
 
-    private static async Task<long> SeedCurrentAnalysisAsync(InMemoryFontRepository repository, IReadOnlyList<long> candidateFileIds)
+    private static async Task<long> SeedCurrentAnalysisAsync(InMemoryFontRepository repository, IReadOnlyList<long> candidateFileIds, IReadOnlyList<long>? inventoryFileIds = null)
     {
         var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         FontFileRecord[] files =
         [
-            .. candidateFileIds.Select(fileId => new FontFileRecord
+            .. (inventoryFileIds ?? candidateFileIds).Select(fileId => new FontFileRecord
             {
                 Id = fileId,
                 GenerationId = generationId,

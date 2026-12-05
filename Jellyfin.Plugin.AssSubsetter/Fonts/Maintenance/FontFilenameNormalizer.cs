@@ -374,8 +374,8 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
 
         if (manifest.RefreshRequired)
         {
-            var published = await _repository.LoadPublishedInventoryAsync(CancellationToken.None).ConfigureAwait(false);
-            foreach (var generationId in manifest.Batch.RenameItems.Select(item => item.Evidence.GenerationId).Concat(published.Select(file => file.GenerationId)).Distinct())
+            long[] published = await _repository.GetPublishedInventoryGenerationAsync(CancellationToken.None).ConfigureAwait(false) is long generation ? [generation] : [];
+            foreach (var generationId in manifest.Batch.RenameItems.Select(item => item.Evidence.GenerationId).Concat(published).Distinct())
             {
                 await _repository.MarkAnalysisStaleAsync(generationId, CancellationToken.None).ConfigureAwait(false);
             }

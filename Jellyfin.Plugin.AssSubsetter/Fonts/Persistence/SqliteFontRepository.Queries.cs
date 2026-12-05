@@ -35,6 +35,21 @@ public sealed partial class SqliteFontRepository
         return (counts.Files, counts.Faces);
     }
 
+    /// <summary>Gets the published inventory generation when it holds at least one physical file.</summary>
+    /// <param name="cancellationToken">Cancels the query.</param>
+    /// <returns>The published generation identifier, or null when nothing is published or the published generation is empty.</returns>
+    public async Task<long?> GetPublishedInventoryGenerationAsync(CancellationToken cancellationToken)
+    {
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        await using var scope = context.ConfigureAwait(false);
+        // One statement reads the publication pointer and probes the generation index, so both come from one snapshot.
+        return await context.Set<SchemaInfoRow>()
+            .Where(schema => schema.SingletonId == 1
+                && context.Set<FontFileRow>().Any(file => file.GenerationId == schema.PublishedGenerationId))
+            .Select(schema => schema.PublishedGenerationId)
+            .SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>Loads file and Face metadata from the currently published generation without large Unicode coverage arrays.</summary>
     /// <param name="cancellationToken">A token that cancels the query.</param>
     /// <returns>The published physical-file inventory.</returns>
