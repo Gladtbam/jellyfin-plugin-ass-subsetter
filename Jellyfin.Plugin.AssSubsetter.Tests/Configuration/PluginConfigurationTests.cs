@@ -9,20 +9,18 @@ public class PluginConfigurationTests
     [Fact]
     public void Constructor_ShouldSetDefaultValues()
     {
-        // Arrange & Act
+        // The user-visible defaults a new installation starts with.
+        // Font concurrency defaults are covered by DeserializeLegacySettings_ShouldDefaultToScheduledAnalysisOnly.
         var config = new PluginConfiguration();
 
-        // Assert
-        Assert.True(config.EnableAutoScanProcessing);
         Assert.Equal(SubtitleProcessingMode.Subsetting, config.SubtitleMode);
+        Assert.True(config.EnableAutoScanProcessing);
+        Assert.True(config.EnablePrefetchSubsetting);
+        Assert.Equal(85, config.PrefetchTriggerPercent);
         Assert.Equal(1024, config.MaxCacheSizeMB);
         Assert.Equal(3, config.FontHistoryRetentionCount);
-        Assert.Equal(4, config.FontInventoryScanConcurrency);
-        Assert.Equal(2, config.FontDeepAnalysisConcurrency);
-        Assert.Equal(string.Empty, config.CustomFontDirectories);
-        Assert.Equal(string.Empty, config.ProtectedFontDirectories);
-        Assert.Equal(string.Empty, config.PreferredFontDirectories);
         Assert.True(config.FallbackToOriginalOnError);
+        Assert.False(config.WaitForSupConversion);
     }
 
     [Fact]

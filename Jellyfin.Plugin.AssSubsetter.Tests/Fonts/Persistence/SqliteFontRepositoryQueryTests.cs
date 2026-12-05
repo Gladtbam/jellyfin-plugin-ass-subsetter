@@ -30,19 +30,23 @@ public sealed partial class SqliteFontRepositoryTests
             SummaryJson = "{\"faceScores\":[]}"
         }, token);
 
+        (long? GenerationId, long? BatchId, int? EvidenceVersion, FontAnalysisInputSnapshot? Input) validated;
+        using (var queries = new EfQueryListener(fixture.Database.DatabasePath))
+        {
+            validated = await fixture.Repository.GetPublishedAnalysisForReuseAsync(validateFaceScores: true, token);
+            Assert.InRange(queries.Count, 1, 2);
+        }
+
+        Assert.Equal((initial.GenerationId, published.Id, published.EvidenceVersion, initial.Input), validated);
         List<string> commands = [];
         using (var queries = new EfQueryListener(fixture.Database.DatabasePath, onCommand: command => commands.Add(command.CommandText)))
         {
-            var validated = await fixture.Repository.GetPublishedAnalysisForReuseAsync(validateFaceScores: true, token);
-            var rechecked = await fixture.Repository.GetPublishedAnalysisForReuseAsync(validateFaceScores: false, token);
-
-            Assert.Equal((initial.GenerationId, published.Id, published.EvidenceVersion, initial.Input), validated);
-            Assert.Equal(validated, rechecked);
+            Assert.Equal(validated, await fixture.Repository.GetPublishedAnalysisForReuseAsync(validateFaceScores: false, token));
+            Assert.InRange(queries.Count, 1, 2);
         }
 
-        Assert.Collection(commands,
-            sql => Assert.Contains("summary_json", sql, StringComparison.Ordinal),
-            sql => Assert.DoesNotContain("summary_json", sql, StringComparison.Ordinal));
+        // Only the validating read needs the summary document, which can be large.
+        Assert.DoesNotContain(commands, sql => sql.Contains("summary_json", StringComparison.Ordinal));
 
         await using (var connection = await fixture.Database.OpenConnectionAsync(token))
         {
@@ -95,6 +99,8 @@ public sealed partial class SqliteFontRepositoryTests
         await fixture.Repository.WriteInventoryAsync(generation, files, CancellationToken.None);
         await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, CancellationToken.None);
 
+        // Only the reuse load reads coverage; the metadata load leaves it out.
+        Assert.All(await fixture.Repository.LoadPublishedInventoryAsync(CancellationToken.None), file => Assert.All(file.Faces, face => Assert.Empty(face.UnicodeCoverage)));
         using var queries = new EfQueryListener(fixture.Database.DatabasePath);
         var actual = await fixture.Repository.LoadPublishedInventoryForReuseAsync(CancellationToken.None);
         Assert.Equal(fileCount, actual.Count);
@@ -346,11 +352,17 @@ public sealed partial class SqliteFontRepositoryTests
             }, token);
         }
 
-        var commands = new List<string>();
-        using var queries = new EfQueryListener(fixture.Database.DatabasePath, onCommand: command => commands.Add(command.CommandText));
+        var query = new FontManagementQuery(fixture.Repository, checkPolicy ? () => policy : null);
+        int oneItemQueries;
+        using (var queries = new EfQueryListener(fixture.Database.DatabasePath))
+        {
+            Assert.Single((await query.GetAnalysisBatchesAsync(1, 1, token)).Items);
+            oneItemQueries = queries.Count;
+        }
 
-        var page = await new FontManagementQuery(fixture.Repository, checkPolicy ? () => policy : null)
-            .GetAnalysisBatchesAsync(1, 3, token);
+        var commands = new List<string>();
+        using var threeItems = new EfQueryListener(fixture.Database.DatabasePath, onCommand: command => commands.Add(command.CommandText));
+        var page = await query.GetAnalysisBatchesAsync(1, 3, token);
 
         Assert.Equal(3, page.TotalCount);
         Assert.True(page.Items[0].IsCurrent);
@@ -361,7 +373,8 @@ public sealed partial class SqliteFontRepositoryTests
         });
         Assert.DoesNotContain(commands, sql => sql.Contains("FROM \"font_relation\"", StringComparison.Ordinal)
             || sql.Contains("FROM \"group_member\"", StringComparison.Ordinal));
-        Assert.Single(commands, sql => sql.Contains("FROM \"schema_info\"", StringComparison.Ordinal));
+        // The published state is read once per page, so a longer page costs no extra queries.
+        Assert.InRange(threeItems.Count, 1, oneItemQueries);
     }
 
     [Fact]
@@ -626,12 +639,38 @@ public sealed partial class SqliteFontRepositoryTests
     }
 
     [Fact]
-    public async Task RuntimeScoreUpdate_ShouldCheckOneFileWithoutMaterializingTheWholeGeneration()
+    public async Task RuntimeScoreUpdate_ShouldScoreOnlyNamedFacesOfItsGenerationWithoutMaterializingIt()
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
+        var token = TestContext.Current.CancellationToken;
+        var otherGeneration = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+        await fixture.Repository.WriteInventoryAsync(otherGeneration, [CreateFile("other.ttf", "Other")], token);
+        var foreign = Assert.Single(await fixture.Repository.LoadInventoryAsync(otherGeneration, token));
         var generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await fixture.Repository.WriteInventoryAsync(generation, [CreateFile("one.ttf", "One"), CreateFile("two.ttf", "Two")], CancellationToken.None);
         var file = (await fixture.Repository.LoadInventoryAsync(generation, CancellationToken.None))[0];
+        var unscored = Assert.Single((await fixture.Repository.LoadInventoryAsync(generation, token))[1].Faces);
+        static FontFaceAnalysisRecord Score(FontFileRecord scored)
+            => new() { FaceId = scored.Faces[0].Id, FileId = scored.Id, RetentionScore = 200, IsRuntimePreferred = true, ScoreJson = "{}", VerificationJson = "{}" };
+        AnalysisBatch Batch(params FontFaceAnalysisRecord[] scores) => new()
+        {
+            GenerationId = generation, Status = AnalysisBatchStatus.Complete, FaceScores = scores,
+            SummaryJson = System.Text.Json.JsonSerializer.Serialize(new { faceScores = scores }, System.Text.Json.JsonSerializerOptions.Web)
+        };
+
+        // A face that exists, named with its own file, still belongs to another generation.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Repository.PublishAnalysisAsync(Batch(Score(file), Score(foreign)), token));
+        await fixture.Repository.PublishAnalysisAsync(Batch(Score(file)), token);
+
+        var faces = await fixture.Repository.LoadPublishedRuntimeFacesAsync(token);
+        var scoredFace = Assert.Single(faces, face => face.Path == file.Path);
+        Assert.Equal((200, true), (scoredFace.RetentionScore, scoredFace.IsRuntimePreferred));
+        var unscoredFace = Assert.Single(faces, face => face.FaceId == unscored.Id);
+        Assert.Equal((unscored.RetentionScore, unscored.IsRuntimePreferred), (unscoredFace.RetentionScore, unscoredFace.IsRuntimePreferred));
+        var foreignFace = Assert.Single(Assert.Single(await fixture.Repository.LoadInventoryAsync(otherGeneration, token)).Faces);
+        Assert.Equal((foreign.Faces[0].RetentionScore, foreign.Faces[0].IsRuntimePreferred), (foreignFace.RetentionScore, foreignFace.IsRuntimePreferred));
+
+        // Each score checks its one file by primary key rather than listing the generation's files.
         await using var connection = await fixture.Database.OpenConnectionAsync(CancellationToken.None);
         await using var command = connection.CreateCommand();
         command.CommandText = "EXPLAIN QUERY PLAN " + Jellyfin.Plugin.AssSubsetter.Fonts.Persistence.SqliteFontRepository.RuntimeScoreUpdateSql;
@@ -658,12 +697,14 @@ public sealed partial class SqliteFontRepositoryTests
         private int _count;
         private readonly Action? _onFirstQuery;
         private readonly Action<DbCommand>? _onCommand;
+        private readonly Action<DbCommand, int>? _onRowsRead;
 
-        internal EfQueryListener(string databasePath, Action? onFirstQuery = null, Action<DbCommand>? onCommand = null)
+        internal EfQueryListener(string databasePath, Action? onFirstQuery = null, Action<DbCommand>? onCommand = null, Action<DbCommand, int>? onRowsRead = null)
         {
             _databasePath = databasePath;
             _onFirstQuery = onFirstQuery;
             _onCommand = onCommand;
+            _onRowsRead = onRowsRead;
             _subscriptions.Add(DiagnosticListener.AllListeners.Subscribe(this));
         }
 
@@ -688,6 +729,13 @@ public sealed partial class SqliteFontRepositoryTests
                 {
                     _onFirstQuery?.Invoke();
                 }
+            }
+            else if (value.Key.EndsWith(".DataReaderDisposing", StringComparison.Ordinal)
+                && value.Value?.GetType().GetProperty("Command")?.GetValue(value.Value) is DbCommand read
+                && read.Connection?.DataSource == _databasePath
+                && value.Value.GetType().GetProperty("ReadCount")?.GetValue(value.Value) is int rows)
+            {
+                _onRowsRead?.Invoke(read, rows);
             }
         }
 

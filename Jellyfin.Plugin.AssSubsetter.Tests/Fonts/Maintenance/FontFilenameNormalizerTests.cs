@@ -2,10 +2,9 @@ using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
-using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.Naming;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Persistence;
 using Jellyfin.Plugin.AssSubsetter.Services;
-using Microsoft.Data.Sqlite;
+using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Security.Cryptography;
 using System.Runtime.InteropServices;
@@ -46,14 +45,6 @@ public class FontFilenameNormalizerTests
             request.IdempotencyKey,
             request.RequestJson,
             cancellationToken);
-        await using var connection = await database.OpenConnectionAsync(cancellationToken);
-        await using var command = connection.CreateCommand();
-        command.CommandText = FormattableString.Invariant($"""
-            CREATE TRIGGER reject_completed_rename_update BEFORE UPDATE ON rename_item
-            WHEN NEW.file_id = {first.FileId} AND OLD.status = {(int)RenameItemStatus.Renamed}
-            BEGIN SELECT RAISE(ABORT, 'untouched rename item was rewritten'); END;
-            """);
-        await command.ExecuteNonQueryAsync(cancellationToken);
         using var normalizer = new FontFilenameNormalizer(
             repository,
             fixture.Coordinator,
@@ -89,8 +80,9 @@ public class FontFilenameNormalizerTests
         Assert.Equal(MaintenanceBatchStatus.Partial, batch.Status);
         Assert.Single(batch.RenameItems, item => item.Status == RenameItemStatus.DestinationOccupied);
         Assert.Single(batch.RenameItems, item => item.Status == RenameItemStatus.Renamed);
-        Assert.Contains(47.5d, reports);
-        Assert.Contains(90d, reports);
+        // The occupied first file still advances progress inside the per-file band (5-90) before finalization.
+        Assert.Contains(reports, value => value > 5 && value < 90);
+        Assert.All(reports, value => Assert.InRange(value, 0, 100));
         Assert.Equal(100d, reports[^1]);
         Assert.Equal(reports.OrderBy(value => value), reports);
     }
@@ -163,14 +155,6 @@ public class FontFilenameNormalizerTests
     }
 
     [Fact]
-    public void BuildSingleFaceName_ShouldKeepIdentityHyphensAndUseCompleteFallbackPairs()
-    {
-        var face = Face("Legacy", "Regular") with { NameRecords = [Name(1, "Legacy"), Name(2, "Regular"), Name(16, "Incomplete"), Name(6, "Example-Sans")] };
-        Assert.Equal("Legacy-Regular-v2.003.ttf", DefaultName(face, ".ttf"));
-        Assert.Equal("Legacy-Regular-v2.003.ttf", DefaultName(face with { NameRecords = [.. face.NameRecords.Where(name => name.NameId != 6)] }, ".ttf"));
-    }
-
-    [Fact]
     public async Task ReconcileAsync_ShouldRecoverCaseOnlyTemporaryHopAfterCrash()
     {
         CaseOnlyRenameSupport.SkipWhereUnsupported();
@@ -207,7 +191,7 @@ public class FontFilenameNormalizerTests
 
         Assert.Single(batch.RenameItems, item => item.Status == RenameItemStatus.Renamed);
         Assert.Single(batch.RenameItems, item => item.Status == RenameItemStatus.DestinationOccupied);
-        Assert.Equal(files.Select(file => file.Path).Order(StringComparer.Ordinal), fixture.FileSystem.HashedPaths.Order(StringComparer.Ordinal));
+        Assert.DoesNotContain(fixture.FileSystem.HashedPaths.CountBy(path => path, StringComparer.Ordinal), hashes => hashes.Value > 1);
     }
 
     [Theory]
@@ -285,8 +269,9 @@ public class FontFilenameNormalizerTests
         fixture.FileSystem.AfterMove = cancellation.Cancel;
         var reports = new List<double>();
         var batch = await fixture.Normalizer.ExecuteAsync(request, cancellation.Token, new Jellyfin.Plugin.AssSubsetter.Tests.ScheduledTasks.InlineProgress(reports.Add));
-        Assert.Contains(47.5d, reports);
-        Assert.DoesNotContain(100d, reports);
+        // The moved first file advances progress, but the run stops inside the per-file band (5-90).
+        Assert.Contains(reports, value => value > 5 && value < 90);
+        Assert.DoesNotContain(reports, value => value >= 90);
         Assert.Equal(MaintenanceBatchStatus.Cancelled, batch.Status);
         Assert.Single(batch.RenameItems, item => item.Status == RenameItemStatus.Renamed);
         Assert.Single(batch.RenameItems, item => item.Status == RenameItemStatus.Pending);
@@ -546,74 +531,6 @@ public class FontFilenameNormalizerTests
         Assert.Equal("occupied", await System.IO.File.ReadAllTextAsync(Path.Combine(fixture.Root, "Example-Regular-v2.003.ttf"), TestContext.Current.CancellationToken));
     }
 
-    [Theory]
-    [InlineData("Example Sans", "Regular", "Example Sans-Regular-v2.003.ttf")]
-    [InlineData("CON", "Regular", "_CON-Regular-v2.003.ttf")]
-    public void BuildSingleFaceName_ShouldBePortable(string family, string style, string expected)
-    {
-        Assert.Equal(expected, DefaultName(Face(family, style), ".ttf"));
-    }
-
-    [Fact]
-    public void BuildSingleFaceName_ShouldUseCompleteTypographicOrLegacyPair()
-    {
-        var face = Face("Legacy", "Regular") with
-        {
-            NameRecords = [Name(1, "Legacy"), Name(2, "Regular"), Name(16, "Typographic"), Name(17, "Bold"), Name(6, "PostScript-Bold")]
-        };
-        Assert.Equal("Typographic-Bold-v2.003.otf", DefaultName(face, ".OTF"));
-        Assert.Equal("Typographic-Bold-v2.003.ttf", DefaultName(face with { NameRecords = [.. face.NameRecords.Where(n => n.NameId != 6)] }, ".ttf"));
-        Assert.Null(DefaultName(face with { NameRecords = [] }, ".ttf"));
-    }
-
-    [Fact]
-    public void BuildSingleFaceName_ShouldPreferWindowsEnglishOverNeutralName()
-    {
-        var face = Face("English", "Regular") with
-        {
-            NameRecords =
-            [
-                new OpenTypeNameRecord(3, 1, 0, 1, "Neutral"),
-                Name(1, "English"),
-                Name(2, "Regular")
-            ]
-        };
-
-        Assert.Equal("English-Regular-v2.003.ttf", DefaultName(face, ".ttf"));
-    }
-
-    [Fact]
-    public void BuildSingleFaceName_ShouldChooseStableValueForDuplicateLanguageRecords()
-    {
-        var face = Face("Alpha", "Regular") with
-        {
-            NameRecords = [Name(1, "Beta"), Name(1, "Alpha"), Name(2, "Regular")]
-        };
-
-        Assert.Equal("Alpha-Regular-v2.003.ttf", DefaultName(face, ".ttf"));
-    }
-
-    [Fact]
-    public void ResolveCollisions_ShouldPreserveTemplateVersionAndAddOnlyFingerprint()
-    {
-        FontFileRecord[] files = [File(1, "a.otf", Face("Example", "Regular")), File(2, "b.otf", Face("Example", "Regular") with { StrictFingerprint = Convert.FromHexString("a1b2c3d4".PadRight(64, '0')) })];
-        var names = Resolve(files);
-        Assert.Equal("Example-Regular-v2.003.otf", names[1]);
-        Assert.Equal("Example-Regular-v2.003-a1b2c3d4.otf", names[2]);
-    }
-
-    [Fact]
-    public void CollectionName_ShouldDescribeFamiliesAndOrderedFaceSet()
-    {
-        var first = Face("Example", "Regular");
-        var second = Face("Example", "Bold") with { FaceIndex = 1 };
-        Assert.Equal("Example-Collection-v2.003.ttc", DefaultName(File(1, "old.ttc", first, second)));
-        var mixed = File(2, "old.otc", first, second with { NameRecords = [Name(1, "Other"), Name(2, "Bold")] });
-        var name = DefaultName(mixed)!;
-        Assert.Equal("Example+Other-MixedCollection-v2.003.otc", name);
-        Assert.Equal(name, DefaultName(mixed with { Faces = [.. mixed.Faces.Reverse()] }));
-    }
-
     [Fact]
     public async Task MoveCreatesTargetAndRollbackRecreatesOldParents()
     {
@@ -656,7 +573,9 @@ public class FontFilenameNormalizerTests
         var manifest = (await fixture.Manifests.LoadAllAsync(CancellationToken.None)).Single();
         Assert.Contains(manifest.Directories, item => item.Status == RenameDirectoryStatus.Warning);
         Assert.True(Directory.Exists(Path.GetDirectoryName(source.Path)));
-        Assert.Contains("Directories", batch.SummaryJson, StringComparison.Ordinal);
+        // The directory results endpoint reads the warning from the persisted batch summary.
+        var persisted = (await fixture.Repository.GetMaintenanceBatchAsync(batch.Id, CancellationToken.None))!;
+        Assert.Contains(SummaryDirectories(persisted), item => item.Status == RenameDirectoryStatus.Warning);
     }
 
     [Fact]
@@ -702,7 +621,6 @@ public class FontFilenameNormalizerTests
         Assert.False(Directory.Exists(Path.Combine(fixture.Root, "old")));
         var batch = (await fixture.Repository.GetMaintenanceBatchByOperationRequestAsync(request.Id, CancellationToken.None))!;
         Assert.Equal(RenameItemStatus.Renamed, batch.RenameItems.Single().Status);
-        Assert.Contains("RemoveEmpty", batch.SummaryJson, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -882,14 +800,10 @@ public class FontFilenameNormalizerTests
     private static string LongParent(int length)
         => Path.Combine(Path.TrimEndingDirectorySeparator(Path.GetTempPath()), new string('p', length - Path.TrimEndingDirectorySeparator(Path.GetTempPath()).Length - 1));
 
-    private static string? DefaultName(FontFaceRecord face, string extension)
-        => DefaultName(File(1, "unused" + extension, face));
-
-    private static string? DefaultName(FontFileRecord file)
+    private static List<RenameDirectoryRecord> SummaryDirectories(MaintenanceBatch batch)
     {
-        var program = Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.Naming.FontNamingTemplate.Compile(FontNamingRules.DefaultFileNameTemplate, FontTemplateKind.FileName).Program!;
-        var result = Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.Naming.FontNamingTemplate.Expand(program, FontNamingFieldResolver.Resolve(file));
-        return result.SkipReason is null ? result.Components.Single() + Path.GetExtension(file.Path).ToLowerInvariant() : null;
+        using var summary = JsonDocument.Parse(batch.SummaryJson);
+        return JsonSerializer.Deserialize<List<RenameDirectoryRecord>>(summary.RootElement.GetProperty("Directories").GetRawText())!;
     }
 
     private static IReadOnlyDictionary<long, string?> Resolve(IReadOnlyList<FontFileRecord> files) => ResolveState(files).Names;

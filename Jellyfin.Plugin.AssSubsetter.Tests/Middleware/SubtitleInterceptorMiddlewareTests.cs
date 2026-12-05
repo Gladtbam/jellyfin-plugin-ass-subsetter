@@ -146,27 +146,15 @@ public sealed class SubtitleInterceptorMiddlewareTests : IDisposable
             Times.Once);
     }
 
-    [Theory]
-    [InlineData(MediaStreamType.Audio, true, ".ass", 3, true)]
-    [InlineData(MediaStreamType.Subtitle, false, ".ass", 3, true)]
-    [InlineData(MediaStreamType.Subtitle, true, ".srt", 3, true)]
-    [InlineData(MediaStreamType.Subtitle, true, ".ass", 2, true)]
-    [InlineData(MediaStreamType.Subtitle, true, ".ass", 3, false)]
-    public async Task InvokeAsync_ShouldCallNext_WhenRequestedStreamIsNotUsable(
-        MediaStreamType streamType,
-        bool isExternal,
-        string extension,
-        int streamIndex,
-        bool createFile)
+    [Fact]
+    public async Task InvokeAsync_ShouldCallNext_WhenRequestedStreamIsNotUsable()
     {
+        // Each kind of unusable stream is covered by SubtitleStreamResolverTests; here an external SRT stands for all of them.
         var middleware = CreateMiddleware();
         var itemId = Guid.NewGuid();
         const string MediaSourceId = "source";
-        var subtitlePath = Path.Join(_tempDataPath, "subtitle" + extension);
-        if (createFile)
-        {
-            await File.WriteAllTextAsync(subtitlePath, "subtitle", TestContext.Current.CancellationToken);
-        }
+        var subtitlePath = Path.Join(_tempDataPath, "subtitle.srt");
+        await File.WriteAllTextAsync(subtitlePath, "subtitle", TestContext.Current.CancellationToken);
 
         var video = new Video { Id = itemId, Path = Path.Join(_tempDataPath, "movie.mkv") };
         _mockLibraryManager.Setup(m => m.GetItemById<Video>(itemId, It.IsAny<Guid>())).Returns(video);
@@ -177,7 +165,7 @@ public sealed class SubtitleInterceptorMiddlewareTests : IDisposable
                 Id = MediaSourceId,
                 MediaStreams =
                 [
-                    new() { Type = streamType, Index = streamIndex, IsExternal = isExternal, Path = subtitlePath }
+                    new() { Type = MediaStreamType.Subtitle, Index = 3, IsExternal = true, Path = subtitlePath }
                 ]
             });
 

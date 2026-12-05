@@ -86,7 +86,7 @@ public sealed class PhysicalQuarantineFileSystemTests
     [InlineData(true)]
     public async Task MoveAsyncAcrossLinuxMountsCannotCopyAndDelete(bool restore)
     {
-        if (!OperatingSystem.IsLinux()) return;
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Requires Linux, where /dev/shm is a separate mount from the temporary directory.");
         var source = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".ttf");
         var target = Path.Combine("/dev/shm", Guid.NewGuid().ToString("N") + ".ttf");
         await File.WriteAllBytesAsync(source, [1, 2, 3], TestContext.Current.CancellationToken);

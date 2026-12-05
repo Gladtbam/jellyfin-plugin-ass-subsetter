@@ -187,29 +187,6 @@ public sealed partial class FontMaintenanceTaskTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task CombinedQuarantinePurgesEmptyCandidatesButNotMissingAnalysis(bool hasAnalysis)
-    {
-        var repository = new InMemoryFontRepository();
-        if (hasAnalysis)
-        {
-            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
-            await repository.WriteInventoryAsync(generation, [File(1, generation)], CancellationToken.None);
-            await repository.PublishAnalysisAsync(Analysis(generation), CancellationToken.None);
-        }
-        var purges = 0;
-        FontMaintenanceTaskExecutor? executor = null;
-        executor = CreateExecutor(repository, purge: _ => { Assert.True(executor!.IsBusy); purges++; return Task.FromResult(0); });
-        using (executor)
-        {
-            var result = await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Quarantine, 0, new InlineProgress(_ => { }), CancellationToken.None);
-            Assert.Equal(hasAnalysis ? FontTaskOutcome.NoCandidates : FontTaskOutcome.AnalysisMissing, result.Outcome);
-            Assert.Equal(hasAnalysis ? 1 : 0, purges);
-        }
-    }
-
-    [Theory]
     [InlineData(MaintenanceBatchStatus.Complete, false)]
     [InlineData(MaintenanceBatchStatus.Complete, true)]
     [InlineData(MaintenanceBatchStatus.Failed, false)]

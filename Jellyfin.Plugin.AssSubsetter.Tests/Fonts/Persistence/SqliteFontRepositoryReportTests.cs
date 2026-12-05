@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Api;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
@@ -16,7 +15,10 @@ public sealed partial class SqliteFontRepositoryTests
         var token = TestContext.Current.CancellationToken;
         var batch = await PublishPairReportAsync(fixture, token);
         var commands = new List<string>();
-        using var queries = new EfQueryListener(fixture.Database.DatabasePath, onCommand: command => commands.Add(command.CommandText));
+        var reads = new List<(string Sql, int Rows)>();
+        using var queries = new EfQueryListener(fixture.Database.DatabasePath,
+            onCommand: command => commands.Add(command.CommandText),
+            onRowsRead: (command, rows) => reads.Add((command.CommandText, rows)));
         var query = new FontManagementQuery(fixture.Repository);
 
         var emptyPage = await query.GetReportsAsync(new FontReportQuery(3, 1, batch.Id, null, null, null, null, null), token);
@@ -29,21 +31,31 @@ public sealed partial class SqliteFontRepositoryTests
             || sql.Contains("\"face_name\"", StringComparison.Ordinal)
             || sql.Contains("\"face_name_evidence\"", StringComparison.Ordinal));
 
-        commands.Clear();
-        var page = await query.GetReportsAsync(new FontReportQuery(1, 1, batch.Id, null, null, null, null, null), token);
+        // The empty page kept the report metadata, so each later read costs only the evidence of its own rows.
+        async Task<(IReadOnlyList<FontReportItemDto> Items, int Queries, int Rows, int ScoreRows)> ReadPageAsync(int pageSize)
+        {
+            commands.Clear();
+            reads.Clear();
+            var before = queries.Count;
+            var page = await query.GetReportsAsync(new FontReportQuery(1, pageSize, batch.Id, null, null, null, null, null), token);
+            Assert.Equal(2, page.TotalCount);
+            Assert.InRange(commands.Count(sql => sql.Contains("face_name", StringComparison.Ordinal)), 1, 2);
+            Assert.DoesNotContain(commands, sql => sql.Contains("\"font_path_alias\"", StringComparison.Ordinal)
+                || sql.Contains("\"face_coverage\"", StringComparison.Ordinal));
+            return (page.Items, queries.Count - before, reads.Sum(read => read.Rows),
+                reads.Where(read => read.Sql.Contains("summary_json", StringComparison.Ordinal)).Sum(read => read.Rows));
+        }
 
-        Assert.Equal(2, page.TotalCount);
-        AssertSelectedPair(Assert.Single(page.Items));
-        var relationEvidence = Assert.Single(commands, sql => sql.Contains("\"evidence_json\"", StringComparison.Ordinal));
-        Assert.Contains("\"id\" =", relationEvidence, StringComparison.Ordinal);
-        var names = commands.Where(sql => sql.Contains("\"face_name\"", StringComparison.Ordinal)
-            || sql.Contains("\"face_name_evidence\"", StringComparison.Ordinal)).ToArray();
-        Assert.Equal(2, names.Length);
-        Assert.All(names, sql => Assert.Contains("\"face_id\" IN", sql, StringComparison.Ordinal));
-        var scores = Assert.Single(commands, sql => sql.Contains("summary_json", StringComparison.Ordinal));
-        Assert.Contains("IN (SELECT value FROM json_each(", scores, StringComparison.Ordinal);
-        Assert.DoesNotContain(commands, sql => sql.Contains("\"font_path_alias\"", StringComparison.Ordinal)
-            || sql.Contains("\"face_coverage\"", StringComparison.Ordinal));
+        var onePair = await ReadPageAsync(1);
+        AssertSelectedPair(Assert.Single(onePair.Items));
+        var bothPairs = await ReadPageAsync(2);
+        Assert.Equal(2, bothPairs.Items.Count);
+
+        // More rows on a page read more evidence rows, but not with more queries. The summary holds a score for
+        // a face of each pair, and the one-pair page reads only its own.
+        Assert.InRange(bothPairs.Queries, 1, onePair.Queries);
+        Assert.InRange(onePair.Rows, 1, bothPairs.Rows - 1);
+        Assert.InRange(onePair.ScoreRows, 1, bothPairs.ScoreRows - 1);
     }
 
     [Fact]
@@ -75,23 +87,32 @@ public sealed partial class SqliteFontRepositoryTests
     }
 
     [Fact]
-    public async Task ReportMetadata_ShouldBeKeptWhileReadAndReleasedOnceIdle()
+    public async Task ReportMetadata_ShouldBeKeptWhileReadAndReloadedOnceIdle()
     {
         var clock = new ManualClock();
         await using var fixture = await SqliteRepositoryFixture.CreateAsync(timeProvider: clock);
         var token = TestContext.Current.CancellationToken;
         var batch = await PublishPairReportAsync(fixture, token);
         var half = SqliteFontRepository.ReportMetadataIdleLifetime / 2;
+        var query = new FontManagementQuery(fixture.Repository);
+        Task<(int Queries, string Json)> ReadAsync() => ReadReportCountingQueriesAsync(fixture, query, batch.Id, token);
 
-        var metadata = await ReadMetadataKeyAsync(fixture, batch.Id, token);
-        Assert.True(SameTarget(metadata, await ReadMetadataKeyAsync(fixture, batch.Id, token)));
+        var cold = await ReadAsync();
+        var warm = await ReadAsync();
+        Assert.InRange(warm.Queries, 1, cold.Queries - 1);
+        Assert.Equal(cold.Json, warm.Json);
         clock.Advance(half);
-        Assert.True(SameTarget(metadata, await ReadMetadataKeyAsync(fixture, batch.Id, token)));
+        Assert.InRange((await ReadAsync()).Queries, 1, warm.Queries);
 
+        // The read halfway through keeps the metadata past the lifetime that began with the first read.
         clock.Advance(half);
-        Assert.True(IsAliveAfterCollection(metadata));
-        clock.Advance(half);
-        Assert.True(await IsCollectedAsync(metadata));
+        Assert.InRange((await ReadAsync()).Queries, 1, warm.Queries);
+
+        // Once idle for a whole lifetime the metadata is read again, and the page it builds is the same.
+        clock.Advance(SqliteFontRepository.ReportMetadataIdleLifetime);
+        var reloaded = await ReadAsync();
+        Assert.InRange(reloaded.Queries, warm.Queries + 1, cold.Queries);
+        Assert.Equal(cold.Json, reloaded.Json);
     }
 
     [Fact]
@@ -124,13 +145,18 @@ public sealed partial class SqliteFontRepositoryTests
         var second = await PublishSingleFileReportAsync(fixture, token);
         var half = SqliteFontRepository.ReportMetadataIdleLifetime / 2;
 
-        var replaced = await ReadMetadataKeyAsync(fixture, first.Id, token);
-        clock.Advance(half);
-        var current = await ReadMetadataKeyAsync(fixture, second.Id, token);
-        clock.Advance(half);
+        var query = new FontManagementQuery(fixture.Repository);
 
-        Assert.True(await IsCollectedAsync(replaced));
-        Assert.True(SameTarget(current, await ReadMetadataKeyAsync(fixture, second.Id, token)));
+        await ReadReportCountingQueriesAsync(fixture, query, first.Id, token);
+        clock.Advance(half);
+        var current = await ReadReportCountingQueriesAsync(fixture, query, second.Id, token);
+
+        // The first report's idle lifetime ends here; letting it go must not drop the report that replaced it.
+        clock.Advance(half);
+        var again = await ReadReportCountingQueriesAsync(fixture, query, second.Id, token);
+
+        Assert.InRange(again.Queries, 1, current.Queries - 1);
+        Assert.Equal(current.Json, again.Json);
     }
 
     [Fact]
@@ -188,53 +214,6 @@ public sealed partial class SqliteFontRepositoryTests
         Assert.Equal(["unclassified-left+unclassified-right", "broken"], await RowsAsync(unclassifiable: "only"));
     }
 
-    [Fact]
-    public async Task Reports_ShouldReuseRowsOnlyWhileTheirMetadataIsKept()
-    {
-        var clock = new ManualClock();
-        await using var fixture = await SqliteRepositoryFixture.CreateAsync(timeProvider: clock);
-        var token = TestContext.Current.CancellationToken;
-        var generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
-        await fixture.Repository.WriteInventoryAsync(generation, [CreateFile("keep.ttf", "Same"), CreateFile("drop.ttf", "Same")], token);
-        var inventory = await fixture.Repository.LoadInventoryAsync(generation, token);
-        var keep = inventory.Single(file => file.Path == "keep.ttf");
-        var drop = inventory.Single(file => file.Path == "drop.ttf");
-        var batch = await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch
-        {
-            GenerationId = generation,
-            Status = AnalysisBatchStatus.Complete,
-            SummaryJson = "{\"faceScores\":[]}",
-            Groups =
-            [
-                new DuplicateGroupRecord
-                {
-                    RetainedFaceId = keep.Faces[0].Id,
-                    EvidenceJson = "{}",
-                    Members =
-                    [
-                        new DuplicateGroupMemberRecord { FaceId = keep.Faces[0].Id, FileId = keep.Id, Decision = DuplicateGroupMemberDecision.Retained, ScoreJson = "{}", Reason = "retained" },
-                        new DuplicateGroupMemberRecord { FaceId = drop.Faces[0].Id, FileId = drop.Id, Decision = DuplicateGroupMemberDecision.QuarantineCandidate, ScoreJson = "{}", Reason = "duplicate" }
-                    ]
-                }
-            ]
-        }, token);
-        var query = new FontManagementQuery(fixture.Repository);
-        var request = new FontReportQuery(1, 10, batch.Id, null, null, null, null, null);
-        async Task<FontReportItemDto> ReadRowAsync() => Assert.Single((await query.GetReportsAsync(request, token)).Items);
-
-        // A whole-file replacement row needs no page evidence, so a page returns the row it was built as.
-        var row = await ReadRowAsync();
-        Assert.NotNull(row.Replacement);
-        Assert.Same(row, await ReadRowAsync());
-
-        var metadata = await ReadMetadataKeyAsync(fixture, batch.Id, token);
-        clock.Advance(SqliteFontRepository.ReportMetadataIdleLifetime);
-        Assert.True(await IsCollectedAsync(metadata));
-        var rebuilt = await ReadRowAsync();
-        Assert.NotSame(row, rebuilt);
-        Assert.Equal(row.FileIds, rebuilt.FileIds);
-    }
-
     private static async Task<AnalysisBatch> PublishPairReportAsync(SqliteRepositoryFixture fixture, CancellationToken token)
     {
         var generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
@@ -260,10 +239,12 @@ public sealed partial class SqliteFontRepositoryTests
             Status = AnalysisBatchStatus.Complete,
             SummaryJson = JsonSerializer.Serialize(new
             {
-                faceScores = new[]
+                faceScores = new object[]
                 {
                     // The persisted summary reader accepts case-insensitive property names and numeric strings.
-                    new { FACEID = primary.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), RetentionScore = 56, ScoreJson = "{\"names\":12}", VerificationJson = "{}" }
+                    new { FACEID = primary.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), RetentionScore = 56, ScoreJson = "{\"names\":12}", VerificationJson = "{}" },
+                    // A face of the other pair only.
+                    new { FaceId = inventory[2].Faces[0].Id, RetentionScore = 7, ScoreJson = "{}", VerificationJson = "{}" }
                 }
             }),
             Relations =
@@ -314,37 +295,13 @@ public sealed partial class SqliteFontRepositoryTests
         Assert.Equal(12, score.Components.Names);
     }
 
-    private static async Task<WeakReference> ReadMetadataKeyAsync(SqliteRepositoryFixture fixture, long batchId, CancellationToken token)
-        => new(await ((IFontManagementReader)fixture.Repository).ReadReportAsync(batchId, snapshot => Task.FromResult(snapshot?.MetadataKey), token));
-
-    // Kept out of line so that no caller frame holds the targets it compares.
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool SameTarget(WeakReference expected, WeakReference actual)
-        => expected.Target is { } target && ReferenceEquals(target, actual.Target);
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool IsAliveAfterCollection(WeakReference reference)
+    // A read that reuses the kept report metadata issues fewer queries than one that has to load it again.
+    private static async Task<(int Queries, string Json)> ReadReportCountingQueriesAsync(
+        SqliteRepositoryFixture fixture, FontManagementQuery query, long batchId, CancellationToken token)
     {
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
-        return reference.IsAlive;
-    }
-
-    // The release runs when the clock fires its timer and may finish on another thread.
-    private static async Task<bool> IsCollectedAsync(WeakReference reference)
-    {
-        for (var attempt = 0; attempt < 100; attempt++)
-        {
-            if (!IsAliveAfterCollection(reference))
-            {
-                return true;
-            }
-
-            await Task.Delay(10, TestContext.Current.CancellationToken);
-        }
-
-        return false;
+        using var queries = new EfQueryListener(fixture.Database.DatabasePath);
+        var page = await query.GetReportsAsync(new FontReportQuery(1, 10, batchId, null, null, null, null, null), token);
+        return (queries.Count, JsonSerializer.Serialize(page));
     }
 
     /// <summary>A clock that moves only when told to, firing each timer that falls due on the way.</summary>

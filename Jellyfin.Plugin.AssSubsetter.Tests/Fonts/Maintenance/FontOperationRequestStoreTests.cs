@@ -50,22 +50,25 @@ public sealed class FontOperationRequestStoreTests
             CancellationToken.None));
     }
 
-    [Fact]
-    public async Task CreateTaskAsync_ShouldPersistAnIdempotentRequestWithoutSelectedFiles()
+    [Theory]
+    [InlineData(FontOperationKind.Analyze)]
+    [InlineData(FontOperationKind.RebuildDerivedData)]
+    public async Task CreateTaskAsync_ShouldPersistAnIdempotentRequestWithoutSelectedFiles(FontOperationKind kind)
     {
         var repository = new InMemoryFontRepository();
         var store = new FontOperationRequestStore(repository, TimeProvider.System);
 
         var first = await store.CreateTaskAsync(
-            FontOperationKind.Analyze,
-            "scheduled-analyze",
+            kind,
+            "scheduled-task",
             CancellationToken.None);
         var second = await store.CreateTaskAsync(
-            FontOperationKind.Analyze,
-            "scheduled-analyze",
+            kind,
+            "scheduled-task",
             CancellationToken.None);
 
         Assert.Equal(first.Id, second.Id);
+        Assert.Equal(kind, first.Kind);
         Assert.Equal(OperationRequestStatus.Pending, first.Status);
         Assert.Null(first.AnalysisBatchId);
         Assert.Equal("{}", first.RequestJson);
@@ -73,21 +76,6 @@ public sealed class FontOperationRequestStoreTests
             FontOperationKind.Quarantine,
             "scheduled-quarantine",
             CancellationToken.None));
-    }
-
-    [Fact]
-    public async Task CreateTaskAsync_ShouldAllowDerivedDataRebuildWithoutAFileSelection()
-    {
-        var repository = new InMemoryFontRepository();
-        var store = new FontOperationRequestStore(repository, TimeProvider.System);
-
-        var request = await store.CreateTaskAsync(
-            FontOperationKind.RebuildDerivedData,
-            "rebuild-derived-data",
-            CancellationToken.None);
-
-        Assert.Equal(FontOperationKind.RebuildDerivedData, request.Kind);
-        Assert.Equal("{}", request.RequestJson);
     }
 
     [Fact]

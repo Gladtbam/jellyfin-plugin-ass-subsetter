@@ -1,5 +1,4 @@
 using Jellyfin.Plugin.AssSubsetter.Configuration;
-using Jellyfin.Plugin.AssSubsetter.Helpers;
 using Jellyfin.Plugin.AssSubsetter.ScheduledTasks;
 using MediaBrowser.Model.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -44,14 +43,13 @@ public sealed class FontCacheUpdateTaskTests
     }
 
     [Fact]
-    public void Identity_ShouldRemainStableAndLocalized()
+    public void Identity_ShouldRemainStable()
     {
         var task = CreateTask(Mock.Of<IFontMaintenanceTaskExecutor>(), new PluginConfiguration());
 
+        // Jellyfin stores configured triggers under this key, so the merged task keeps the old inventory task's triggers.
         Assert.Equal("LocalFontCacheUpdateTask", task.Key);
         Assert.Equal("Subtitles", task.Category);
-        Assert.Equal(LocalizationHelper.GetString("FontMaintenanceTask_Name"), task.Name);
-        Assert.Equal(LocalizationHelper.GetString("FontMaintenanceTask_Description"), task.Description);
     }
 
     private static async Task AssertDispatchesAsync(PluginConfiguration configuration, FontMaintenanceStages expectedStages)

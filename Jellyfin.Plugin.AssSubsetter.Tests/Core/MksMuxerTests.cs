@@ -80,12 +80,24 @@ public sealed class MksMuxerTests : IDisposable
     public async Task MuxAsync_ShouldCleanUp_WhenCancelled()
     {
         var output = Path.Join(_tempPath, "subtitle.mks");
-        var muxer = CreateMuxer((_, token) => Task.FromCanceled<int>(new CancellationToken(true)));
+        await File.WriteAllTextAsync(output, "previous-cache", TestContext.Current.CancellationToken);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var partialWritten = false;
+        var muxer = CreateMuxer(async (startInfo, token) =>
+        {
+            // FFmpeg has already written part of the output and the workspace holds the inputs when the request is cancelled.
+            await File.WriteAllTextAsync(startInfo.ArgumentList[^1], "partial-data", token);
+            partialWritten = File.Exists(startInfo.ArgumentList[^1]) && Directory.EnumerateDirectories(_tempPath, ".mks-*").Any();
+            await cancellation.CancelAsync();
+            token.ThrowIfCancellationRequested();
+            return 0;
+        });
 
-        var result = await muxer.MuxAsync(CreateArtifact(), output, new CancellationToken(true));
+        var result = await muxer.MuxAsync(CreateArtifact(), output, cancellation.Token);
 
+        Assert.True(partialWritten);
         Assert.False(result);
-        Assert.False(File.Exists(output));
+        Assert.Equal("previous-cache", await File.ReadAllTextAsync(output, TestContext.Current.CancellationToken));
         AssertNoTemporaryFiles();
     }
 

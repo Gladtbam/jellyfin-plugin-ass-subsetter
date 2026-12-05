@@ -19,11 +19,12 @@ public sealed class FontQualityVerifierTests
     }
 
     [Fact]
-    public void Verify_ShouldNotReportSignatureEvenWhenDsigIsPresent()
+    public void Verify_ShouldNeitherCreditNorPenalizeADigitalSignature()
     {
-        var data = GeneratedAnalysisFont.Create(modify: tables => tables["DSIG"] = new byte[8]);
+        var unsigned = Verify(GeneratedAnalysisFont.Create());
+        var signed = Verify(GeneratedAnalysisFont.Create(modify: tables => tables["DSIG"] = new byte[8]));
 
-        Assert.DoesNotContain("signature", Verify(data).Keys);
+        Assert.Equal(unsigned, signed);
     }
 
     [Fact]

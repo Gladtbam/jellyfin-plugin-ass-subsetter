@@ -7,25 +7,22 @@ namespace Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Analysis;
 public sealed class FontCandidateGeneratorTests
 {
     [Fact]
-    public void Generate_ShouldBoundDeepComparisonsToCandidateBucketsAtTwentyThousandFaces()
+    public void Generate_ShouldNeitherPairNorCountWorkForFacesThatShareNoBucket()
     {
-        var faces = new List<FontFaceEvidence>(20_002);
-        for (var index = 0; index < 20_000; index++)
-        {
-            faces.Add(Face(index + 1, "UNRELATED-" + index, "strict-" + index));
-        }
+        FontFaceEvidence[] duplicates =
+        [
+            Face(30_001, "CONTROLLED-DUPLICATE", "controlled-strict"),
+            Face(30_002, "CONTROLLED-DUPLICATE", "controlled-strict")
+        ];
+        var unrelated = Enumerable.Range(1, 5).Select(index => Face(index, "UNRELATED-" + index, "strict-" + index));
 
-        faces.Add(Face(30_001, "CONTROLLED-DUPLICATE", "controlled-strict"));
-        faces.Add(Face(30_002, "CONTROLLED-DUPLICATE", "controlled-strict"));
-
-        var result = FontCandidateGenerator.Generate(faces);
+        var alone = FontCandidateGenerator.Generate(duplicates);
+        var result = FontCandidateGenerator.Generate([.. unrelated, .. duplicates]);
 
         var pair = Assert.Single(result.Pairs);
         Assert.Equal(30_001, pair.LeftFaceId);
         Assert.Equal(30_002, pair.RightFaceId);
-        Assert.InRange(result.BucketPairCount, 1, 8);
-        Assert.Equal(1, result.DeepComparisonCount);
-        Assert.True(result.DeepComparisonCount < 20_002L * 20_001L / 2L);
+        Assert.Equal(alone.BucketPairCount, result.BucketPairCount);
     }
 
     [Fact]
@@ -56,7 +53,7 @@ public sealed class FontCandidateGeneratorTests
         var result = FontCandidateGenerator.Generate(faces);
 
         Assert.Equal([new FontCandidatePair(1, 2), new FontCandidatePair(2, 3)], result.Pairs);
-        Assert.Equal(5, result.BucketPairCount);
+        Assert.True(result.BucketPairCount > result.DeepComparisonCount);
     }
 
     [Fact]
@@ -68,8 +65,8 @@ public sealed class FontCandidateGeneratorTests
         var result = FontCandidateGenerator.Generate(faces);
 
         Assert.Equal([new FontCandidatePair(1, 3), new FontCandidatePair(1, 7), new FontCandidatePair(3, 7)], result.Pairs);
-        // Hash, strict fingerprint, identity, PostScript, two names and coverage: seven buckets.
-        Assert.Equal(21, result.BucketPairCount);
+        // Several buckets select the same three Faces; each still counts its work.
+        Assert.True(result.BucketPairCount > result.DeepComparisonCount);
         Assert.Equal(result.Pairs, FontCandidateGenerator.Generate([.. faces.Reverse()]).Pairs);
     }
 

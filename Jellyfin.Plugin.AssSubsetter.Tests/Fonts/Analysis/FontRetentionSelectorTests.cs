@@ -167,31 +167,19 @@ public sealed class FontRetentionSelectorTests
     }
 
     [Fact]
-    public void Select_ShouldUseFixedScoreMaximaAndPersistSubreasons()
+    public void Select_ShouldAwardTheNewestModificationBonusOnlyToTheNewestFile()
     {
-        var plan = _selector.Select([], Snapshot(File(1, "complete.ttf", 100, Face(1, completeSignals: true))));
+        // The configuration page tells users the newest file receives 5 points and the others 0.
+        var plan = _selector.Select([], Snapshot(
+            File(1, "older.ttf", 100, Face(1)),
+            File(2, "newest.ttf", 100, Face(2)) with { ModifiedUtc = DateTimeOffset.UnixEpoch.AddDays(1) }));
 
-        var score = Assert.Single(plan.RetainedFiles).Score;
-        Assert.Equal(40, score.Content);
-        Assert.Equal(25, score.Version);
-        Assert.Equal(20, score.Technical);
-        Assert.Equal(10, score.Names);
-        Assert.Equal(5, score.Modified);
-        Assert.Equal(100, score.Total);
-        Assert.NotEmpty(score.Subreasons);
-    }
-
-    [Fact]
-    public void Select_ShouldApplyPreferredDirectoryOnlyAfterEqualQuality()
-    {
-        var snapshot = Snapshot(
-            File(1, "ordinary.ttf", 100, Face(1)),
-            File(2, "preferred.ttf", 100, Face(2), FontDirectoryPolicy.Preferred));
-
-        var plan = _selector.Select([BothDirections(1, 2)], snapshot);
-
-        Assert.Contains(plan.RetainedFiles, file => file.FileId == 2);
-        Assert.Contains(plan.QuarantineFiles, file => file.FileId == 1);
+        var older = Assert.Single(plan.RetainedFiles, file => file.FileId == 1).Score;
+        var newest = Assert.Single(plan.RetainedFiles, file => file.FileId == 2).Score;
+        Assert.Equal(0, older.Modified);
+        Assert.Equal(5, newest.Modified);
+        Assert.Equal(older.Total + 5, newest.Total);
+        Assert.NotEmpty(newest.Subreasons);
     }
 
     [Fact]
@@ -382,17 +370,14 @@ public sealed class FontRetentionSelectorTests
     }
 
     [Fact]
-    public void Select_ShouldHandleTwentyThousandIndependentFilesWithoutCreatingReplacementGroups()
+    public void Select_ShouldRetainUnrelatedFilesWithoutCreatingReplacementGroups()
     {
-        FontRetentionFile[] files =
-        [
-            .. Enumerable.Range(1, 20_000)
-                .Select(index => File(index, "font-" + index.ToString("D5", System.Globalization.CultureInfo.InvariantCulture) + ".ttf", 100, Face(index)))
-        ];
+        var plan = _selector.Select([], Snapshot(
+            File(1, "first.ttf", 100, Face(1)),
+            File(2, "collection.ttc", 200, Face(2), Face(3)),
+            File(3, "third.ttf", 100, Face(4))));
 
-        var plan = _selector.Select([], Snapshot(files));
-
-        Assert.Equal(20_000, plan.RetainedFiles.Count);
+        Assert.Equal([1L, 2L, 3L], [.. plan.RetainedFiles.Select(file => file.FileId).Order()]);
         Assert.Empty(plan.QuarantineFiles);
         Assert.Empty(plan.Groups);
     }

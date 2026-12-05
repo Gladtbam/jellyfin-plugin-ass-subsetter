@@ -306,41 +306,6 @@ public sealed partial class SqliteFontRepositoryTests
     }
 
     [Fact]
-    public async Task TypedNamesAndRenamePlan_ShouldSurviveRepositoryReloadWithoutCreatingOperation()
-    {
-        await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        var generation = await fixture.Repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
-        var file = CreateFile("old.ttf", "Family");
-        OpenTypeNameRecord[] names = [new(3, 1, 1033, 6, "ReliablePostScript")];
-        file = file with { Faces = [file.Faces[0] with { NameRecords = names }] };
-        await fixture.Repository.WriteInventoryAsync(generation, [file], CancellationToken.None);
-        await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, CancellationToken.None);
-        var loaded = Assert.Single(await fixture.Repository.LoadPublishedInventoryAsync(CancellationToken.None));
-        Assert.Equal(names, loaded.Faces[0].NameRecords);
-        var runtime = Assert.Single(await fixture.Repository.LoadPublishedRuntimeFacesAsync(CancellationToken.None));
-        Assert.Equal(names, runtime.NameRecords);
-
-    }
-
-    [Fact]
-    public async Task UnicodeCoverage_ShouldSurviveInventoryReuseAndRuntimePublication()
-    {
-        await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        var first = await fixture.Repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
-        var file = CreateFile("coverage.ttf", "Coverage Family");
-        file = file with { Faces = [file.Faces[0] with { UnicodeCoverage = [new UnicodeRange(0x41, 0x5A), new UnicodeRange(0x4E00, 0x4E01)] }] };
-        await fixture.Repository.WriteInventoryAsync(first, [file], CancellationToken.None);
-        await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = first, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, CancellationToken.None);
-
-        var metadata = Assert.Single(await fixture.Repository.LoadPublishedInventoryAsync(CancellationToken.None));
-        Assert.Empty(Assert.Single(metadata.Faces).UnicodeCoverage);
-        var loaded = Assert.Single(await fixture.Repository.LoadPublishedInventoryForReuseAsync(CancellationToken.None));
-        Assert.Equal([new UnicodeRange(0x41, 0x5A), new UnicodeRange(0x4E00, 0x4E01)], Assert.Single(loaded.Faces).UnicodeCoverage);
-        var runtime = Assert.Single(await fixture.Repository.LoadPublishedRuntimeFacesAsync(CancellationToken.None));
-        Assert.Equal([new UnicodeRange(0x41, 0x5A), new UnicodeRange(0x4E00, 0x4E01)], runtime.UnicodeCoverage);
-    }
-
-    [Fact]
     public async Task PublishAnalysisAsync_ShouldSwitchVisibleInventoryAtomically()
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
@@ -387,43 +352,19 @@ public sealed partial class SqliteFontRepositoryTests
         Assert.Equal(1L, await ExecuteScalarAsync<long>(connection, "PRAGMA foreign_keys;"));
         Assert.Equal(SqliteSchema.CurrentVersion, await ExecuteScalarAsync<long>(connection, "PRAGMA user_version;"));
 
-        string[] expectedTables =
-        [
-            "analysis_batch",
-            "deep_evidence_cache",
-            "duplicate_group",
-            "face_coverage",
-            "face_name",
-            "face_name_evidence",
-            "face_table",
-            "font_axis",
-            "font_face",
-            "font_file",
-            "font_named_instance",
-            "font_path_alias",
-            "font_relation",
-            "group_member",
-            "maintenance_batch",
-            "operation_request",
-            "performance_sample",
-            "quarantine_item",
-            "rename_candidate",
-            "rename_candidate_state",
-            "rename_item",
-            "rename_request_item",
-            "scan_generation",
-            "schema_info"
-        ];
+        // SqliteSchemaUpgradeTests compares the whole schema; this only checks that a new catalog holds the core tables.
         await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name;";
-        var actualTables = new List<string>();
+        command.CommandText = "SELECT name FROM sqlite_master WHERE type = 'table';";
+        var actualTables = new HashSet<string>(StringComparer.Ordinal);
         await using var reader = await command.ExecuteReaderAsync(TestContext.Current.CancellationToken);
         while (await reader.ReadAsync(TestContext.Current.CancellationToken))
         {
             actualTables.Add(reader.GetString(0));
         }
 
-        Assert.Equal(expectedTables, actualTables);
+        Assert.Superset(
+            new HashSet<string>(["schema_info", "scan_generation", "font_file", "font_face", "analysis_batch", "operation_request", "maintenance_batch"], StringComparer.Ordinal),
+            actualTables);
     }
 
     [Fact]
@@ -436,15 +377,11 @@ public sealed partial class SqliteFontRepositoryTests
         Assert.True(generationId > 0);
     }
 
+    // Version 0 is a new catalog, which every fixture creates. Below 8 no upgrade script exists, and every such
+    // version fails the same check, so 7 stands for all of them; the other row is a catalog from a newer release.
     [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(3)]
-    [InlineData(4)]
-    [InlineData(5)]
-    [InlineData(6)]
     [InlineData(7)]
-    [InlineData(10)]
+    [InlineData(SqliteSchema.CurrentVersion + 1)]
     public async Task EnsureCreatedAsync_ShouldRejectUnsupportedSchemaWithoutChangingStoredData(int version)
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
@@ -696,13 +633,11 @@ public sealed partial class SqliteFontRepositoryTests
         Assert.Equal(OperationRequestStatus.Running, claimed?.Status);
     }
 
-    [Theory]
-    [InlineData(FontOperationKind.Quarantine)]
-    [InlineData(FontOperationKind.Restore)]
-    [InlineData(FontOperationKind.Purge)]
-    [InlineData(FontOperationKind.NormalizeNames)]
-    public async Task PruneAnalysisBatchesAsync_ShouldKeepNewestTenAndActiveReferences(FontOperationKind operationKind)
+    // Pruning reads only a request's status and report reference, never its kind, so one kind covers them all.
+    [Fact]
+    public async Task PruneAnalysisBatchesAsync_ShouldKeepNewestTenAndActiveReferences()
     {
+        const FontOperationKind operationKind = FontOperationKind.Quarantine;
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
         var generationId = await fixture.Repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
 
@@ -730,8 +665,8 @@ public sealed partial class SqliteFontRepositoryTests
                 Kind = operationKind,
                 Status = OperationRequestStatus.Pending,
                 AnalysisBatchId = reports[0].Id,
-                IdempotencyKey = $"active-old-report-{operationKind}",
-                RequestJson = operationKind == FontOperationKind.NormalizeNames ? RenameJson(fixture.RootPath, reports[0].GenerationId, reports[0].Id) : "{}",
+                IdempotencyKey = "active-old-report",
+                RequestJson = "{}",
                 CreatedUtc = now
             },
             CancellationToken.None);
@@ -742,8 +677,8 @@ public sealed partial class SqliteFontRepositoryTests
                 Kind = operationKind,
                 Status = OperationRequestStatus.Complete,
                 AnalysisBatchId = reports[1].Id,
-                IdempotencyKey = $"completed-old-report-{operationKind}",
-                RequestJson = operationKind == FontOperationKind.NormalizeNames ? RenameJson(fixture.RootPath, reports[1].GenerationId, reports[1].Id) : "{}",
+                IdempotencyKey = "completed-old-report",
+                RequestJson = "{}",
                 CreatedUtc = now
             },
             CancellationToken.None);
@@ -907,17 +842,20 @@ public sealed partial class SqliteFontRepositoryTests
             await fixture.Repository.SaveDeepEvidenceAsync(file.Id, "deep", file.Path, CancellationToken.None);
         }
 
-        await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = oldGeneration, Status = AnalysisBatchStatus.Complete, StartedUtc = DateTimeOffset.UnixEpoch, CompletedUtc = DateTimeOffset.UnixEpoch, SummaryJson = "{\"faceScores\":[]}" }, CancellationToken.None);
+        var oldReport = await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = oldGeneration, Status = AnalysisBatchStatus.Complete, StartedUtc = DateTimeOffset.UnixEpoch, CompletedUtc = DateTimeOffset.UnixEpoch, SummaryJson = "{\"faceScores\":[]}" }, CancellationToken.None);
         var currentGeneration = await fixture.Repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await fixture.Repository.WriteInventoryAsync(currentGeneration, [CreateFile("kept.ttf", "Kept"), CreateFile("rewritten.ttf", "Rewritten")], CancellationToken.None);
         await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = currentGeneration, Status = AnalysisBatchStatus.Complete, StartedUtc = DateTimeOffset.UnixEpoch.AddDays(1), CompletedUtc = DateTimeOffset.UnixEpoch.AddDays(1), SummaryJson = "{\"faceScores\":[]}" }, CancellationToken.None);
         var buildingGeneration = await fixture.Repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await fixture.Repository.WriteInventoryAsync(buildingGeneration, [CreateFile("building.ttf", "Building")], CancellationToken.None);
 
+        // Pruning the superseded report is what releases its generation's inventory.
         Assert.Equal(1, await fixture.Repository.PruneAnalysisBatchesAsync(1, CancellationToken.None));
+        Assert.Null(await fixture.Repository.GetAnalysisBatchAsync(oldReport.Id, CancellationToken.None));
         Assert.Equal(1, await fixture.Repository.PruneObsoleteGenerationsAsync(1, DateTimeOffset.UtcNow.AddDays(-1), null, CancellationToken.None));
 
         Assert.Empty(await fixture.Repository.LoadInventoryAsync(oldGeneration, CancellationToken.None));
+        Assert.Equal(["kept.ttf", "rewritten.ttf"], (await fixture.Repository.LoadPublishedInventoryAsync(CancellationToken.None)).Select(file => file.Path).Order(StringComparer.Ordinal));
         Assert.Equal("kept.ttf", await fixture.Repository.LoadReusableDeepEvidenceAsync(CreateFile("kept.ttf", "Kept"), "deep", CancellationToken.None));
         Assert.Equal("building.ttf", await fixture.Repository.LoadReusableDeepEvidenceAsync(CreateFile("building.ttf", "Building"), "deep", CancellationToken.None));
         Assert.Null(await fixture.Repository.LoadReusableDeepEvidenceAsync(CreateFile("gone.ttf", "Gone"), "deep", CancellationToken.None));
@@ -955,40 +893,6 @@ public sealed partial class SqliteFontRepositoryTests
 
         await using var connection = await fixture.Database.OpenConnectionAsync(CancellationToken.None);
         Assert.Equal(1L, await ExecuteScalarAsync<long>(connection, "SELECT COUNT(*) FROM deep_evidence_cache;"));
-    }
-
-    [Fact]
-    public async Task PruneAnalysisBatchesAsync_ReleasesTheirSupersededInventory()
-    {
-        await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        var oldGeneration = await fixture.Repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
-        await fixture.Repository.WriteInventoryAsync(oldGeneration, [CreateFile("old.ttf", "Old")], CancellationToken.None);
-
-        var oldReport = await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch
-        {
-            GenerationId = oldGeneration,
-            Status = AnalysisBatchStatus.Complete,
-            StartedUtc = DateTimeOffset.UnixEpoch,
-            CompletedUtc = DateTimeOffset.UnixEpoch,
-            SummaryJson = "{\"faceScores\":[]}"
-        }, CancellationToken.None);
-        var currentGeneration = await fixture.Repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
-        await fixture.Repository.WriteInventoryAsync(currentGeneration, [CreateFile("current.ttf", "Current")], CancellationToken.None);
-
-        await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch
-        {
-            GenerationId = currentGeneration,
-            Status = AnalysisBatchStatus.Complete,
-            StartedUtc = DateTimeOffset.UnixEpoch.AddDays(1),
-            CompletedUtc = DateTimeOffset.UnixEpoch.AddDays(1),
-            SummaryJson = "{\"faceScores\":[]}"
-        }, CancellationToken.None);
-
-        Assert.Equal(1, await fixture.Repository.PruneAnalysisBatchesAsync(1, CancellationToken.None));
-        Assert.Null(await fixture.Repository.GetAnalysisBatchAsync(oldReport.Id, CancellationToken.None));
-        Assert.Equal(1, await fixture.Repository.PruneObsoleteGenerationsAsync(1, DateTimeOffset.UtcNow.AddDays(-1), null, CancellationToken.None));
-        Assert.Empty(await fixture.Repository.LoadInventoryAsync(oldGeneration, CancellationToken.None));
-        Assert.Single(await fixture.Repository.LoadPublishedInventoryAsync(CancellationToken.None));
     }
 
     [Fact]

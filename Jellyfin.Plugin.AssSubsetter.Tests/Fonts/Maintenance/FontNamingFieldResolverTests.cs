@@ -142,10 +142,9 @@ public sealed class FontNamingFieldResolverTests
     [Fact]
     public void SafeUnicodeIsNormalizedWithoutBreakingDevicePrefix()
     {
-        var fields = Resolve((1, " Cafe\u0301 "), (2, "Bold/Italic"), (8, "CON"));
+        var fields = Resolve((1, " Cafe\u0301 "), (2, "Bold/Italic"));
         Assert.Equal("Café", fields.Get("family").Text);
         Assert.Equal("Bold-Italic", fields.Get("style").Text);
-        Assert.Equal("_CON", fields.Get("manufacturer").Text);
         Assert.Equal("_CON", FontNamingComponent.Normalize(FontNamingComponent.Normalize("CON")));
     }
 
@@ -202,6 +201,14 @@ public sealed class FontNamingFieldResolverTests
     {
         var face = FontNamingTestData.Face() with { NameRecords = [new OpenTypeNameRecord(0, 3, 0, 1, "Unicode"), new OpenTypeNameRecord(3, 1, 1033, 1, "English")] };
         Assert.Equal("English", FontNamingFieldResolver.Resolve(FontNamingTestData.File("source.ttf", face)).Get("family").Text);
+    }
+
+    [Fact]
+    public void DuplicateLanguageRecordsResolveToAStableValue()
+    {
+        var fields = Resolve((1, "Beta"), (1, "Alpha"), (2, "Regular"));
+        Assert.Equal("Alpha", fields.Get("family").Text);
+        Assert.Equal("Regular", fields.Get("style").Text);
     }
 
     private static FontNamingFields Resolve(params (ushort Id, string Value)[] names)

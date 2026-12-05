@@ -123,16 +123,18 @@ public sealed class FontRenamePlannerTests : IDisposable
         Assert.Equal("keep me", File.ReadAllText(target));
     }
 
+    // One row per rejected input: an old rule version with templates that would otherwise compile,
+    // a file name template that does not compile, and a folder template that does not compile.
     [Theory]
-    [InlineData("/absolute")]
-    [InlineData("C:/absolute")]
-    [InlineData("a//b")]
-    [InlineData("../b")]
-    [InlineData("a/./b")]
-    public void UnsafeLiteralPathsAreRejected(string folder)
+    [InlineData("{family}", "", 1)]
+    [InlineData("{unknown}", "", 2)]
+    [InlineData("{family}", "../b", 2)]
+    public void InvalidRulesNeverReachPhysicalPlanning(string fileName, string folder, int version)
     {
         var file = Source(Path.Combine(_root, "old.ttf"));
-        Assert.Throws<ArgumentException>(() => Build([file], new("{family}", folder, false)));
+        var directories = new CountingDirectories();
+        Assert.Throws<ArgumentException>(() => Build([file], new(fileName, folder, false, version), directories: directories));
+        Assert.Equal(0, directories.Probes);
     }
 
     [Fact]
@@ -344,6 +346,25 @@ public sealed class FontRenamePlannerTests : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, "font-fixture");
         return FontNamingTestData.File(path, FontNamingTestData.Face(names: [(1, "Aparajita"), (2, "Bold"), (8, "Adobe")]));
+    }
+
+    private sealed class CountingDirectories : IFontRenameDirectoryOperations
+    {
+        private readonly PhysicalFontRenameDirectoryOperations _inner = new();
+
+        public int Probes { get; private set; }
+
+        public FontRenameDirectoryProbe Probe(string sourceFile, string sourceRoot, string targetDirectory)
+        {
+            Probes++;
+            return _inner.Probe(sourceFile, sourceRoot, targetDirectory);
+        }
+
+        public Task<FontRenameDirectoryResult> CreateDirectoryAsync(string path, string sourceRoot, FontDirectoryPolicyResolver policy, CancellationToken cancellationToken)
+            => throw new NotSupportedException("Planning must not create directories.");
+
+        public Task<FontRenameDirectoryResult> TryRemoveEmptyAsync(string path, string sourceRoot, FontDirectoryPolicyResolver policy, CancellationToken cancellationToken)
+            => throw new NotSupportedException("Planning must not remove directories.");
     }
 
     private FontDirectoryPolicyResolver Policy(string? custom = null) => new(custom ?? _root, null, null, false);

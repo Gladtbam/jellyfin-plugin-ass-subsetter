@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Runtime.InteropServices;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
 using Jellyfin.Plugin.AssSubsetter.Core;
@@ -9,8 +8,6 @@ namespace Jellyfin.Plugin.AssSubsetter.Tests.Core;
 
 public sealed class AssToSupConverterTests : IDisposable
 {
-    private static readonly ComposeFrame _compose = typeof(AssToSupConverter)
-        .GetMethod("ComposeFrame", BindingFlags.Static | BindingFlags.NonPublic)!.CreateDelegate<ComposeFrame>();
     private readonly string _tempDir = Path.Join(Path.GetTempPath(), $"ass-subsetter-sup-{Guid.NewGuid():N}");
 
     public AssToSupConverterTests()
@@ -71,10 +68,8 @@ public sealed class AssToSupConverterTests : IDisposable
         await File.WriteAllTextAsync(input,
             "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,Hello, {\\t(0,1000,\\fs60)}world",
             TestContext.Current.CancellationToken);
-        var parse = typeof(AssToSupConverter).GetMethod("ParseAssEvents", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
-        var events = (System.Collections.IEnumerable)parse.Invoke(null, [input])!;
-        var ev = Assert.Single(events.Cast<object>());
-        Assert.True((bool)ev.GetType().GetProperty("HasAnimation")!.GetValue(ev)!);
+        var ev = Assert.Single(AssToSupConverter.ParseAssEvents(input));
+        Assert.True(ev.HasAnimation);
     }
 
     [Fact]
@@ -129,7 +124,7 @@ public sealed class AssToSupConverterTests : IDisposable
             }
 
             var expected = ReferenceCompose(first, 64, 48, out var x, out var y, out var cropWidth, out var cropHeight);
-            var length = _compose(first, 64, 48, ref canvas, out var actualX, out var actualY, out var actualWidth, out var actualHeight);
+            var length = AssToSupConverter.ComposeFrame(first, 64, 48, ref canvas, out var actualX, out var actualY, out var actualWidth, out var actualHeight);
 
             Assert.Equal((x, y, cropWidth, cropHeight), (actualX, actualY, actualWidth, actualHeight));
             Assert.Equal(expected, canvas[..length]);
@@ -147,7 +142,7 @@ public sealed class AssToSupConverterTests : IDisposable
     private static byte[] Compose(IntPtr firstImage, int width, int height, out int x, out int y, out int cropWidth, out int cropHeight)
     {
         var canvas = Array.Empty<byte>();
-        var length = _compose(firstImage, width, height, ref canvas, out x, out y, out cropWidth, out cropHeight);
+        var length = AssToSupConverter.ComposeFrame(firstImage, width, height, ref canvas, out x, out y, out cropWidth, out cropHeight);
         return canvas[..length];
     }
 
@@ -216,8 +211,6 @@ public sealed class AssToSupConverterTests : IDisposable
 
         return canvas;
     }
-
-    private delegate int ComposeFrame(IntPtr firstImage, int width, int height, ref byte[] canvas, out int x, out int y, out int cropWidth, out int cropHeight);
 
     private sealed class AssImages : IDisposable
     {

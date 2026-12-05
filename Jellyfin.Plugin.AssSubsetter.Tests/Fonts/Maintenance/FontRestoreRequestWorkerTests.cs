@@ -10,16 +10,16 @@ public sealed class FontRestoreRequestWorkerTests
     [Fact]
     public async Task Signal_ShouldProcessDurableRestoreRequestWithoutScheduledTask()
     {
-        var processed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var signalled = false;
+        var processedAfterSignal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var calls = 0;
         var executor = new Mock<IFontMaintenanceTaskExecutor>();
         executor.Setup(item => item.RestoreQuarantinedFontsAsync(It.IsAny<CancellationToken>()))
             .Returns(() =>
             {
-                var call = Interlocked.Increment(ref calls);
-                if (call == 2)
+                if (Interlocked.Increment(ref calls) == 2)
                 {
-                    processed.TrySetResult();
+                    processedAfterSignal.TrySetResult(Volatile.Read(ref signalled));
                     return Task.FromResult(new FontTaskExecutionResult(4, FontTaskOutcome.Complete, 9));
                 }
 
@@ -29,38 +29,42 @@ public sealed class FontRestoreRequestWorkerTests
         using var worker = new FontRestoreRequestWorker(executor.Object, NullLogger<FontRestoreRequestWorker>.Instance);
         await worker.StartAsync(CancellationToken.None);
         await SpinUntilAsync(() => Volatile.Read(ref calls) >= 1);
+        Volatile.Write(ref signalled, true);
         worker.Signal();
-        await processed.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        var afterSignal = await processedAfterSignal.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         await worker.StopAsync(CancellationToken.None);
 
-        Assert.True(calls >= 2);
+        // An empty queue leaves the worker idle until a new request is signalled.
+        Assert.True(afterSignal);
     }
 
     [Fact]
-    public async Task StartAsync_ShouldDrainRequestPersistedBeforeWorkerStarts()
+    public async Task StartAsync_ShouldDrainRequestsPersistedBeforeWorkerStarts()
     {
-        var processed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var calls = 0;
+        var persisted = 2;
+        var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var executor = new Mock<IFontMaintenanceTaskExecutor>();
         executor.Setup(item => item.RestoreQuarantinedFontsAsync(It.IsAny<CancellationToken>()))
             .Returns(() =>
             {
-                if (Interlocked.Increment(ref calls) == 1)
+                if (Interlocked.Decrement(ref persisted) >= 0)
                 {
-                    processed.TrySetResult();
                     return Task.FromResult(new FontTaskExecutionResult(4, FontTaskOutcome.Complete, 9));
                 }
 
+                drained.TrySetResult();
                 return Task.FromResult(new FontTaskExecutionResult(null, FontTaskOutcome.RequestMissing));
             });
 
         using var worker = new FontRestoreRequestWorker(executor.Object, NullLogger<FontRestoreRequestWorker>.Instance);
         await worker.StartAsync(CancellationToken.None);
-        await processed.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        var finished = await Task.WhenAny(drained.Task, Task.Delay(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
         await worker.StopAsync(CancellationToken.None);
 
-        Assert.True(calls >= 1);
+        // Nothing signals the worker, so it must keep taking requests until the queue is empty.
+        Assert.Same(drained.Task, finished);
     }
+
     private static async Task SpinUntilAsync(Func<bool> condition)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));

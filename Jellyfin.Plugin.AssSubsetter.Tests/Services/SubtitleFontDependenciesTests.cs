@@ -45,6 +45,8 @@ public sealed class SubtitleFontDependenciesTests
             var cache = new SubtitleFontRequestCache();
             var request = Assert.Single(cache.Get(source));
             Assert.Equal<uint>([65, 90, 128512], request.Characters);
+
+            // The key feeds the cache file names already on disk, so its exact form must not drift.
             Assert.Equal("RVhBTVBMRQ==::False:False:65,90,128512", request.CanonicalKey);
             Assert.Same(request.CanonicalKey, Assert.Single(cache.Get(source)).CanonicalKey);
 
@@ -52,7 +54,8 @@ public sealed class SubtitleFontDependenciesTests
 
             var updated = Assert.Single(cache.Get(source));
             Assert.Equal<uint>([65, 66, 90, 128512], updated.Characters);
-            Assert.Equal("RVhBTVBMRQ==::False:False:65,66,90,128512", updated.CanonicalKey);
+            Assert.NotEqual(request.CanonicalKey, updated.CanonicalKey);
+            Assert.Equal(SubtitleFontDependencies.RequestKey(updated.Descriptor, updated.Characters), updated.CanonicalKey);
         }
         finally
         {

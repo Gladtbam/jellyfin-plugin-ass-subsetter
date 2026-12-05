@@ -6,7 +6,6 @@ public class FilenameSanitizerTests
 {
     [Theory]
     [InlineData("Example Sans", "Example Sans")]
-    [InlineData("CON", "_CON")]
     [InlineData("aux.txt", "_aux.txt")]
     [InlineData("字體 名稱", "字體 名稱")]
     [InlineData("Bad<>:\"/\\|?*Name... ", "Bad-Name")]

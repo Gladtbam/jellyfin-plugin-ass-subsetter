@@ -22,24 +22,20 @@ public class FontNamingTemplateTests
             (FontNamingTestData.File("a.ttc", FontNamingTestData.Face(0, 0, (1, "Beta"), (2, "Bold")), FontNamingTestData.Face(1, 1, (1, "Alpha"), (2, "Regular"))), "Alpha+Beta-MixedCollection"),
             (FontNamingTestData.File("a.ttc", regular with { Version = "1.0" }), "Example Sans-Regular-Collection-v1.0")
         ];
+        // The configuration default is what users get without changing the template.
+        var template = new PluginConfiguration().FontFileNameTemplate;
         foreach (var example in examples)
         {
-            var result = Expand(FontNamingRules.DefaultFileNameTemplate, example.File);
+            var result = Expand(template, example.File);
             Assert.Null(result.SkipReason);
             Assert.Equal(example.Expected, result.Components.Single());
         }
-        Assert.Equal("{family}{styleSuffix}{collectionSuffix}{versionSuffix}", new PluginConfiguration().FontFileNameTemplate);
-        Assert.Equal(2, new FontNamingRules(FontNamingRules.DefaultFileNameTemplate, "", false).FormatVersion);
+
+        Assert.NotNull(Expand(template, FontNamingTestData.File("a.otf", FontNamingTestData.Face())).SkipReason);
     }
 
     [Theory]
     [InlineData("name")]
-    [InlineData("resolvedName")]
-    [InlineData("resolvedFamily")]
-    [InlineData("resolvedStyle")]
-    [InlineData("container")]
-    [InlineData("isCollection")]
-    [InlineData("extension")]
     [InlineData("Family")]
     public void OldFieldsAreRejectedWithPosition(string field)
     {
@@ -49,35 +45,11 @@ public class FontNamingTemplateTests
     }
 
     [Theory]
-    [InlineData("family ?? originalName")]
-    [InlineData("true ? family : style")]
-    [InlineData("!isCollection")]
-    [InlineData("true && false")]
-    [InlineData("true || false")]
-    [InlineData("(let a = family; a)")]
-    [InlineData("faces(family)")]
-    [InlineData("has(family)")]
-    [InlineData("require(family)")]
-    [InlineData("requireAll(family)")]
-    [InlineData("first(family)")]
-    [InlineData("allEqual(family)")]
-    [InlineData("clean(family)")]
-    [InlineData("compact(family)")]
-    [InlineData("endsWithIgnoreCase(family, style)")]
-    [InlineData("upper(lower(family))")]
-    [InlineData("upper(family, style)")]
-    [InlineData("upper(\"family\")")]
-    public void OldLanguageIsRejectedWithPosition(string expression)
-    {
-        ArgumentNullException.ThrowIfNull(expression);
-
-        var error = Assert.Single(Compile("  {" + expression + "} ").Errors);
-        Assert.InRange(error.Offset, 3, expression.Length + 3);
-    }
-
-    [Theory]
     [InlineData("  {bad(family)}", "unknown-function", 3)]
+    [InlineData("  {family ?? originalName}", "unsupported-syntax", 10)]
+    [InlineData("  {!isCollection}", "unsupported-syntax", 3)]
     [InlineData("  {upper(bad)}", "unknown-field", 9)]
+    [InlineData("  {upper(\"family\")}", "invalid-format-argument", 9)]
     [InlineData("  {upper(family,style)}", "invalid-format-argument", 15)]
     [InlineData("  {family", "unclosed-template-expression", 9)]
     [InlineData("  { {family}}", "nested-template-brace", 4)]
@@ -172,7 +144,6 @@ public class FontNamingTemplateTests
     public void ComponentNormalizationIsIdempotent()
     {
         var file = FontNamingTestData.File("a.otf", FontNamingTestData.Face(names: [(1, "CON")]));
-        Assert.Equal("_CON", Expand("{family}", file).Components.Single());
         Assert.Equal("_CON", Expand("_CON", file).Components.Single());
         Assert.Equal("é", Expand("e\u0301", file).Components.Single());
         Assert.Equal("invalid-unicode", Expand("\uD800", file).SkipReason);

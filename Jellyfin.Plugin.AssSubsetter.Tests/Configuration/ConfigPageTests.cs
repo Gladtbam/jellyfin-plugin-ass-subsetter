@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text.RegularExpressions;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 
 namespace Jellyfin.Plugin.AssSubsetter.Tests.Configuration;
@@ -58,12 +59,24 @@ public class ConfigPageTests
     }
 
     [Fact]
-    public void EmbeddedConfigPage_ShouldNormalizeGenerateMksSerializedValues()
+    public void EmbeddedConfigPage_ShouldRecognizeEverySerializedSubtitleMode()
     {
-        var html = GetConfigPageAssets();
+        var html = ReadResource("Jellyfin.Plugin.AssSubsetter.Configuration.configPage.html");
+        var script = ReadResource("Jellyfin.Plugin.AssSubsetter.Configuration.configPage.js");
+        var select = Regex.Match(html, @"<select\b[^>]*\bid=""SubtitleMode""[^>]*>(?<options>.*?)</select>", RegexOptions.Singleline);
+        Assert.True(select.Success, "The page must offer a subtitle mode selector.");
+        var start = script.IndexOf("config.SubtitleMode;", StringComparison.Ordinal);
+        var end = script.IndexOf("querySelector('#SubtitleMode').value =", start + 1, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start, "The saved subtitle mode is not normalized before it is shown.");
+        var normalization = script[start..end];
 
-        Assert.Contains("modeVal === 'GenerateMks' || modeVal === 2", html, StringComparison.Ordinal);
-        Assert.Contains("modeVal = '2';", html, StringComparison.Ordinal);
+        foreach (var mode in Enum.GetValues<SubtitleProcessingMode>())
+        {
+            // The saved mode may arrive by name or by number; both must select the option carrying the number.
+            var number = ((int)mode).ToString(CultureInfo.InvariantCulture);
+            Assert.Contains($"<option value=\"{number}\"", select.Groups["options"].Value, StringComparison.Ordinal);
+            Assert.Matches($@"'{mode}'\s*\|\|\s*modeVal\s*===\s*{number}\s*\)\s*modeVal\s*=\s*'{number}'", normalization);
+        }
     }
 
     [Fact]
@@ -95,7 +108,11 @@ public class ConfigPageTests
 
         foreach (var buttonId in buttonIds)
         {
-            Assert.Contains($"id=\"{buttonId}\" type=\"button\" is=\"emby-button\" class=\"raised emby-button\"", html, StringComparison.Ordinal);
+            var button = Regex.Match(html, $@"<button\b[^>]*\bid=""{buttonId}""[^>]*>");
+            Assert.True(button.Success, $"Button '{buttonId}' was not found.");
+            Assert.Contains("type=\"button\"", button.Value, StringComparison.Ordinal);
+            Assert.Contains("is=\"emby-button\"", button.Value, StringComparison.Ordinal);
+            Assert.Matches(@"\bclass=""[^""]*\braised\b", button.Value);
         }
     }
 
@@ -156,7 +173,7 @@ public class ConfigPageTests
     {
         var html = GetConfigPageAssets();
 
-        Assert.Contains("selectedFileIds: new Set()", html, StringComparison.Ordinal);
+        Assert.Matches(@"\bselectedFileIds\s*:\s*new Set\(\s*\)", html);
     }
 
     [Fact]
@@ -264,16 +281,25 @@ public class ConfigPageTests
     [Fact]
     public void EmbeddedConfigPage_ShouldConfirmAllVerifiedCandidatesWithBatchCountAndBytes()
     {
-        var html = GetConfigPageAssets();
+        var script = ReadResource("Jellyfin.Plugin.AssSubsetter.Configuration.configPage.js");
+        string[] placeholders = ["batchId", "itemCount", "bytes"];
 
-        Assert.Contains("QuarantineCandidate", html, StringComparison.Ordinal);
-        Assert.Contains("overview.eligibleQuarantineCount", html, StringComparison.Ordinal);
-        Assert.Contains("confirmAllVerified", html, StringComparison.Ordinal);
-        Assert.Contains("batchId", html, StringComparison.Ordinal);
-        Assert.Contains("itemCount", html, StringComparison.Ordinal);
-        Assert.Contains("bytes", html, StringComparison.Ordinal);
-        Assert.Contains("隔离全部已验证项", html, StringComparison.Ordinal);
-        Assert.Contains("Quarantine all verified", html, StringComparison.Ordinal);
+        // The final confirmation in each language shows the batch, the number of files and their size.
+        var confirmations = Regex.Matches(script, @"\bconfirmAllVerified:\s*'(?<text>[^']*)'");
+        Assert.Equal(2, confirmations.Count);
+        Assert.All(confirmations, confirmation => Assert.All(placeholders,
+            name => Assert.Contains("{" + name + "}", confirmation.Groups["text"].Value, StringComparison.Ordinal)));
+
+        // The confirming function fills those placeholders from the overview the server reports for that batch.
+        var start = script.IndexOf("function confirmAllVerified()", StringComparison.Ordinal);
+        Assert.True(start >= 0, "The all-verified confirmation was not found.");
+        var end = script.IndexOf("\nfunction ", start + 1, StringComparison.Ordinal);
+        var body = script[start..(end < 0 ? script.Length : end)];
+        var values = Regex.Match(body, @"formatNamedText\(strings\.confirmAllVerified,\s*\{(?<values>[^}]*)\}");
+        Assert.True(values.Success, "The confirmation text is not formatted with its values.");
+        Assert.All(placeholders, name => Assert.Matches($@"\b{name}\s*:", values.Groups["values"].Value));
+        Assert.Contains("overview.eligibleQuarantineCount", body, StringComparison.Ordinal);
+        Assert.Contains("overview.reclaimableBytes", body, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -313,16 +339,18 @@ public class ConfigPageTests
     [Fact]
     public void EmbeddedConfigPage_ShouldRenderDuplicateGroupAsFileCardsAndExpandablePairProof()
     {
-        var html = GetConfigPageAssets();
+        var page = ReadResource("Jellyfin.Plugin.AssSubsetter.Configuration.configPage.html");
+        var script = ReadResource("Jellyfin.Plugin.AssSubsetter.Configuration.configPage.js");
 
-        Assert.Contains("function renderGroupDetail(detail, target)", html, StringComparison.Ordinal);
-        Assert.Contains("fontGroupFileGrid", html, StringComparison.Ordinal);
-        Assert.Contains("fontGroupPairList", html, StringComparison.Ordinal);
-        Assert.Contains("localizeRetentionReason(member.reason)", html, StringComparison.Ordinal);
-        Assert.DoesNotContain("id=\"FontAnalysisRows\"", html, StringComparison.Ordinal);
-        Assert.DoesNotContain("id=\"FontGroupDetail\"", html, StringComparison.Ordinal);
-        Assert.Contains("id=\"ReportSelectionStatus\"", html, StringComparison.Ordinal);
-        Assert.DoesNotContain("[summary].concat(pairDetails, memberDetails)", html, StringComparison.Ordinal);
+        // Group members render as styled file cards and an expandable list of pair proofs.
+        foreach (var className in (string[])["fontGroupFileGrid", "fontGroupPairList"])
+        {
+            Assert.Contains("." + className, page, StringComparison.Ordinal);
+            Assert.Contains("'" + className + "'", script, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("localizeRetentionReason(", script, StringComparison.Ordinal);
+        Assert.Contains("id=\"ReportSelectionStatus\"", page, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -343,17 +371,23 @@ public class ConfigPageTests
     [Fact]
     public void NamingHelpUsesServerCatalogAndOnlyTextFormatting()
     {
-        var assets = GetConfigPageAssets();
-        Assert.Contains("fontManagementState.namingFields", assets, StringComparison.Ordinal);
-        Assert.Contains("formatVersion: 2", assets, StringComparison.Ordinal);
-        Assert.Contains("{upper(family)}", assets, StringComparison.Ordinal);
-        Assert.Contains("{lower(style)}", assets, StringComparison.Ordinal);
-        Assert.DoesNotContain("FontNamingAdvancedHelpContent", assets, StringComparison.Ordinal);
-        Assert.DoesNotContain("isCollection", assets, StringComparison.Ordinal);
-        Assert.DoesNotContain("resolvedName", assets, StringComparison.Ordinal);
-        Assert.DoesNotContain("collisionVersion", assets, StringComparison.Ordinal);
-        Assert.Contains("Invalid Unicode", assets, StringComparison.Ordinal);
-        Assert.Contains("无效 Unicode", assets, StringComparison.Ordinal);
+        var script = ReadResource("Jellyfin.Plugin.AssSubsetter.Configuration.configPage.js");
+
+        // The field help comes from the validation route, and the rules sent there use the version the server accepts.
+        Assert.Contains("'rename/templates/validate'", script, StringComparison.Ordinal);
+        Assert.Contains("fontManagementState.namingFields", script, StringComparison.Ordinal);
+        var versions = Regex.Matches(script, @"\bformatVersion\s*:\s*(?<version>\d+)");
+        Assert.NotEmpty(versions);
+        Assert.All(versions, version => Assert.Equal(
+            FontNamingRules.CurrentFormatVersion.ToString(CultureInfo.InvariantCulture), version.Groups["version"].Value));
+
+        // Both languages explain the same naming errors, including text the server rejects as invalid Unicode.
+        var tables = Regex.Matches(script, @"""namingErrors"":\s*\{(?<entries>.*?)\n\s*\}", RegexOptions.Singleline);
+        Assert.Equal(2, tables.Count);
+        string[][] codes = [.. tables.Select(table => Regex.Matches(table.Groups["entries"].Value, @"""(?<code>[a-z-]+)"":")
+            .Select(match => match.Groups["code"].Value).Order(StringComparer.Ordinal).ToArray())];
+        Assert.Equal(codes[0], codes[1]);
+        Assert.Contains("invalid-unicode", codes[0]);
     }
     private static string GetConfigPageAssets()
     {
@@ -381,10 +415,9 @@ public class ConfigPageTests
         return html[start..(bodyEnd + 1)];
     }
     [Fact]
-    public void RenamePageUsesCurrentStatusPagingInsteadOfPlanPublication()
+    public void RenamePageUsesCurrentStatusPagingAndShowsStaleReasons()
     {
         var assets = GetConfigPageAssets();
-        Assert.DoesNotContain("RenameBatchSelect", assets, StringComparison.Ordinal);
         Assert.Contains("rename/items", assets, StringComparison.Ordinal);
         Assert.Contains("operations/normalize-names", assets, StringComparison.Ordinal);
         Assert.Contains("staleReasons", assets, StringComparison.Ordinal);

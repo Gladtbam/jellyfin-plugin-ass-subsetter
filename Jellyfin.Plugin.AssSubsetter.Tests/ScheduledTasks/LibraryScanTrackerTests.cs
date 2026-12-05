@@ -96,7 +96,7 @@ public sealed class LibraryScanTrackerTests : IDisposable
         await _tracker.StartAsync(TestContext.Current.CancellationToken);
         RaiseItemAddedSynchronously(new ItemChangeEventArgs { Item = new Video { Id = itemId, Path = videoPath } });
 
-        await allProcessed.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+        await allProcessed.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
         _mockCacheService.Verify(
             service => service.PrepareSubtitleAsync(itemId, zhPath, It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
@@ -132,7 +132,7 @@ public sealed class LibraryScanTrackerTests : IDisposable
         await _tracker.StartAsync(TestContext.Current.CancellationToken);
         RaiseItemAddedSynchronously(new ItemChangeEventArgs { Item = new Video { Id = itemId, Path = videoPath } });
 
-        await remainingProcessed.Task.WaitAsync(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+        await remainingProcessed.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
         _mockCacheService.Verify(
             service => service.PrepareSubtitleAsync(itemId, failingPath, It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),

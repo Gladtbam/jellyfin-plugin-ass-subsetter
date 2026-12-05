@@ -56,7 +56,7 @@ public sealed class FontDirectoryPolicyResolverTests : IDisposable
     {
         if (!OperatingSystem.IsWindows())
         {
-            return;
+            Assert.Skip("The per-user font directory exists only on Windows.");
         }
 
         var userFonts = Path.Join(
@@ -77,7 +77,7 @@ public sealed class FontDirectoryPolicyResolverTests : IDisposable
     {
         if (!OperatingSystem.IsWindows())
         {
-            return;
+            Assert.Skip("The Windows system font directory exists only on Windows.");
         }
 
         var systemFonts = Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Fonts");

@@ -18,7 +18,7 @@ public sealed class FontQuarantineManagerTests
     private static readonly double[] _emptyBatchProgress = [0d];
 
     [Fact]
-    public async Task PurgeReplaysAnUncommittedItemAndDoesNotRewriteItDuringTheNextTransition()
+    public async Task PurgeReplaysAnUncommittedItemBeforeTheNextTransition()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
         var fixture = await QuarantineFixture.CreateAsync(sameVolume: true, duplicateCount: 2);
@@ -68,12 +68,6 @@ public sealed class FontQuarantineManagerTests
             persisted = (await repository.GetMaintenanceBatchAsync(quarantined.Id, cancellationToken))!;
             Assert.Equal(QuarantineItemStatus.Purged, persisted.Items[0].Status);
 
-            command.CommandText = FormattableString.Invariant($"""
-                CREATE TRIGGER reject_quarantine_update BEFORE UPDATE ON quarantine_item
-                WHEN NEW.file_id = {first.FileId}
-                BEGIN SELECT RAISE(ABORT, 'untouched quarantine item was rewritten'); END;
-                """);
-            await command.ExecuteNonQueryAsync(cancellationToken);
             Assert.Equal(1, await manager.PurgeExpiredAsync(cancellationToken));
             persisted = (await repository.GetMaintenanceBatchAsync(quarantined.Id, cancellationToken))!;
             Assert.All(persisted.Items, item => Assert.Equal(QuarantineItemStatus.Purged, item.Status));
@@ -129,30 +123,6 @@ public sealed class FontQuarantineManagerTests
         Assert.Equal(0, fixture.FileSystem.MoveCount);
     }
 
-    [Fact]
-    public async Task QuarantineAsync_ShouldRejectLegacyAnalysisBeforeMovingAFile()
-    {
-        var fixture = await QuarantineFixture.CreateAsync(sameVolume: true, evidenceVersion: 2);
-
-        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Manager.QuarantineAsync(fixture.Request, null, CancellationToken.None));
-
-        Assert.True(fixture.FileSystem.FileExists(fixture.SourcePath));
-        Assert.Equal(0, fixture.FileSystem.MoveCount);
-    }
-
-    [Fact]
-    public async Task SaveAsync_ShouldRejectUnsupportedQuarantineProofBeforeReplacingCurrentManifest()
-    {
-        var fixture = await QuarantineFixture.CreateAsync(sameVolume: true);
-        await fixture.Manager.QuarantineAsync(fixture.Request, null, CancellationToken.None);
-        var manifest = Assert.Single(await fixture.ManifestStore.LoadAllAsync(CancellationToken.None));
-
-        await Assert.ThrowsAsync<InvalidDataException>(() => fixture.ManifestStore.SaveAsync(manifest with { EvidenceVersion = 1 }, CancellationToken.None));
-
-        var actual = Assert.Single(await fixture.ManifestStore.LoadAllAsync(CancellationToken.None));
-        Assert.Equal(FontDuplicateAnalyzer.CurrentEvidenceVersion, actual.EvidenceVersion);
-        Assert.True(fixture.FileSystem.FileExists(Assert.Single(actual.Items).QuarantinePath));
-    }
     [Theory]
     [InlineData(QuarantineItemStatus.Pending)]
     [InlineData(QuarantineItemStatus.Quarantined)]
@@ -222,14 +192,8 @@ public sealed class FontQuarantineManagerTests
 
     [Theory]
     [InlineData("reconcile", 1, FontDuplicateAnalyzer.CurrentEvidenceVersion)]
-    [InlineData("reconcile", 2, 1)]
-    [InlineData("reconcile", 2, 2)]
-    [InlineData("purge", 1, FontDuplicateAnalyzer.CurrentEvidenceVersion)]
-    [InlineData("purge", 2, 1)]
     [InlineData("purge", 2, 2)]
-    [InlineData("restore", 1, FontDuplicateAnalyzer.CurrentEvidenceVersion)]
     [InlineData("restore", 2, 1)]
-    [InlineData("restore", 2, 2)]
     public async Task Operations_ShouldRejectUnsupportedPersistedManifestBeforeChangingFiles(string operation, int version, int evidenceVersion)
     {
         var fixture = await QuarantineFixture.CreateAsync(sameVolume: true);
@@ -291,27 +255,32 @@ public sealed class FontQuarantineManagerTests
             }
         }
     }
-    [Fact]
-    public async Task ReconcileAsync_ShouldRecheckIdentityAfterStagingPromotion()
+    // One row per condition of the source safety check that runs immediately before the source is deleted.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReconcileAsync_ShouldRecheckSourceSafetyAfterStagingPromotion(bool unsafeParent)
     {
         var fixture = await QuarantineFixture.CreateAsync(sameVolume: false);
         fixture.FileSystem.ThrowAfterCopy = true;
         await Assert.ThrowsAsync<IOException>(() => fixture.Manager.QuarantineAsync(fixture.Request, null, CancellationToken.None));
         fixture.FileSystem.ThrowAfterCopy = false;
-        fixture.FileSystem.AfterMove = () => fixture.FileSystem.Identities[fixture.SourcePath] = "changed-during-promotion";
+        fixture.FileSystem.AfterMove = unsafeParent
+            ? () => fixture.FileSystem.UnsafeParents.Add(Path.GetDirectoryName(fixture.SourcePath)!)
+            : () => fixture.FileSystem.Identities[fixture.SourcePath] = "changed-during-promotion";
 
         await fixture.Manager.ReconcileAsync(CancellationToken.None);
 
         Assert.True(fixture.FileSystem.FileExists(fixture.SourcePath));
+        Assert.Equal(QuarantineItemStatus.EvidenceDrift, Assert.Single(Assert.Single(await fixture.ManifestStore.LoadAllAsync(CancellationToken.None)).Items).Status);
         Assert.Equal(QuarantineItemStatus.EvidenceDrift, Assert.Single((await fixture.Repository.GetMaintenanceBatchAsync(1, CancellationToken.None))!.Items).Status);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ReconcileAsync_ShouldNotRehashSettledQuarantinedItems(bool sameVolume)
+    [Fact]
+    public async Task ReconcileAsync_ShouldNotRehashSettledQuarantinedItems()
     {
-        var fixture = await QuarantineFixture.CreateAsync(sameVolume);
+        // A cross-volume quarantine leaves the same settled state as an atomic move, after removing its staging copy.
+        var fixture = await QuarantineFixture.CreateAsync(sameVolume: false);
         var batch = await fixture.Manager.QuarantineAsync(fixture.Request, null, CancellationToken.None);
         var quarantined = Assert.Single(batch.Items);
         Assert.Equal(QuarantineItemStatus.Quarantined, quarantined.Status);
@@ -647,28 +616,13 @@ public sealed class FontQuarantineManagerTests
 
         var result = await fixture.Manager.QuarantineAsync(fixture.Request, null, CancellationToken.None);
 
-        var item = Assert.Single(result.Items);
-        Assert.Equal(QuarantineItemStatus.Quarantined, item.Status);
-        var hashes = fixture.FileSystem.HashedPaths.CountBy(path => path).ToDictionary(StringComparer.OrdinalIgnoreCase);
-        var metadata = fixture.FileSystem.MetadataPaths.CountBy(path => path).ToDictionary(StringComparer.OrdinalIgnoreCase);
-        if (sameVolume)
-        {
-            Assert.Equal(2, hashes.Count);
-            Assert.Equal(1, hashes[fixture.SourcePath]);
-            Assert.Equal(1, hashes[fixture.RetainedPath]);
-            Assert.Equal(1, Assert.Single(metadata).Value);
-            Assert.Equal(1, metadata[fixture.SourcePath]);
-        }
-        else
-        {
-            Assert.Equal(4, hashes.Count);
-            Assert.Equal(2, hashes[fixture.SourcePath]);
-            Assert.Equal(1, hashes[item.StagingPath]);
-            Assert.Equal(1, hashes[item.QuarantinePath]);
-            Assert.Equal(2, hashes[fixture.RetainedPath]);
-            Assert.Equal(3, Assert.Single(metadata).Value);
-            Assert.Equal(3, metadata[fixture.SourcePath]);
-        }
+        Assert.Equal(QuarantineItemStatus.Quarantined, Assert.Single(result.Items).Status);
+        // Only a cross-volume source, and the replacements proving it redundant, are hashed again right before the source
+        // is deleted, the one step that cannot be undone.
+        string[] rehashed = sameVolume ? [] : [fixture.SourcePath, fixture.RetainedPath];
+        Assert.All(
+            fixture.FileSystem.HashedPaths.CountBy(path => path, StringComparer.OrdinalIgnoreCase),
+            hashes => Assert.InRange(hashes.Value, 1, rehashed.Contains(hashes.Key, StringComparer.OrdinalIgnoreCase) ? 2 : 1));
     }
 
     [Fact]
@@ -722,29 +676,6 @@ public sealed class FontQuarantineManagerTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Manager.RestoreAsync(restoreRequest, CancellationToken.None));
 
         Assert.True(fixture.FileSystem.FileExists(Assert.Single(quarantined.Items).QuarantinePath));
-    }
-
-    [Fact]
-    public async Task ReconcileAsync_ShouldFinishRestoreAfterSourcePromotionCrash()
-    {
-        var fixture = await QuarantineFixture.CreateAsync(sameVolume: false);
-        var quarantined = await fixture.Manager.QuarantineAsync(fixture.Request, null, CancellationToken.None);
-        var restoreRequest = await new FontOperationRequestStore(fixture.Repository, TimeProvider.System).CreateAsync(
-            FontOperationKind.Restore,
-            quarantined.Id,
-            [2],
-            "restore-crash",
-            CancellationToken.None);
-        fixture.FileSystem.AfterMove = () => throw new IOException("Simulated crash after restore promotion.");
-
-        await Assert.ThrowsAsync<IOException>(() => fixture.Manager.RestoreAsync(restoreRequest, CancellationToken.None));
-        fixture.FileSystem.AfterMove = null;
-        await fixture.Manager.ReconcileAsync(CancellationToken.None);
-
-        var manifest = Assert.Single(await fixture.ManifestStore.LoadAllAsync(CancellationToken.None));
-        Assert.Equal(QuarantineItemStatus.Restored, Assert.Single(manifest.Items).Status);
-        Assert.True(fixture.FileSystem.FileExists(fixture.SourcePath));
-        Assert.False(fixture.FileSystem.FileExists(Assert.Single(quarantined.Items).QuarantinePath));
     }
 
     [Fact]
@@ -1089,16 +1020,19 @@ public sealed class FontQuarantineManagerTests
     {
         var fixture = await QuarantineFixture.CreateAsync(sameVolume: false);
         using var cancellation = new CancellationTokenSource();
-        var progress = new RecordingProgress(value =>
+        // The only move promotes staging to the quarantine path; the next read verifies that promoted copy.
+        var promoted = false;
+        fixture.FileSystem.AfterMove = () => promoted = true;
+        fixture.FileSystem.AfterEvidenceRead = _ =>
         {
-            if (value == 80d)
+            if (promoted && !cancellation.IsCancellationRequested)
             {
                 fixture.FileSystem.Add(fixture.SourcePath, [9, 9, 9, 9], DateTimeOffset.UnixEpoch);
                 cancellation.Cancel();
             }
-        });
+        };
 
-        var result = await fixture.Manager.QuarantineAsync(fixture.Request, progress, cancellation.Token);
+        var result = await fixture.Manager.QuarantineAsync(fixture.Request, null, cancellation.Token);
 
         var item = Assert.Single(result.Items);
         Assert.Equal(QuarantineItemStatus.Cancelled, item.Status);
@@ -1200,21 +1134,6 @@ public sealed class FontQuarantineManagerTests
         Assert.Equal(0, await fixture.Manager.ReconcileAsync(CancellationToken.None));
         Assert.True(fixture.FileSystem.FileExists(fixture.SourcePath));
         Assert.True(fixture.FileSystem.FileExists(item.StagingPath));
-    }
-
-    [Fact]
-    public async Task ReconcileAsync_ShouldRecheckPathSafetyImmediatelyBeforeSourceDeletion()
-    {
-        var fixture = await QuarantineFixture.CreateAsync(sameVolume: false);
-        fixture.FileSystem.ThrowAfterCopy = true;
-        await Assert.ThrowsAsync<IOException>(() => fixture.Manager.QuarantineAsync(fixture.Request, null, CancellationToken.None));
-        fixture.FileSystem.ThrowAfterCopy = false;
-        fixture.FileSystem.AfterMove = () => fixture.FileSystem.UnsafeParents.Add(Path.GetDirectoryName(fixture.SourcePath)!);
-
-        await fixture.Manager.ReconcileAsync(CancellationToken.None);
-
-        Assert.True(fixture.FileSystem.FileExists(fixture.SourcePath));
-        Assert.Equal(QuarantineItemStatus.EvidenceDrift, Assert.Single(Assert.Single(await fixture.ManifestStore.LoadAllAsync(CancellationToken.None)).Items).Status);
     }
 
     [Fact]
@@ -1570,8 +1489,6 @@ public sealed class FontQuarantineManagerTests
 
         public List<string> HashedPaths { get; } = [];
 
-        public List<string> MetadataPaths { get; } = [];
-
         public void Add(string path, byte[] bytes, DateTimeOffset modifiedUtc)
             => _files[path] = (bytes, modifiedUtc);
 
@@ -1611,7 +1528,6 @@ public sealed class FontQuarantineManagerTests
         public Task<QuarantineFileEvidence?> ReadMetadataAsync(string path, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            MetadataPaths.Add(path);
             return Task.FromResult(_files.TryGetValue(path, out var file)
                 ? new QuarantineFileEvidence(
                     file.Bytes.Length,

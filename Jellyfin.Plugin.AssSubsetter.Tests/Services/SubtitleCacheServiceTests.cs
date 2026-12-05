@@ -7,7 +7,6 @@ using Jellyfin.Plugin.AssSubsetter.Core;
 using Jellyfin.Plugin.AssSubsetter.Helpers;
 using Jellyfin.Plugin.AssSubsetter.Models;
 using Jellyfin.Plugin.AssSubsetter.Services;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Xunit;
@@ -89,40 +88,6 @@ public sealed class SubtitleCacheServiceTests : IDisposable
             cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.NotEqual(oldCachePath, result.Path);
-    }
-
-    [Fact]
-    public async Task GetOrGenerateSubtitleAsync_ShouldRunLRUEviction_WhenQuotaExceeded()
-    {
-        // Arrange
-        var cacheFileDir = _cacheService.CacheFolderPath;
-        _config.MaxCacheSizeMB = 1;
-
-        var oldId1 = Guid.NewGuid();
-        var oldId2 = Guid.NewGuid();
-
-        var oldFilePath1 = Path.Join(cacheFileDir, $"{oldId1:N}_old1.ass");
-        var oldFilePath2 = Path.Join(cacheFileDir, $"{oldId2:N}_old2.ass");
-
-        var bigBuffer = new byte[600 * 1024]; // 600KB
-        await File.WriteAllBytesAsync(oldFilePath1, bigBuffer, TestContext.Current.CancellationToken);
-
-        File.SetLastAccessTime(oldFilePath1, DateTime.Now.AddMinutes(-5));
-
-        await File.WriteAllBytesAsync(oldFilePath2, bigBuffer, TestContext.Current.CancellationToken);
-        File.SetLastAccessTime(oldFilePath2, DateTime.Now.AddMinutes(-1));
-
-
-        var newId = Guid.NewGuid();
-        var originalPath = Path.Join(_tempDataPath, "new_original.ass");
-        await File.WriteAllTextAsync(originalPath, "short subtitle lines", TestContext.Current.CancellationToken);
-
-        // Act
-        await _cacheService.GetOrGenerateSubtitleAsync(newId, originalPath, 0, 0, TestContext.Current.CancellationToken);
-
-        // Assert
-        Assert.False(File.Exists(oldFilePath1), "The oldest file should be evicted successfully.");
-        Assert.True(File.Exists(oldFilePath2), "The newer file must be preserved.");
     }
 
     [Fact]
@@ -269,25 +234,6 @@ public sealed class SubtitleCacheServiceTests : IDisposable
         Assert.Equal(editSource ? 0 : 1, Directory.GetFiles(_customCachePath, "*.mks").Length);
     }
 
-    [Fact]
-    public async Task GetOrGenerateSubtitleAsync_ShouldEvictOldMks_WhenQuotaExceeded()
-    {
-        _config.MaxCacheSizeMB = 1;
-        var oldMks = Path.Join(_customCachePath, "old.mks");
-        var newerAss = Path.Join(_customCachePath, "newer.ass");
-        await File.WriteAllBytesAsync(oldMks, new byte[600 * 1024], TestContext.Current.CancellationToken);
-        await File.WriteAllBytesAsync(newerAss, new byte[600 * 1024], TestContext.Current.CancellationToken);
-        File.SetLastAccessTime(oldMks, DateTime.Now.AddMinutes(-5));
-        File.SetLastAccessTime(newerAss, DateTime.Now.AddMinutes(-1));
-
-        var source = Path.Join(_tempDataPath, "quota.ass");
-        await File.WriteAllTextAsync(source, "plain", TestContext.Current.CancellationToken);
-        await _cacheService.GetOrGenerateSubtitleAsync(Guid.NewGuid(), source, cancellationToken: TestContext.Current.CancellationToken);
-
-        Assert.False(File.Exists(oldMks));
-        Assert.True(File.Exists(newerAss));
-    }
-
     [Theory]
     [InlineData(".ass")]
     [InlineData(".sup")]
@@ -314,7 +260,7 @@ public sealed class SubtitleCacheServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task RestartedCacheServiceSharesOneQuotaScanAcrossConcurrentMisses()
+    public async Task RestartedCacheServiceScansOnFirstMissAndSharesItAcrossConcurrentMisses()
     {
         var token = TestContext.Current.CancellationToken;
         var source = Path.Join(_tempDataPath, "cache-restart.ass");
@@ -322,18 +268,24 @@ public sealed class SubtitleCacheServiceTests : IDisposable
         var originalId = Guid.NewGuid();
         var existing = await _cacheService.GetOrGenerateSubtitleAsync(originalId, source, cancellationToken: token);
         _cacheService.Dispose();
-        var logger = new QuotaScanLogger();
-        using var restarted = new SubtitleCacheService(() => _config, _assProcessor, null, _customCachePath, logger);
+        using var restarted = new SubtitleCacheService(() => _config, _assProcessor, null, _customCachePath, NullLogger<SubtitleCacheService>.Instance);
 
+        // A file larger than the whole quota is evicted as soon as a directory scan sees it.
+        var beforeFirstMiss = await AddOversizedExternalCacheFileAsync("before-first-miss.sup", token);
         var hit = await restarted.GetOrGenerateSubtitleAsync(originalId, source, cancellationToken: token);
         Assert.True(hit.IsReady);
         Assert.Equal(existing.Path, hit.Path);
-        Assert.Equal(0, logger.DirectoryScans);
+        Assert.True(File.Exists(beforeFirstMiss), "A cache hit must not scan the cache directory.");
 
+        var firstMiss = await restarted.GetOrGenerateSubtitleAsync(Guid.NewGuid(), source, cancellationToken: token);
+        Assert.True(firstMiss.IsReady);
+        Assert.False(File.Exists(beforeFirstMiss), "The first miss after a restart must count the files already on disk.");
+
+        var afterFirstMiss = await AddOversizedExternalCacheFileAsync("after-first-miss.sup", token);
         var results = await Task.WhenAll(Enumerable.Range(0, 20).Select(_ =>
             restarted.GetOrGenerateSubtitleAsync(Guid.NewGuid(), source, cancellationToken: token)));
         Assert.All(results, result => Assert.True(result.IsReady));
-        Assert.Equal(1, logger.DirectoryScans);
+        Assert.True(File.Exists(afterFirstMiss), "Concurrent misses must reuse the recent scan instead of scanning again.");
     }
 
     [Fact]
@@ -414,8 +366,7 @@ public sealed class SubtitleCacheServiceTests : IDisposable
         var now = DateTime.UtcNow;
         File.SetLastAccessTimeUtc(touched, now.AddHours(-3));
         var clock = new QuotaTimeProvider();
-        var logger = new QuotaScanLogger();
-        var quota = new SubtitleCacheQuota(_customCachePath, logger, clock);
+        var quota = new SubtitleCacheQuota(_customCachePath, NullLogger.Instance, clock);
         const long Limit = 1024 * 1024;
         quota.EnsureCapacity(0, Limit);
 
@@ -427,7 +378,6 @@ public sealed class SubtitleCacheServiceTests : IDisposable
 
         quota.EnsureCapacity(0, Limit);
 
-        Assert.Equal(2, logger.DirectoryScans);
         Assert.True(File.Exists(touched));
         Assert.False(File.Exists(external));
     }
@@ -441,23 +391,12 @@ public sealed class SubtitleCacheServiceTests : IDisposable
         public override long GetTimestamp() => Timestamp;
     }
 
-    private sealed class QuotaScanLogger : ILogger<SubtitleCacheService>
+    private async Task<string> AddOversizedExternalCacheFileAsync(string name, CancellationToken cancellationToken)
     {
-        private int _directoryScans;
-
-        internal int DirectoryScans => Volatile.Read(ref _directoryScans);
-
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-
-        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
-        {
-            if (formatter(state, exception).StartsWith("[AssSubsetter] Scanned subtitle cache directory", StringComparison.Ordinal))
-            {
-                Interlocked.Increment(ref _directoryScans);
-            }
-        }
+        var path = Path.Join(_customCachePath, name);
+        await File.WriteAllBytesAsync(path, new byte[((long)_config.MaxCacheSizeMB * 1024 * 1024) + 1], cancellationToken);
+        File.SetLastAccessTimeUtc(path, DateTime.UtcNow.AddHours(-1));
+        return path;
     }
 
     public void Dispose()

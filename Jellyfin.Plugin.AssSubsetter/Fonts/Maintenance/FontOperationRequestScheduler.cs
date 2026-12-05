@@ -15,7 +15,8 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 /// <summary>Schedules persisted font requests once Jellyfin tasks are registered and maintenance gates are idle.</summary>
 public sealed class FontOperationRequestScheduler : BackgroundService, IFontOperationRequestDispatcher
 {
-    private static readonly TimeSpan _retryDelay = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan _defaultRetryDelay = TimeSpan.FromSeconds(5);
+    private readonly TimeSpan _retryDelay;
     private readonly IFontOperationRepository _repository;
     private readonly ITaskManager _taskManager;
     private readonly Func<bool> _isBusy;
@@ -32,7 +33,21 @@ public sealed class FontOperationRequestScheduler : BackgroundService, IFontOper
     /// <param name="logger">Records scheduling failures.</param>
     /// <param name="readiness">The shared startup recovery result.</param>
     public FontOperationRequestScheduler(IFontOperationRepository repository, ITaskManager taskManager, Func<bool> isBusy, Func<FontOperationKind, CancellationToken, Task<FontTaskExecutionResult>> executePending, ILogger<FontOperationRequestScheduler> logger, FontCatalogReadiness? readiness = null)
+        : this(repository, taskManager, isBusy, executePending, logger, readiness, _defaultRetryDelay)
     {
+    }
+
+    /// <summary>Initializes a new instance of the <see cref="FontOperationRequestScheduler"/> class with a custom wait before a blocked queue is checked again.</summary>
+    /// <param name="repository">The durable pending authorization queue.</param>
+    /// <param name="taskManager">The registered Jellyfin task queue.</param>
+    /// <param name="isBusy">The shared task gate state.</param>
+    /// <param name="executePending">Consumes existing authorization without scheduled-task fallback.</param>
+    /// <param name="logger">Records scheduling failures.</param>
+    /// <param name="readiness">The shared startup recovery result.</param>
+    /// <param name="retryDelay">How long to wait for a signal before checking a blocked queue again.</param>
+    internal FontOperationRequestScheduler(IFontOperationRepository repository, ITaskManager taskManager, Func<bool> isBusy, Func<FontOperationKind, CancellationToken, Task<FontTaskExecutionResult>> executePending, ILogger<FontOperationRequestScheduler> logger, FontCatalogReadiness? readiness, TimeSpan retryDelay)
+    {
+        _retryDelay = retryDelay;
         _repository = repository;
         _taskManager = taskManager;
         _isBusy = isBusy;

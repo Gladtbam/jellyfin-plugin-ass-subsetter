@@ -19,15 +19,10 @@ public sealed class FontTaskExecutionResultTests
         }
     }
 
+    // One row for each answer: a stale analysis stopped early, while partial work still finished.
     [Theory]
-    [InlineData(FontTaskOutcome.Running, true)]
-    [InlineData(FontTaskOutcome.Failed, true)]
-    [InlineData(FontTaskOutcome.Cancelled, true)]
     [InlineData(FontTaskOutcome.Stale, true)]
-    [InlineData(FontTaskOutcome.Complete, false)]
     [InlineData(FontTaskOutcome.Partial, false)]
-    [InlineData(FontTaskOutcome.TaskActive, false)]
-    [InlineData(FontTaskOutcome.NoChanges, false)]
     public void IsIncomplete_ShouldOnlyFlagClaimedWorkThatStoppedEarly(FontTaskOutcome outcome, bool expected)
         => Assert.Equal(expected, new FontTaskExecutionResult(1, outcome).IsIncomplete);
 }

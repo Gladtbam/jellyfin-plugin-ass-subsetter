@@ -5,11 +5,10 @@ using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
 using Jellyfin.Plugin.AssSubsetter.Core;
 using Jellyfin.Plugin.AssSubsetter.Helpers;
+using Jellyfin.Plugin.AssSubsetter.Models;
 using Jellyfin.Plugin.AssSubsetter.Services;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
-using Moq.Protected;
 using Xunit;
 
 namespace Jellyfin.Plugin.AssSubsetter.Tests.Services;
@@ -17,6 +16,9 @@ namespace Jellyfin.Plugin.AssSubsetter.Tests.Services;
 [Collection("PluginInstance")]
 public sealed class SubtitleCacheServiceSupTests : IDisposable
 {
+    // Far more requests than the SUP queue holds, so a test that never fills it fails instead of looping forever.
+    private const int MaximumRequests = 10_000;
+
     private readonly string _tempDataPath;
     private readonly string _customCachePath;
     private readonly PluginConfiguration _config;
@@ -139,21 +141,6 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
     }
 
     [Fact]
-    public async Task GetOrGenerateSubtitleAsync_ShouldNotThrow_WhenConverterIsNull()
-    {
-        // Arrange
-        var itemId = Guid.NewGuid();
-        var originalAssPath = Path.Join(_tempDataPath, "null_converter.ass");
-
-        // Act & Assert — should not throw, returns fallback
-        var result = await _cacheService.GetOrGenerateSubtitleAsync(
-            itemId, originalAssPath, 1920, 1080, TestContext.Current.CancellationToken);
-
-        Assert.Equal(originalAssPath, result.Path);
-        Assert.False(result.IsReady);
-    }
-
-    [Fact]
     public async Task GetOrGenerateSubtitleAsync_ShouldDedup_WhenCalledTwiceForSameItem()
     {
         var token = TestContext.Current.CancellationToken;
@@ -162,19 +149,9 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
         var itemCalls = 0;
         var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var sentinelRan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var service = new Mock<SubtitleCacheService>(
-            (Func<PluginConfiguration>)(() => _config), null!, null!, _customCachePath, NullLogger<SubtitleCacheService>.Instance)
-        {
-            CallBase = true
-        };
+        var service = CreateService();
         using var lifetime = service.Object;
-        service.Protected().Setup<Task<string>>(
-            "GetOrGenerateSupAsync",
-            ItExpr.IsAny<Guid>(),
-            ItExpr.IsAny<string>(),
-            ItExpr.IsAny<int>(),
-            ItExpr.IsAny<int>(),
-            ItExpr.IsAny<CancellationToken>())
+        SetupConversion(service)
             .Returns(async (Guid id, string path, int width, int height, CancellationToken cancellationToken) =>
             {
                 if (id == sentinelId)
@@ -211,19 +188,9 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
     {
         var token = TestContext.Current.CancellationToken;
         using var calls = new SemaphoreSlim(0);
-        var service = new Mock<SubtitleCacheService>(
-            (Func<PluginConfiguration>)(() => _config), null!, null!, _customCachePath, NullLogger<SubtitleCacheService>.Instance)
-        {
-            CallBase = true
-        };
+        var service = CreateService();
         using var lifetime = service.Object;
-        service.Protected().Setup<Task<string>>(
-            "GetOrGenerateSupAsync",
-            ItExpr.IsAny<Guid>(),
-            ItExpr.IsAny<string>(),
-            ItExpr.IsAny<int>(),
-            ItExpr.IsAny<int>(),
-            ItExpr.IsAny<CancellationToken>())
+        SetupConversion(service)
             .Returns(async (Guid id, string path, int width, int height, CancellationToken cancellationToken) =>
             {
                 calls.Release();
@@ -249,19 +216,8 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
     {
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         CancellationToken observedToken = default;
-        var mockCacheService = new Mock<SubtitleCacheService>(
-            (Func<PluginConfiguration>)(() => _config), null!, null!, _customCachePath, new NullLogger<SubtitleCacheService>())
-        {
-            CallBase = true
-        };
-        mockCacheService.Protected()
-            .Setup<Task<string>>(
-                "GetOrGenerateSupAsync",
-                ItExpr.IsAny<Guid>(),
-                ItExpr.IsAny<string>(),
-                ItExpr.IsAny<int>(),
-                ItExpr.IsAny<int>(),
-                ItExpr.IsAny<CancellationToken>())
+        var mockCacheService = CreateService();
+        SetupConversion(mockCacheService)
             .Returns(async (Guid id, string path, int width, int height, CancellationToken cancellationToken) =>
             {
                 observedToken = cancellationToken;
@@ -292,19 +248,8 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
     {
         var bothStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var startedCount = 0;
-        var mockCacheService = new Mock<SubtitleCacheService>(
-            (Func<PluginConfiguration>)(() => _config), null!, null!, _customCachePath, new NullLogger<SubtitleCacheService>())
-        {
-            CallBase = true
-        };
-        mockCacheService.Protected()
-            .Setup<Task<string>>(
-                "GetOrGenerateSupAsync",
-                ItExpr.IsAny<Guid>(),
-                ItExpr.IsAny<string>(),
-                ItExpr.IsAny<int>(),
-                ItExpr.IsAny<int>(),
-                ItExpr.IsAny<CancellationToken>())
+        var mockCacheService = CreateService();
+        SetupConversion(mockCacheService)
             .Returns(async (Guid id, string path, int width, int height, CancellationToken cancellationToken) =>
             {
                 if (Interlocked.Increment(ref startedCount) == 2)
@@ -337,19 +282,9 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
     {
         var startedCount = 0;
         var twoStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var service = new Mock<SubtitleCacheService>(
-            (Func<PluginConfiguration>)(() => _config), null!, null!, _customCachePath, NullLogger<SubtitleCacheService>.Instance)
-        {
-            CallBase = true
-        };
+        var service = CreateService();
         using var lifetime = service.Object;
-        service.Protected().Setup<Task<string>>(
-            "GetOrGenerateSupAsync",
-            ItExpr.IsAny<Guid>(),
-            ItExpr.IsAny<string>(),
-            ItExpr.IsAny<int>(),
-            ItExpr.IsAny<int>(),
-            ItExpr.IsAny<CancellationToken>())
+        SetupConversion(service)
             .Returns(async (Guid id, string path, int width, int height, CancellationToken token) =>
             {
                 if (Interlocked.Increment(ref startedCount) == 2)
@@ -383,19 +318,9 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
         var source = Path.Join(_tempDataPath, "wait_for_sup.ass");
         await File.WriteAllTextAsync(source, "plain", TestContext.Current.CancellationToken);
         var supPath = Path.Join(_customCachePath, "generated.sup");
-        var service = new Mock<SubtitleCacheService>(
-            (Func<PluginConfiguration>)(() => _config), null!, null!, _customCachePath, NullLogger<SubtitleCacheService>.Instance)
-        {
-            CallBase = true
-        };
+        var service = CreateService();
         using var lifetime = service.Object;
-        service.Protected().Setup<Task<string>>(
-            "GetOrGenerateSupAsync",
-            ItExpr.IsAny<Guid>(),
-            ItExpr.IsAny<string>(),
-            ItExpr.IsAny<int>(),
-            ItExpr.IsAny<int>(),
-            ItExpr.IsAny<CancellationToken>())
+        SetupConversion(service)
             .ReturnsAsync(supPath);
 
         var result = await lifetime.GetOrGenerateSubtitleAsync(Guid.NewGuid(), source, 1920, 1080, TestContext.Current.CancellationToken);
@@ -446,19 +371,9 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
     {
         // A cache miss is not an error, so only the wait setting decides what the caller receives.
         _config.FallbackToOriginalOnError = false;
-        var service = new Mock<SubtitleCacheService>(
-            (Func<PluginConfiguration>)(() => _config), null!, null!, _customCachePath, NullLogger<SubtitleCacheService>.Instance)
-        {
-            CallBase = true
-        };
+        var service = CreateService();
         using var lifetime = service.Object;
-        service.Protected().Setup<Task<string>>(
-            "GetOrGenerateSupAsync",
-            ItExpr.IsAny<Guid>(),
-            ItExpr.IsAny<string>(),
-            ItExpr.IsAny<int>(),
-            ItExpr.IsAny<int>(),
-            ItExpr.IsAny<CancellationToken>())
+        SetupConversion(service)
             .Returns(async (Guid id, string path, int width, int height, CancellationToken token) =>
             {
                 await Task.Delay(Timeout.Infinite, token);
@@ -476,109 +391,94 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
     }
 
     [Fact]
-    public async Task GetOrGenerateSubtitleAsync_ShouldLogWarning_WhenSupQueueIsFull()
+    public async Task GetOrGenerateSubtitleAsync_ShouldReturnOriginalWithoutWaiting_WhenSupQueueIsFull()
     {
-        var logger = new Mock<ILogger<SubtitleCacheService>>();
-        var service = new Mock<SubtitleCacheService>(
-            (Func<PluginConfiguration>)(() => _config), null!, null!, _customCachePath, logger.Object)
-        {
-            CallBase = true
-        };
+        var token = TestContext.Current.CancellationToken;
+        var service = CreateService();
         using var lifetime = service.Object;
-        service.Protected().Setup<Task<string>>(
-            "GetOrGenerateSupAsync",
-            ItExpr.IsAny<Guid>(),
-            ItExpr.IsAny<string>(),
-            ItExpr.IsAny<int>(),
-            ItExpr.IsAny<int>(),
-            ItExpr.IsAny<CancellationToken>())
-            .Returns(async (Guid id, string path, int width, int height, CancellationToken token) =>
+        SetupConversion(service)
+            .Returns(async (Guid id, string path, int width, int height, CancellationToken cancellationToken) =>
             {
-                await Task.Delay(Timeout.Infinite, token);
+                await Task.Delay(Timeout.Infinite, cancellationToken);
                 return string.Empty;
             });
         var source = Path.Join(_tempDataPath, "queue_full.ass");
-        await File.WriteAllTextAsync(source, "plain", TestContext.Current.CancellationToken);
+        await File.WriteAllTextAsync(source, "plain", token);
 
-        // Two running jobs plus 32 pending slots accept at most 34 distinct conversions.
-        for (var index = 0; index < 35; index++)
+        // Conversions never finish, so requests fill the queue until one is refused; playback must not wait for space.
+        var refused = false;
+        for (var request = 0; request < MaximumRequests && !refused; request++)
         {
-            var result = await lifetime.GetOrGenerateSubtitleAsync(Guid.NewGuid(), source, cancellationToken: TestContext.Current.CancellationToken);
+            var tracked = lifetime.ActiveBackgroundConversionCount;
+            var result = await lifetime.GetOrGenerateSubtitleAsync(Guid.NewGuid(), source, cancellationToken: token)
+                .WaitAsync(TimeSpan.FromSeconds(5), token);
             Assert.Equal(source, result.Path);
+            Assert.False(result.IsReady);
+            refused = lifetime.ActiveBackgroundConversionCount == tracked;
         }
 
-        logger.Verify(
-            value => value.Log(
-                LogLevel.Warning,
-                It.IsAny<EventId>(),
-                It.Is<It.IsAnyType>((state, _) => $"{state}".Contains("was not scheduled", StringComparison.Ordinal)),
-                It.IsAny<Exception?>(),
-                It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
-            Times.AtLeastOnce());
-        await lifetime.StopAsync(TestContext.Current.CancellationToken);
+        Assert.True(refused, "The SUP queue never filled.");
+        await lifetime.StopAsync(token);
     }
 
     [Fact]
     public async Task PrepareSubtitleAsync_ShouldWaitForQueueSpaceInsteadOfDroppingSup()
     {
-        // Two workers plus 32 queued conversions fill the scheduler; the rest of an auto-scan burst must still convert.
-        const int ItemCount = 36;
         var token = TestContext.Current.CancellationToken;
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var calls = 0;
-        var service = new Mock<SubtitleCacheService>(
-            (Func<PluginConfiguration>)(() => _config), null!, null!, _customCachePath, NullLogger<SubtitleCacheService>.Instance)
-        {
-            CallBase = true
-        };
+        var service = CreateService();
         using var lifetime = service.Object;
-        service.Protected().Setup<Task<string>>(
-            "GetOrGenerateSupAsync",
-            ItExpr.IsAny<Guid>(),
-            ItExpr.IsAny<string>(),
-            ItExpr.IsAny<int>(),
-            ItExpr.IsAny<int>(),
-            ItExpr.IsAny<CancellationToken>())
+        SetupConversion(service)
             .Returns(async (Guid id, string path, int width, int height, CancellationToken cancellationToken) =>
             {
                 Interlocked.Increment(ref calls);
                 await release.Task.WaitAsync(cancellationToken);
                 return string.Empty;
             });
-        var sources = new string[ItemCount];
-        for (var index = 0; index < ItemCount; index++)
-        {
-            sources[index] = Path.Join(_tempDataPath, $"burst_{index}.ass");
-            await File.WriteAllTextAsync(sources[index], "source " + index, token);
-        }
 
-        var scan = Task.Run(
-            async () =>
+        // The held conversions keep every accepted one tracked, so prepare new subtitles until one has to wait for space.
+        var prepared = 0;
+        Task<SubtitleResult>? waiting = null;
+        while (waiting is null)
+        {
+            Assert.True(prepared < MaximumRequests, "The SUP queue never filled.");
+            var source = Path.Join(_tempDataPath, $"burst_{prepared}.ass");
+            await File.WriteAllTextAsync(source, "source " + prepared, token);
+            var call = lifetime.PrepareSubtitleAsync(Guid.NewGuid(), source, 1920, 1080, token);
+            prepared++;
+            if (call.IsCompleted)
             {
-                foreach (var source in sources)
-                {
-                    await lifetime.PrepareSubtitleAsync(Guid.NewGuid(), source, 1920, 1080, token);
-                }
-            },
-            token);
+                await call;
+            }
+            else
+            {
+                waiting = call;
+            }
 
-        // Hold the workers until the burst is either finished (dropping the overflow) or waiting for queue space.
-        await WaitUntilAsync(() => scan.IsCompleted || lifetime.ActiveBackgroundConversionCount > 34);
-        release.TrySetResult();
-        await scan.WaitAsync(TimeSpan.FromSeconds(5), token);
-        await WaitUntilIdleAsync(lifetime);
-        Assert.Equal(ItemCount, Volatile.Read(ref calls));
-    }
-
-    private static async Task WaitUntilAsync(Func<bool> condition)
-    {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(5));
-        while (!condition())
-        {
-            await Task.Delay(1, timeout.Token);
+            // A dropped conversion would not be tracked.
+            Assert.Equal(prepared, lifetime.ActiveBackgroundConversionCount);
         }
+
+        release.TrySetResult();
+        await waiting.WaitAsync(TimeSpan.FromSeconds(5), token);
+        await WaitUntilIdleAsync(lifetime);
+        Assert.Equal(prepared, Volatile.Read(ref calls));
     }
+
+    private Mock<SubtitleCacheService> CreateService() => new(
+        (Func<PluginConfiguration>)(() => _config), null!, null!, _customCachePath, NullLogger<SubtitleCacheService>.Instance)
+    {
+        CallBase = true
+    };
+
+    private static Moq.Language.Flow.ISetup<SubtitleCacheService, Task<string>> SetupConversion(Mock<SubtitleCacheService> service)
+        => service.Setup(value => value.GetOrGenerateSupAsync(
+            It.IsAny<Guid>(),
+            It.IsAny<string>(),
+            It.IsAny<int>(),
+            It.IsAny<int>(),
+            It.IsAny<CancellationToken>()));
 
     // A finished conversion releases its key just after it returns; wait for that before triggering it again.
     private static async Task WaitUntilIdleAsync(SubtitleCacheService service)

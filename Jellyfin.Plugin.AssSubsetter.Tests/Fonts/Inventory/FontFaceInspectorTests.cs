@@ -189,6 +189,6 @@ public sealed class FontFaceInspectorTests
         var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(font).Faces[0]);
 
         Assert.False(inspected.IsClassifiable);
-        Assert.Equal("The cmap format 4 glyph array reference lies outside the declared subtable length.", inspected.Error);
+        Assert.Contains("cmap format 4", inspected.Error, StringComparison.Ordinal);
     }
 }

@@ -226,7 +226,7 @@ public class SubtitleCacheService : IHostedService, IDisposable
     /// <param name="videoHeight">The SUP rendering height.</param>
     /// <param name="cancellationToken">Cancels the conversion or its wait for the cache file.</param>
     /// <returns>The cached SUP path, or an empty path when the conversion failed or no converter is available.</returns>
-    protected virtual async Task<string> GetOrGenerateSupAsync(Guid itemId, string originalAssPath, int videoWidth, int videoHeight, CancellationToken cancellationToken = default)
+    protected internal virtual async Task<string> GetOrGenerateSupAsync(Guid itemId, string originalAssPath, int videoWidth, int videoHeight, CancellationToken cancellationToken = default)
     {
         var request = new CacheRequest(itemId, originalAssPath, _sup, videoWidth, videoHeight);
         var cachePath = CaptureCacheIdentity(request).Path;

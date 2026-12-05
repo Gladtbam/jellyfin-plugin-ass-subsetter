@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
@@ -64,24 +65,44 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
     [Fact]
     public async Task StartAsync_ShouldSubscribeToPlaybackEvents()
     {
-        // Act
-        await _service.StartAsync(TestContext.Current.CancellationToken);
+        await using var session = new SessionInfo(null!, null!);
+        session.Id = "session-1";
+        var currentEpisode = CreateEpisode(indexNumber: 1, runtimeTicks: 1000);
+        var nextEpisode = CreateEpisodeWithSubtitle(indexNumber: 2);
+        SetupNextEpisodeQuery(currentEpisode, nextEpisode);
+        var progress = CreateProgressEventArgs(currentEpisode, playbackPositionTicks: 950, session: session);
 
-        // Assert: verify event handlers were attached by raising events without error
-        RaisePlaybackProgressSynchronously(CreateProgressEventArgs(new Video()));
-        RaisePlaybackStoppedSynchronously(CreateStopEventArgs(new Video()));
+        // Before the service starts, playback events do not reach it.
+        RaisePlaybackProgressSynchronously(progress);
+        await WaitForPrefetchesAsync();
+        VerifyPrefetches(nextEpisode, Times.Never());
+
+        await _service.StartAsync(TestContext.Current.CancellationToken);
+        RaisePlaybackProgressSynchronously(progress);
+        await WaitForPrefetchesAsync();
+        VerifyPrefetches(nextEpisode, Times.Once());
+
+        // Only the stop handler lets the same session and episode prefetch again.
+        RaisePlaybackStoppedSynchronously(CreateStopEventArgs(currentEpisode, session: session));
+        RaisePlaybackProgressSynchronously(progress);
+        await WaitForPrefetchesAsync();
+        VerifyPrefetches(nextEpisode, Times.Exactly(2));
     }
 
     [Fact]
     public async Task StopAsync_ShouldUnsubscribeFromPlaybackEvents()
     {
-        // Arrange
         await _service.StartAsync(TestContext.Current.CancellationToken);
 
-        // Act
         await _service.StopAsync(TestContext.Current.CancellationToken);
 
-        // Assert: no exceptions thrown
+        // Each handler the service added is the one it removes, so the session manager no longer calls it.
+        foreach (var playbackEvent in (string[])[nameof(ISessionManager.PlaybackProgress), nameof(ISessionManager.PlaybackStopped)])
+        {
+            var accessors = typeof(ISessionManager).GetEvent(playbackEvent)!;
+            var added = Assert.Single(EventHandlers(accessors.AddMethod!));
+            Assert.Equal(added, Assert.Single(EventHandlers(accessors.RemoveMethod!)));
+        }
     }
 
     [Fact]
@@ -112,7 +133,10 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
         // Arrange
         await _service.StartAsync(TestContext.Current.CancellationToken);
 
-        var video = new Video { RunTimeTicks = 1000 };
+        // Every series lookup finds an episode with a subtitle, so only the check under test can prevent the prefetch.
+        var nextEpisode = CreateEpisodeWithSubtitle(indexNumber: 2);
+        _mockLibraryManager.Setup(m => m.GetItemList(It.IsAny<InternalItemsQuery>())).Returns([nextEpisode]);
+        var video = new Video { Id = Guid.NewGuid(), RunTimeTicks = 1000 };
         var args = CreateProgressEventArgs(video, playbackPositionTicks: 950);
 
         // Act
@@ -120,6 +144,7 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
         await WaitForPrefetchesAsync();
 
         // Assert
+        _mockLibraryManager.Verify(m => m.GetItemList(It.IsAny<InternalItemsQuery>()), Times.Never);
         _mockCacheService.Verify(
             s => s.PrepareSubtitleAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
             Times.Never);
@@ -531,6 +556,14 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
         SeriesPresentationUniqueKey = _seriesKey,
         Path = Path.Join(_tempDataPath, $"S{season:D2}E{number:D2}.mkv")
     };
+
+    private void VerifyPrefetches(Episode nextEpisode, Times times)
+        => _mockCacheService.Verify(
+            s => s.PrepareSubtitleAsync(nextEpisode.Id, It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            times);
+
+    private Delegate[] EventHandlers(MethodInfo accessor)
+        => [.. _mockSessionManager.Invocations.Where(invocation => invocation.Method.Equals(accessor)).Select(invocation => Assert.IsAssignableFrom<Delegate>(invocation.Arguments[0]))];
 
     // These void events must finish synchronous delivery before the test continues.
     // Moq's RaiseAsync expects Task/ValueTask handlers and returns null for void handlers.

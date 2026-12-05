@@ -79,6 +79,7 @@ public sealed class SelectiveSubtitleCacheTests
                 var result = await service.GetOrGenerateSubtitleAsync(item, source, cancellationToken: TestContext.Current.CancellationToken);
                 Assert.True(result.IsReady);
                 Assert.Equal(expected, result.Path);
+                Assert.Equal(0, service.ActiveBackgroundConversionCount);
             }
 
             var missing = await Seed();
@@ -190,37 +191,6 @@ public sealed class SelectiveSubtitleCacheTests
             var changed = await Request(3);
             Assert.NotEqual(resolved, changed);
             Assert.Equal(changed, await Request(3));
-        }
-        finally
-        {
-            Directory.Delete(root, true);
-        }
-    }
-
-    [Theory]
-    [InlineData(SubtitleProcessingMode.Subsetting, ".ass")]
-    [InlineData(SubtitleProcessingMode.GenerateMks, ".mks")]
-    [InlineData(SubtitleProcessingMode.ConvertToSup, ".sup")]
-    public async Task EveryModeLooksUpDependencyFingerprint(SubtitleProcessingMode mode, string extension)
-    {
-        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(root);
-        try
-        {
-            var source = Path.Combine(root, "source.ass");
-            await File.WriteAllTextAsync(source, "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, Bold, Italic\nStyle: Default,Example,20,0,0\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,A", TestContext.Current.CancellationToken);
-            using var libraryFixture = new RuntimeFontLibraryFixture();
-            var library = libraryFixture.Library;
-            var config = new PluginConfiguration { SubtitleMode = mode };
-            using var service = new SubtitleCacheService(() => config, null!, null, null, Path.Combine(root, "cache"), NullLogger<SubtitleCacheService>.Instance, library);
-            var item = Guid.NewGuid();
-            var fingerprint = Jellyfin.Plugin.AssSubsetter.Helpers.SubtitleCacheFingerprint.Create(source, mode, 1920, 1080, Math.Clamp(config.AssToSupFrameRate, 10, 60), library.GetSubtitleDependencies(source).Fingerprint);
-            var expected = Path.Combine(service.CacheFolderPath, $"{item:N}_{fingerprint}{extension}");
-            await File.WriteAllTextAsync(expected, "cached", TestContext.Current.CancellationToken);
-            var result = await service.GetOrGenerateSubtitleAsync(item, source, cancellationToken: TestContext.Current.CancellationToken);
-            Assert.True(result.IsReady);
-            Assert.Equal(expected, result.Path);
-            Assert.Equal(0, service.ActiveBackgroundConversionCount);
         }
         finally
         {

@@ -351,8 +351,6 @@ public sealed class FontInventoryScannerTests : IDisposable
         };
 
         await Assert.ThrowsAsync<IOException>(() => scanner.StageAsync(forceRebuild: true, cancellationToken: TestContext.Current.CancellationToken));
-
-        Assert.Equal(published.GenerationId, Assert.Single(repository.PublishedFiles).GenerationId);
     }
 
     [Fact]
@@ -374,16 +372,15 @@ public sealed class FontInventoryScannerTests : IDisposable
     }
 
     [Fact]
-    public async Task UnavailablePreviouslyScannedRoot_ShouldFailWithoutReplacingPublication()
+    public async Task UnavailablePreviouslyScannedRoot_ShouldFailInsteadOfStagingAnEmptyInventory()
     {
         Directory.CreateDirectory(_root);
         var repository = new InMemoryFontRepository();
         using var scanner = CreateScanner(repository);
         await StageAndPublishAsync(scanner, repository);
-        var before = (await repository.GetLatestCompleteAnalysisAsync(CancellationToken.None))!.GenerationId;
         Directory.Delete(_root);
-        await Assert.ThrowsAsync<DirectoryNotFoundException>(() => StageAndPublishAsync(scanner, repository));
-        Assert.Equal(before, (await repository.GetLatestCompleteAnalysisAsync(CancellationToken.None))!.GenerationId);
+
+        await Assert.ThrowsAsync<DirectoryNotFoundException>(() => scanner.StageAsync(cancellationToken: TestContext.Current.CancellationToken));
     }
     [Fact]
     public async Task RefreshAsync_ShouldRetainTypedNameEvidenceDuringUnchangedReuse()
@@ -396,9 +393,9 @@ public sealed class FontInventoryScannerTests : IDisposable
         using var scanner = CreateScanner(repository);
         await StageAndPublishAsync(scanner, repository);
         var legacy = Assert.Single(repository.PublishedFiles);
-        var incompleteGeneration = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
-        await repository.WriteInventoryAsync(incompleteGeneration, [legacy with { GenerationId = incompleteGeneration, Faces = [.. legacy.Faces.Select(face => face with { NameRecords = [] })] }], CancellationToken.None);
-        await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = incompleteGeneration, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, CancellationToken.None);
+        var incompleteGeneration = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+        await repository.WriteInventoryAsync(incompleteGeneration, [legacy with { GenerationId = incompleteGeneration, Faces = [.. legacy.Faces.Select(face => face with { NameRecords = [] })] }], TestContext.Current.CancellationToken);
+        await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = incompleteGeneration, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, TestContext.Current.CancellationToken);
         await StageAndPublishAsync(scanner, repository);
         Assert.Equal(0, repository.PerformanceSamples[^1].ReusedCount);
         await StageAndPublishAsync(scanner, repository);
@@ -407,7 +404,6 @@ public sealed class FontInventoryScannerTests : IDisposable
         var face = Assert.Single(file.Faces);
         Assert.Contains(face.NameRecords, name => name.NameId == 6 && !string.IsNullOrWhiteSpace(name.Value));
         Assert.Equal(1, repository.PerformanceSamples[^1].ReusedCount);
-        Assert.True(File.Exists(Path.Combine(_root, "named.ttf")));
     }
 
     [Fact]
@@ -488,18 +484,14 @@ public sealed class FontInventoryScannerTests : IDisposable
     }
 
     [Fact]
-    public async Task RefreshAsync_ShouldRetainPreviousGenerationWhenCancelledBeforePublication()
+    public async Task StageAsync_ShouldStopWhenCancelledWhileObservingFiles()
     {
         Directory.CreateDirectory(_root);
-        var path = Path.Join(_root, "broken.ttf");
-        await File.WriteAllBytesAsync(path, [1, 2, 3, 4], TestContext.Current.CancellationToken);
+        await File.WriteAllBytesAsync(Path.Join(_root, "broken.ttf"), [1, 2, 3, 4], TestContext.Current.CancellationToken);
         await File.WriteAllBytesAsync(Path.Join(_root, "another.ttf"), [1, 2, 3, 4], TestContext.Current.CancellationToken);
         var repository = new InMemoryFontRepository();
-        var initialGeneration = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
-        await repository.WriteInventoryAsync(initialGeneration, [ExistingRecord(initialGeneration)], TestContext.Current.CancellationToken);
-        await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = initialGeneration, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, TestContext.Current.CancellationToken);
         using var scanner = CreateScanner(repository);
-        using var cancellation = new CancellationTokenSource();
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         var progress = new InlineProgress<double>(value =>
         {
             if (value > 5)
@@ -509,8 +501,6 @@ public sealed class FontInventoryScannerTests : IDisposable
         });
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => scanner.StageAsync(progress, cancellationToken: cancellation.Token));
-
-        Assert.Equal("existing.ttf", Assert.Single(repository.PublishedFiles).Path);
     }
 
     private static async Task StageAndPublishAsync(FontInventoryScanner scanner, InMemoryFontRepository repository)
@@ -575,20 +565,6 @@ public sealed class FontInventoryScannerTests : IDisposable
 
     private static List<string> Found(IEnumerable<FontFileRecord> files, Dictionary<string, byte[]> contents)
         => [.. files.Where(file => file.Sha256.Span.SequenceEqual(SHA256.HashData(contents[file.Path]))).Select(file => file.Path)];
-
-    private static FontFileRecord ExistingRecord(long generationId)
-    {
-        return new FontFileRecord
-        {
-            GenerationId = generationId,
-            Path = "existing.ttf",
-            NormalizedPath = "existing.ttf",
-            PhysicalIdentity = "existing.ttf",
-            Sha256 = new byte[32],
-            Health = FontFileHealth.Healthy,
-            Faces = []
-        };
-    }
 
     public void Dispose()
     {

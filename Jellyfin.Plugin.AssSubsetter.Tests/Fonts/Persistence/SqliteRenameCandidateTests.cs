@@ -7,73 +7,6 @@ namespace Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Persistence;
 
 public sealed class SqliteRenameCandidateTests
 {
-    private static readonly System.Text.Json.JsonSerializerOptions _indentedJsonOptions = new() { WriteIndented = true };
-
-    [Fact]
-    public async Task Measure17543PhysicalCandidatesAndMixedDatabasePages()
-    {
-        var clock = System.Diagnostics.Stopwatch.StartNew();
-        await using var fixture = await Fixture.CreateAsync(17543);
-        var root = Path.GetDirectoryName(fixture.Items[0].File.Path)!;
-        var files = fixture.Items.Select((item, index) => item.File with
-        {
-            DirectoryPolicy = index % 7 == 0 ? FontDirectoryPolicy.Protected : FontDirectoryPolicy.Custom,
-            Faces = [new FontFaceRecord { Id = item.File.Id * 10, FaceIndex = 0, StrictFingerprint = new byte[32], FamilyName = "Example", StyleName = "Regular", Names = ["Example"], Technology = "TrueType" }]
-        }).ToArray();
-        foreach (var file in files) await File.WriteAllBytesAsync(file.Path, new byte[128], TestContext.Current.CancellationToken);
-        var setupMs = clock.Elapsed.TotalMilliseconds;
-        var rules = new FontNamingRules("{originalName}-renamed", "", false);
-        var requirements = fixture.Requirements with { RuleFingerprint = rules.GetFingerprint() };
-        clock.Restart();
-        var snapshot = new Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.FontRenamePlanner(new Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.PhysicalFontRenameDirectoryOperations())
-            .Build(fixture.State.GenerationId, fixture.State.AnalysisBatchId, files, new HashSet<long>(), rules, new FontDirectoryPolicyResolver(root, null, null, false), TestContext.Current.CancellationToken);
-        var generationMs = clock.Elapsed.TotalMilliseconds;
-        Assert.Equal(17543, snapshot.Items.Count);
-        Assert.Equal(15036, snapshot.Items.Count(item => item.SkipReason is null));
-        clock.Restart();
-        await fixture.Repository.SaveRenameCandidatesAsync(new(fixture.State with { Rules = rules, RuleFingerprint = rules.GetFingerprint() }, snapshot.Items), requirements, null, CancellationToken.None);
-        var persistMs = clock.Elapsed.TotalMilliseconds;
-        var store = new Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.FontOperationRequestStore(fixture.Repository, TimeProvider.System);
-        var eligible = snapshot.Items.Where(item => item.SkipReason is null).ToArray();
-        for (var index = 0; index < 4; index++)
-        {
-            var item = CandidateItem(eligible[index]);
-            var request = await store.CreateRenameExecutionAsync(new(fixture.State.GenerationId, fixture.State.AnalysisBatchId, rules, rules.GetFingerprint(), [item]), "measurement-" + index, CancellationToken.None);
-            if (index == 1) await fixture.Repository.UpdateOperationAsync(request with { Status = OperationRequestStatus.Failed, Error = "measured failure" }, CancellationToken.None);
-            if (index > 1)
-            {
-                await fixture.RecordOutcomeAsync(request, [item with { Status = index == 2 ? RenameItemStatus.Renamed : RenameItemStatus.RolledBack }]);
-                await fixture.Repository.UpdateOperationAsync(request with { Status = OperationRequestStatus.Complete }, CancellationToken.None);
-            }
-        }
-
-        await fixture.ReopenAsync();
-        var pages = new List<object>();
-        foreach (var status in new[] { "pending", "skipped", "failed", "renamed", "rolledback" })
-        {
-            clock.Restart();
-            var first = await fixture.Repository.LoadRenameStatePageAsync(status, 1, 50, requirements, CancellationToken.None);
-            var firstMs = clock.Elapsed.TotalMilliseconds;
-            var lastPage = Math.Max(1, (int)Math.Ceiling(first.TotalCount / 50.0));
-            foreach (var pageNumber in new[] { 1, 2, lastPage }.Distinct())
-            {
-                clock.Restart();
-                var page = await fixture.Repository.LoadRenameStatePageAsync(status, pageNumber, 50, requirements, CancellationToken.None);
-                var warmMs = clock.Elapsed.TotalMilliseconds;
-                Assert.Equal(first.TotalCount, page.TotalCount);
-                var expectedRows = Math.Clamp(first.TotalCount - ((long)pageNumber - 1) * 50, 0, 50);
-                Assert.Equal(expectedRows, page.Items.Count);
-                pages.Add(new { status, page = pageNumber, rows = page.Items.Count, total = page.TotalCount, firstReadMilliseconds = firstMs, warmReadMilliseconds = warmMs });
-            }
-        }
-
-        var details = new { environment = System.Runtime.InteropServices.RuntimeInformation.OSDescription, fileCount = files.Length, syntheticFontMetadata = true, realTemporaryFilesystem = true, setupMilliseconds = setupMs, generationMilliseconds = generationMs, persistenceMilliseconds = persistMs, pages };
-        var json = System.Text.Json.JsonSerializer.Serialize(details, _indentedJsonOptions);
-        TestContext.Current.TestOutputHelper?.WriteLine(json);
-        var output = Environment.GetEnvironmentVariable("ASS_RENAME_MEASUREMENT_OUTPUT");
-        if (output is not null) await File.WriteAllTextAsync(output, json, TestContext.Current.CancellationToken);
-    }
-
     [Fact]
     public async Task CandidateRoundTripSurvivesReopen()
     {
@@ -89,7 +22,6 @@ public sealed class SqliteRenameCandidateTests
         Assert.Equal(fixture.Items[0].File.Sha256.ToArray(), loaded.Items[0].File.Sha256.ToArray());
         Assert.Equal(fixture.State.Rules, loaded.Context.State.Rules);
         Assert.Equal(fixture.State.GeneratedUtc, loaded.Context.State.GeneratedUtc);
-        Assert.Equal(9, SqliteSchema.CurrentVersion);
     }
 
     [Fact]
@@ -197,9 +129,10 @@ public sealed class SqliteRenameCandidateTests
     }
 
     [Fact]
-    public async Task Mixed17543RowsHaveExactStableDatabasePages()
+    public async Task MixedRowsHaveExactStableDatabasePages()
     {
-        await using var fixture = await Fixture.CreateAsync(17543);
+        // Every seventh candidate is skipped, which leaves 128 pending rows: two full pages of 50 and a partial third.
+        await using var fixture = await Fixture.CreateAsync(150);
         await fixture.SaveAsync();
         var store = new Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.FontOperationRequestStore(fixture.Repository, TimeProvider.System);
         var activeItems = new[] { fixture.Items[20], fixture.Items[30], fixture.Items[40] };
@@ -221,6 +154,10 @@ public sealed class SqliteRenameCandidateTests
         Assert.Equal(expected.LongLength, secondPage.TotalCount);
         Assert.Equal(expected.Skip(50).Take(50).Select(item => item.File.Id), secondPage.Items.Select(row => row.FileId));
         Assert.All(secondPage.Items, row => Assert.Equal(fixture.State.GenerationId, row.GenerationId));
+        var lastPage = await fixture.Repository.LoadRenameStatePageAsync("pending", 3, 50, fixture.Requirements, CancellationToken.None);
+        Assert.Equal(expected.LongLength, lastPage.TotalCount);
+        Assert.Equal(expected.Skip(100).Select(item => item.File.Id), lastPage.Items.Select(row => row.FileId));
+        Assert.InRange(lastPage.Items.Count, 1, 49);
         var firstPage = await fixture.Repository.LoadRenameStatePageAsync("pending", 1, 50, fixture.Requirements, CancellationToken.None);
         Assert.Equal(activeItems.Select(item => item.File.Id).Order(), firstPage.Items.Where(row => !row.CanExecute).Select(row => row.FileId).Order());
         Assert.All(firstPage.Items.Where(row => !row.CanExecute), row => Assert.Equal(active.Id, row.OperationRequestId));
@@ -316,6 +253,34 @@ public sealed class SqliteRenameCandidateTests
         Assert.Equal(request.Id, Assert.Single((await fixture.Repository.LoadRenameStatePageAsync("failed", 1, 50, fixture.Requirements, CancellationToken.None)).Items).OperationRequestId);
     }
 
+    // A failed or skipped attempt is history, not a reservation: the candidate stays executable until a new attempt claims it.
+    [Theory]
+    [InlineData(RenameItemStatus.FailedIo, "failed")]
+    [InlineData(RenameItemStatus.InUse, "skipped")]
+    public async Task TerminalHistoryDoesNotHideNewlyEligibleCandidate(RenameItemStatus status, string historyView)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.SaveAsync();
+        var store = new Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.FontOperationRequestStore(fixture.Repository, TimeProvider.System);
+        var item = CandidateItem(fixture.Items[0]);
+        FontRenameExecutionPayload Payload() => new(fixture.State.GenerationId, fixture.State.AnalysisBatchId, fixture.State.Rules, fixture.State.RuleFingerprint, [item]);
+        Task<FontRenameStatePage> PageAsync(string view) => fixture.Repository.LoadRenameStatePageAsync(view, 1, 50, fixture.Requirements, CancellationToken.None);
+        var attempt = await store.CreateRenameExecutionAsync(Payload(), "attempt", CancellationToken.None);
+        await fixture.RecordOutcomeAsync(attempt, [item with { Status = status, Error = "temporary obstacle" }]);
+        await fixture.Repository.UpdateOperationAsync(attempt with { Status = OperationRequestStatus.Complete }, CancellationToken.None);
+
+        var pending = Assert.Single((await PageAsync("pending")).Items);
+        Assert.Equal(item.FileId, pending.FileId);
+        Assert.True(pending.CanExecute);
+        Assert.Null(pending.OperationRequestId);
+        Assert.Equal("temporary obstacle", Assert.Single((await PageAsync(historyView)).Items, row => row.OperationRequestId == attempt.Id).Item.Error);
+
+        var retry = await store.CreateRenameExecutionAsync(Payload(), "new-attempt", CancellationToken.None);
+        var reserved = Assert.Single((await PageAsync("pending")).Items);
+        Assert.Equal(retry.Id, reserved.OperationRequestId);
+        Assert.False(reserved.CanExecute);
+    }
+
     [Fact]
     public async Task PageDoesNotParseSummaryOrUnselectedCandidateEvidence()
     {
@@ -331,7 +296,7 @@ public sealed class SqliteRenameCandidateTests
 
 
     [Fact]
-    public async Task SqlPagePlanUsesCandidateAndRequestIndexes()
+    public async Task SqlPagePlanSeeksCandidatesAndPerRowLookupsByIndex()
     {
         await using var fixture = await Fixture.CreateAsync();
         await fixture.SaveAsync();
@@ -340,26 +305,38 @@ public sealed class SqliteRenameCandidateTests
         await using var command = connection.CreateCommand();
         SqliteFontRepository.AddRenameStateParameters(command, "pending", context);
         command.CommandText = "EXPLAIN QUERY PLAN " + SqliteFontRepository.RenameStateRowsSql + "SELECT row_key FROM visible ORDER BY old_path, row_key LIMIT 50;";
-        var plan = new List<string>();
+        var plan = new List<(long Id, long Parent, string Detail)>();
         await using var reader = await command.ExecuteReaderAsync(TestContext.Current.CancellationToken);
-        while (await reader.ReadAsync(TestContext.Current.CancellationToken)) plan.Add(reader.GetString(3));
-        Assert.Contains(plan, row => row.Contains("ix_rename_candidate_category_path", StringComparison.Ordinal));
-        Assert.Contains(plan, row => row.Contains("rename_request_item", StringComparison.Ordinal) || row.Contains("sqlite_autoindex_rename_request_item", StringComparison.Ordinal));
-        Assert.Contains(plan, row => row.Contains("SEARCH a USING", StringComparison.Ordinal));
-        TestContext.Current.TestOutputHelper?.WriteLine(string.Join(Environment.NewLine, plan));
+        while (await reader.ReadAsync(TestContext.Current.CancellationToken)) plan.Add((reader.GetInt64(0), reader.GetInt64(1), reader.GetString(3)));
+        var parents = plan.ToDictionary(row => row.Id, row => row.Parent);
+        var details = plan.ToDictionary(row => row.Id, row => row.Detail);
+        bool InsideCorrelatedSubquery(long id)
+        {
+            while (parents.TryGetValue(id, out id))
+            {
+                if (details.TryGetValue(id, out var detail) && detail.StartsWith("CORRELATED ", StringComparison.Ordinal)) return true;
+            }
+
+            return false;
+        }
+
+        // The history the page ranks is scanned once, by design. What must not scan is the candidate table, which
+        // holds a row for every font, or any lookup the plan repeats for each row.
+        Assert.Contains(plan, row => row.Detail.StartsWith("SEARCH ", StringComparison.Ordinal) && row.Detail.Contains("rename_candidate", StringComparison.Ordinal));
+        Assert.Contains(plan, row => row.Detail.StartsWith("CORRELATED ", StringComparison.Ordinal));
+        Assert.DoesNotContain(plan, row => row.Detail.StartsWith("SCAN ", StringComparison.Ordinal) && InsideCorrelatedSubquery(row.Id));
+        TestContext.Current.TestOutputHelper?.WriteLine(string.Join(Environment.NewLine, plan.Select(row => row.Detail)));
     }
 
-
-    [Theory]
-    [InlineData(OperationRequestStatus.Pending)]
-    [InlineData(OperationRequestStatus.Running)]
-    public async Task PendingAttemptWithErrorAppearsInFailedCategory(OperationRequestStatus status)
+    // The page query puts pending and running attempts in one category, so a running one stands for both.
+    [Fact]
+    public async Task PendingAttemptWithErrorAppearsInFailedCategory()
     {
         await using var fixture = await Fixture.CreateAsync();
         await fixture.SaveAsync();
         var store = new Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.FontOperationRequestStore(fixture.Repository, TimeProvider.System);
         var request = await store.CreateRenameExecutionAsync(new(fixture.State.GenerationId, fixture.State.AnalysisBatchId, fixture.State.Rules, fixture.State.RuleFingerprint, [CandidateItem(fixture.Items[0])]), "interrupted-attempt", CancellationToken.None);
-        await fixture.Repository.UpdateOperationAsync(request with { Status = status, Error = "interrupted attempt" }, CancellationToken.None);
+        await fixture.Repository.UpdateOperationAsync(request with { Status = OperationRequestStatus.Running, Error = "interrupted attempt" }, CancellationToken.None);
         var failed = await fixture.Repository.LoadRenameStatePageAsync("failed", 1, 50, fixture.Requirements, CancellationToken.None);
         Assert.Equal("interrupted attempt", Assert.Single(failed.Items).Item.Error);
         Assert.Equal(1, failed.TotalCount);

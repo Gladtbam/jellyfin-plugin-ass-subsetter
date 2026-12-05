@@ -5,6 +5,8 @@ namespace Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Inventory;
 
 public sealed class FontFingerprintBuilderTests
 {
+    // The Mapping fingerprint is stored in the deep-evidence cache and compared with freshly built ones,
+    // and DeepEvidenceKey does not carry this format: changing these bytes needs a new key.
     [Theory]
     [InlineData(1, false)]
     [InlineData(20000, true)]
@@ -74,7 +76,7 @@ public sealed class FontFingerprintBuilderTests
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         Assert.Equal(expected.StrictFingerprint.ToArray(), actual.StrictFingerprint.ToArray());
-        Assert.Equal(actual.StrictFingerprint.ToArray(), actual.SemanticFingerprints[FontSemanticGroup.Layout].ToArray());
+        Assert.Equal(expected.SemanticFingerprints[FontSemanticGroup.Layout].ToArray(), actual.SemanticFingerprints[FontSemanticGroup.Layout].ToArray());
         Assert.True(allocated < 64 * 1024, $"Fingerprinting allocated {allocated} bytes for an unchanged table.");
     }
 

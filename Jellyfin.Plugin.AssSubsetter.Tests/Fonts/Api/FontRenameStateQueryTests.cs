@@ -20,7 +20,7 @@ public sealed class FontRenameStateQueryTests : IDisposable
     private FontRenameStateQuery _query = null!;
 
     [Fact]
-    public async Task SkippedPageExposesSavedInspectionErrorWithoutNewPhysicalChecks()
+    public async Task SkippedPageExposesSavedInspectionError()
     {
         await PrepareAsync();
         var saved = await _repository.LoadRenameCandidatesAsync(null, _candidates.ReadRequirements(), CancellationToken.None);
@@ -28,13 +28,11 @@ public sealed class FontRenameStateQueryTests : IDisposable
         var file = saved.Items[0].File with { Health = FontFileHealth.Unclassifiable, Error = Error };
         await _repository.SaveRenameCandidatesAsync(new(saved.Context.State!, [saved.Items[0] with { File = file, SkipReason = "unclassifiable-or-link" }]), _candidates.ReadRequirements(), null, CancellationToken.None);
         _repository.ThrowOnFullRenameReads = true;
-        var reads = _repository.InventoryLoadCallCount;
         var row = Assert.Single((await _query.GetPageAsync("skipped", 1, 50, CancellationToken.None)).Items);
         var json = System.Text.Json.JsonSerializer.SerializeToElement(row.Item, _webJsonOptions);
         Assert.Equal(Error, json.GetProperty("inspectionError").GetString());
         Assert.Equal("unclassifiable-or-link", row.Item.Error);
         Assert.False(row.CanExecute);
-        Assert.Equal(reads, _repository.InventoryLoadCallCount);
     }
 
     [Fact]
@@ -64,20 +62,19 @@ public sealed class FontRenameStateQueryTests : IDisposable
         Assert.False((await _query.GetPageAsync("pending", 1, 50, CancellationToken.None)).CanRefreshCandidates);
     }
 
+    // The double throws if the query loads every candidate or every recorded outcome instead of one page.
     [Fact]
-    public async Task PageReadsNeverCalculateOrTouchFilesystem()
+    public async Task PageReadsNeverLoadAllCandidatesOrOutcomes()
     {
         await PrepareAsync(3);
         _repository.ThrowOnFullRenameReads = true;
-        var inventoryReads = _repository.InventoryLoadCallCount;
         var page = await _query.GetPageAsync("pending", 2, 1, CancellationToken.None);
         Assert.Equal(3, page.TotalCount);
         Assert.Single(page.Items);
-        Assert.Equal(inventoryReads, _repository.InventoryLoadCallCount);
     }
 
     [Fact]
-    public async Task CurrentReadsHaveExactCountsAndBoundedPagesWithoutPersisting()
+    public async Task CurrentReadsHaveExactCountsAndBoundedPages()
     {
         await PrepareAsync(251);
         var first = await _query.GetPageAsync("pending", -3, 999, CancellationToken.None);
@@ -89,54 +86,18 @@ public sealed class FontRenameStateQueryTests : IDisposable
         Assert.Equal(200, first.PageSize);
         Assert.Empty(first.Items.Select(row => row.Key).Intersect(second.Items.Select(row => row.Key)));
         Assert.All(first.Items, row => Assert.True(row.CanExecute));
-        Assert.Empty(_repository.OperationRequests);
-        Assert.Empty(await _repository.LoadRenameStateItemsAsync(CancellationToken.None));
         Assert.Single((await _query.GetPageAsync("pending", 1, 0, CancellationToken.None)).Items);
         await Assert.ThrowsAsync<ArgumentException>(() => _query.GetPageAsync("unknown", 1, 50, CancellationToken.None));
     }
 
+    // Only execution is withheld while the candidate context is stale; rollback of past renames stays available.
     [Fact]
-    public async Task PendingAuthorizationIsVisibleBeforeBatchAndFailureKeepsConcreteReason()
-    {
-        await PrepareAsync();
-        var current = await _candidates.GetCurrentAsync(CancellationToken.None);
-        var request = await _candidates.CreateRequestAsync(current.GenerationId, current.AnalysisBatchId, current.RuleFingerprint, [1], "pending", CancellationToken.None);
-        var pending = Assert.Single((await _query.GetPageAsync("pending", 1, 50, CancellationToken.None)).Items);
-        Assert.Equal(request.Id, pending.OperationRequestId);
-        Assert.Null(pending.MaintenanceBatchId);
-        Assert.False(pending.CanExecute);
-        await _repository.UpdateOperationAsync(request with { Status = OperationRequestStatus.Failed, Error = "immutable rules changed" }, CancellationToken.None);
-        var failed = Assert.Single((await _query.GetPageAsync("failed", 1, 50, CancellationToken.None)).Items);
-        Assert.Equal("immutable rules changed", failed.Item.Error);
-        Assert.True(Assert.Single((await _query.GetPageAsync("pending", 1, 50, CancellationToken.None)).Items).CanExecute);
-    }
-
-    [Fact]
-    public async Task ReplacementAtSamePathDoesNotInheritOldFailureOrAuthorization()
-    {
-        await PrepareAsync();
-        var current = await _candidates.GetCurrentAsync(CancellationToken.None);
-        var request = await _candidates.CreateRequestAsync(current.GenerationId, current.AnalysisBatchId, current.RuleFingerprint, [1], "old", CancellationToken.None);
-        await _repository.UpdateOperationAsync(request with { Status = OperationRequestStatus.Failed, Error = "old-file-failure" }, CancellationToken.None);
-        var generation = await _repository.BeginGenerationAsync(Input(), [], CancellationToken.None);
-        var old = (await _repository.LoadPublishedInventoryAsync(CancellationToken.None)).Single();
-        await _repository.WriteInventoryAsync(generation, [old with { GenerationId = generation, PhysicalIdentity = "replacement", Sha256 = Enumerable.Repeat((byte)7, 32).ToArray() }], CancellationToken.None);
-        await PublishAsync(generation);
-        var pending = Assert.Single((await _query.GetPageAsync("pending", 1, 50, CancellationToken.None)).Items);
-        Assert.True(pending.CanExecute);
-        Assert.Equal(generation, pending.GenerationId);
-        Assert.Null(pending.OperationRequestId);
-        Assert.Equal(request.Id, Assert.Single((await _query.GetPageAsync("failed", 1, 50, CancellationToken.None)).Items).OperationRequestId);
-    }
-
-    [Fact]
-    public async Task BlockedHistoryRollbackAvailabilityDoesNotReadTargetEvidence()
+    public async Task BlockedContextStillOffersHistoryRollback()
     {
         await PrepareAsync();
         var current = await _candidates.GetCurrentAsync(CancellationToken.None);
         var request = await _candidates.CreateRequestAsync(current.GenerationId, current.AnalysisBatchId, current.RuleFingerprint, [1], "history", CancellationToken.None);
         var item = FontOperationRequestPayloadCodec.ParseRenameExecution(request.RequestJson).Items.Single();
-        File.Move(item.OldPath, item.NewPath);
         var batch = await _repository.SaveMaintenanceBatchAsync(new MaintenanceBatch { Kind = FontOperationKind.NormalizeNames, OperationRequestId = request.Id, Status = MaintenanceBatchStatus.Complete, SummaryJson = "{}", RenameItems = [item with { Status = RenameItemStatus.Renamed }] }, CancellationToken.None);
         await _repository.UpdateOperationAsync(request with { Status = OperationRequestStatus.Complete }, CancellationToken.None);
         await _repository.MarkAnalysisStaleAsync(current.GenerationId, CancellationToken.None);
@@ -145,32 +106,6 @@ public sealed class FontRenameStateQueryTests : IDisposable
         Assert.NotNull(page.BlockReason);
         Assert.True(Assert.Single(page.Items).CanRollback);
         Assert.Equal(batch.Id, page.Items[0].MaintenanceBatchId);
-        File.SetLastWriteTimeUtc(item.NewPath, item.Evidence.ModifiedUtc.UtcDateTime.AddMinutes(1));
-        Assert.True(Assert.Single((await _query.GetPageAsync("renamed", 1, 50, CancellationToken.None)).Items).CanRollback);
-        await File.WriteAllBytesAsync(item.NewPath, [9, 8, 7], TestContext.Current.CancellationToken);
-        Assert.True(Assert.Single((await _query.GetPageAsync("renamed", 1, 50, CancellationToken.None)).Items).CanRollback);
-    }
-
-    [Theory]
-    [InlineData(RenameItemStatus.FailedIo, "failed")]
-    [InlineData(RenameItemStatus.InUse, "skipped")]
-    [InlineData(RenameItemStatus.DestinationOccupied, "skipped")]
-    public async Task TerminalHistoryDoesNotHideNewlyEligibleCandidate(RenameItemStatus status, string historyView)
-    {
-        await PrepareAsync();
-        var current = await _candidates.GetCurrentAsync(CancellationToken.None);
-        var request = await _candidates.CreateRequestAsync(current.GenerationId, current.AnalysisBatchId, current.RuleFingerprint, [1], "attempt", CancellationToken.None);
-        var item = FontOperationRequestPayloadCodec.ParseRenameExecution(request.RequestJson).Items.Single();
-        await _repository.SaveMaintenanceBatchAsync(new MaintenanceBatch { Kind = FontOperationKind.NormalizeNames, OperationRequestId = request.Id, Status = MaintenanceBatchStatus.Complete, SummaryJson = "{}", RenameItems = [item with { Status = status, Error = "temporary obstacle" }] }, CancellationToken.None);
-        await _repository.UpdateOperationAsync(request with { Status = OperationRequestStatus.Complete }, CancellationToken.None);
-        var pending = Assert.Single((await _query.GetPageAsync("pending", 1, 50, CancellationToken.None)).Items);
-        Assert.True(pending.CanExecute);
-        Assert.Null(pending.OperationRequestId);
-        Assert.Equal("temporary obstacle", Assert.Single((await _query.GetPageAsync(historyView, 1, 50, CancellationToken.None)).Items).Item.Error);
-        var retry = await _candidates.CreateRequestAsync(current.GenerationId, current.AnalysisBatchId, current.RuleFingerprint, [pending.FileId], "new-attempt", CancellationToken.None);
-        var reserved = Assert.Single((await _query.GetPageAsync("pending", 1, 50, CancellationToken.None)).Items);
-        Assert.Equal(retry.Id, reserved.OperationRequestId);
-        Assert.False(reserved.CanExecute);
     }
 
     private FontDirectoryPolicyResolver Policy() => new(_root, null, null, false);

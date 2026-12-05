@@ -122,13 +122,16 @@ public sealed class FontRenameCandidateServiceTests : IDisposable
     {
         var service = await PrepareAsync();
         _rules = _rules with { FileNameTemplate = "{unknown}" };
-        _duringProbe = () => throw new NotSupportedException("Invalid rules reached file checks");
+        // A throwing probe would also end in Failed, so count probes instead of trapping them.
+        var probes = 0;
+        _duringProbe = () => probes++;
         var analysis = (await _repository.GetLatestCompleteAnalysisAsync(CancellationToken.None))!;
         var prepared = await service.PrepareForPublicationAsync(analysis with { Id = 0 }, CancellationToken.None);
         Assert.Equal(FontRenameCandidateGenerationStatus.Failed, prepared.State.Status);
         Assert.NotNull(prepared.State.Error);
-        Assert.Contains("Invalid", prepared.State.Error, StringComparison.OrdinalIgnoreCase);
         Assert.Empty(prepared.Items);
+        Assert.Equal(0, probes);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.GetCurrentAsync(CancellationToken.None));
     }
 
     private async Task<FontRenameSnapshot> PersistCurrentAsync(FontRenameCandidateService service)
@@ -240,17 +243,6 @@ public sealed class FontRenameCandidateServiceTests : IDisposable
     public async Task OldEvidenceVersionCannotAuthorizeMoves()
     {
         var service = await PrepareAsync(evidenceVersion: 1);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => service.GetCurrentAsync(CancellationToken.None));
-    }
-
-    [Theory]
-    [InlineData("{unknown}", 2)]
-    [InlineData("{name}", 1)]
-    public async Task InvalidRulesNeverReachPhysicalPlanning(string expression, int version)
-    {
-        var service = await PrepareAsync();
-        _rules = new(expression, "", false, version);
-        _duringProbe = () => throw new NotSupportedException("Invalid rules reached physical planning");
         await Assert.ThrowsAsync<InvalidOperationException>(() => service.GetCurrentAsync(CancellationToken.None));
     }
 

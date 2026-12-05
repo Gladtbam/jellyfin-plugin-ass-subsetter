@@ -7,12 +7,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
 using Jellyfin.Plugin.AssSubsetter.Core;
-using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 using Jellyfin.Plugin.AssSubsetter.Models;
-using Jellyfin.Plugin.AssSubsetter.Services;
 using Jellyfin.Plugin.AssSubsetter.Tests.Services;
-using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Persistence;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -62,14 +59,24 @@ public sealed class AssProcessorTests : IDisposable
     [Fact]
     public async Task GenerateSubsetFontAsync_ShouldCatchCancellation()
     {
-        using var cts = new CancellationTokenSource();
-        await cts.CancelAsync();
+        var token = TestContext.Current.CancellationToken;
+        var inputAss = Path.Join(_tempDataPath, "cancelled-write.ass");
+        var outputAss = Path.Join(_tempDataPath, "cancelled-write.out.ass");
+        await File.WriteAllTextAsync(inputAss, OneFontDocument, token);
+        await File.WriteAllTextAsync(outputAss, "old-cache", token);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+        // The request is cancelled while its only font is looked up, after which the subtitle could still be written.
+        var processor = CreateProcessor(async (_, _, _) =>
+        {
+            await cancellation.CancelAsync();
+            return null;
+        });
 
-        // Pass invalid paths; it should return false due to cancellation before doing anything major,
-        // or during the first async wait if any.
-        var result = await _assProcessor.GenerateSubsetFontAsync("dummy_input.ass", "dummy_output.ass", cts.Token);
+        var result = await processor.GenerateSubsetFontAsync(inputAss, outputAss, cancellation.Token);
 
         Assert.False(result);
+        Assert.Equal("old-cache", await File.ReadAllTextAsync(outputAss, token));
+        Assert.Empty(Directory.GetFiles(_tempDataPath, "*.partial.ass"));
     }
 
     [Fact]
@@ -90,12 +97,27 @@ public sealed class AssProcessorTests : IDisposable
     [Fact]
     public async Task GenerateSubsetArtifactAsync_ShouldReturnNull_WhenCancelled()
     {
-        using var cts = new CancellationTokenSource();
-        await cts.CancelAsync();
+        var token = TestContext.Current.CancellationToken;
+        var inputAss = Path.Join(_tempDataPath, "cancelled-fonts.ass");
+        const string Content = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,FirstFont,20\nStyle: Sign,SecondFont,20\n"
+            + "[Events]\nFormat: Layer, Start, End, Style, Text\n"
+            + "Dialogue: 0,0:00:00.00,0:00:01.00,Default,A\n"
+            + "Dialogue: 0,0:00:00.00,0:00:01.00,Sign,B";
+        await File.WriteAllTextAsync(inputAss, Content, token);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var requested = new List<string>();
+        var processor = CreateProcessor(async (descriptor, _, _) =>
+        {
+            requested.Add(descriptor.FontName);
+            await cancellation.CancelAsync();
+            return null;
+        });
 
-        var result = await _assProcessor.GenerateSubsetArtifactAsync("dummy_input.ass", cts.Token);
+        var result = await processor.GenerateSubsetArtifactAsync(inputAss, cancellation.Token);
 
+        // Cancelled between fonts, the remaining font is not looked up and no partial artifact is returned.
         Assert.Null(result);
+        Assert.Single(requested);
     }
 
     [Fact]
@@ -200,28 +222,11 @@ public sealed class AssProcessorTests : IDisposable
         }
     }
 
-    [Fact]
-    public async Task GenerateSubsetArtifactAsync_ShouldNotAccessRepositoryWhenRuntimeSnapshotIsCold()
-    {
-        var inputAss = Path.Join(_tempDataPath, "cold-snapshot.ass");
-        const string Content = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,MissingFont,20\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Default,Hello";
-        await File.WriteAllTextAsync(inputAss, Content, TestContext.Current.CancellationToken);
-        var repository = new InMemoryFontRepository();
-        using var scanner = new FontInventoryScanner(
-            repository,
-            () => new FontDirectoryPolicyResolver(null, null, null, includePlatformDefaults: false),
-            new PathPhysicalFileIdentityProvider(),
-            NullLogger<FontInventoryScanner>.Instance);
-        using var library = new RuntimeFontLibrary(repository, scanner, new FontMaintenanceCoordinator());
-        var processor = new AssProcessor(() => _config, library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
+    private const string OneFontDocument = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,ExampleFont,20\n"
+        + "[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Default,Hello";
 
-        var result = await processor.GenerateSubsetArtifactAsync(inputAss, TestContext.Current.CancellationToken);
-
-        Assert.NotNull(result);
-        Assert.Empty(result.Fonts);
-        Assert.Equal(0, repository.InitializeCallCount);
-        Assert.Equal(0, repository.RuntimeSnapshotLoadCallCount);
-    }
+    private AssProcessor CreateProcessor(Func<FontDescriptor, IReadOnlyCollection<uint>, CancellationToken, Task<FontFileLease?>> acquireFont)
+        => new(() => _config, acquireFont, () => "PREFIX", new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
 
     public void Dispose()
     {

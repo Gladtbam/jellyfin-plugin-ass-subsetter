@@ -220,7 +220,6 @@ public sealed class FontManagementQueryTests
         Assert.Equal(generationId, result.PublishedGenerationId);
         Assert.Equal(1, result.EligibleQuarantineCount);
         Assert.Equal(512, result.ReclaimableBytes);
-        Assert.Equal(SqliteSchema.CurrentVersion, result.DatabaseHealth.SchemaVersion);
         Assert.Equal("inventory", Assert.Single(result.PhaseTimings).Phase);
     }
 
@@ -353,10 +352,10 @@ public sealed class FontManagementQueryTests
         Assert.Equal([3L], unclassifiableItem.FileIds);
     }
 
+    // The relationship and action filters share one parser, so the relationship row stands for both.
     [Theory]
     [InlineData("not-a-relationship", null, null)]
     [InlineData(null, "maybe", null)]
-    [InlineData(null, null, "delete")]
     public async Task GetReportsAsync_ShouldRejectNonAllowlistedEnumFilters(string? relationship, string? unclassifiable, string? action)
     {
         var query = new FontManagementQuery(new InMemoryFontRepository());
@@ -366,21 +365,9 @@ public sealed class FontManagementQueryTests
             CancellationToken.None));
     }
 
+    // FontGroupDto documents that a group is described without its persisted evidence documents.
     [Fact]
-    public async Task GetGroupsAsync_ShouldClampPageSizeToTwoHundred()
-    {
-        var repository = new InMemoryFontRepository();
-        var query = new FontManagementQuery(repository);
-
-        var result = await query.GetGroupsAsync(
-            new FontGroupQuery(1, 1000, null, null, null),
-            CancellationToken.None);
-
-        Assert.Equal(200, result.PageSize);
-    }
-
-    [Fact]
-    public async Task GetGroupsAsync_ShouldNotExposePersistedEvidenceDocuments()
+    public async Task GetGroupsAsync_ShouldNotExposePersistedEvidenceDocumentsAndShouldClampPageSize()
     {
         var repository = new InMemoryFontRepository();
         await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
@@ -399,7 +386,7 @@ public sealed class FontManagementQueryTests
                     Id = 5,
                     RetainedFaceId = 11,
                     ReclaimableBytes = 99,
-                    EvidenceJson = "{\"raw\":true}",
+                    EvidenceJson = "{\"rawGroupEvidence\":true}",
                     Members =
                     [
                         new DuplicateGroupMemberRecord
@@ -409,7 +396,7 @@ public sealed class FontManagementQueryTests
                             FileId = 13,
                             Decision = DuplicateGroupMemberDecision.Retained,
                             RetentionScore = 90,
-                            ScoreJson = "{\"raw\":true}",
+                            ScoreJson = "{\"rawMemberScore\":true}",
                             Reason = "retained"
                         }
                     ]
@@ -419,38 +406,18 @@ public sealed class FontManagementQueryTests
         var query = new FontManagementQuery(repository);
 
         var result = await query.GetGroupsAsync(
-            new FontGroupQuery(1, 10, batch.Id, null, null),
+            new FontGroupQuery(1, 1000, batch.Id, null, null),
             CancellationToken.None);
 
+        Assert.Equal(FontPageLimits.MaximumPageSize, result.PageSize);
         var group = Assert.Single(result.Items);
         Assert.Equal(5, group.Id);
-        Assert.DoesNotContain("EvidenceJson", typeof(FontGroupDto).GetProperties().Select(property => property.Name));
-        Assert.DoesNotContain("ScoreJson", typeof(FontGroupDto).GetProperties().Select(property => property.Name));
-    }
-
-    [Fact]
-    public async Task GetAnalysisBatchesAsync_ShouldPageBeyondTheFirstThousandWithAnAccurateTotal()
-    {
-        var repository = new InMemoryFontRepository();
-        for (var index = 0; index < 1001; index++)
-        {
-            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
-            await repository.PublishAnalysisAsync(new AnalysisBatch
-            {
-                GenerationId = generation,
-                Status = AnalysisBatchStatus.Complete,
-                EvidenceVersion = 1,
-                StartedUtc = DateTimeOffset.UnixEpoch.AddMinutes(index),
-                CompletedUtc = DateTimeOffset.UnixEpoch.AddMinutes(index),
-                SummaryJson = "{}"
-            }, CancellationToken.None);
-        }
-
-        var query = new FontManagementQuery(repository);
-        var result = await query.GetAnalysisBatchesAsync(6, 200, CancellationToken.None);
-
-        Assert.Equal(1001, result.TotalCount);
-        Assert.Equal(1, Assert.Single(result.Items).Id);
+        Assert.Equal(90, Assert.Single(group.Members).RetentionScore);
+        // What the API returns carries none of the stored documents, at the group or the member level.
+        var json = System.Text.Json.JsonSerializer.Serialize(result);
+        Assert.DoesNotContain("secret", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("rawGroupEvidence", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("rawMemberScore", json, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -82,7 +82,11 @@ public sealed class NativeFontFileSystemTests : IDisposable
     [Fact]
     public void MoveRestoreFileWithoutOverwrite_ShouldPromoteThroughHardLinkWhenNoReplaceRenameIsUnsupported()
     {
-        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS()) return;
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
+        {
+            Assert.Skip("The hard-link fallback for a missing no-replace rename exists only on Linux and macOS.");
+        }
+
         var source = Path.Join(_root, "restore.stage");
         var destination = Path.Join(_root, "恢复字体.ttf");
         File.WriteAllBytes(source, [1, 2, 3, 4]);
@@ -100,7 +104,11 @@ public sealed class NativeFontFileSystemTests : IDisposable
     [Fact]
     public void MoveRestoreFileWithoutOverwrite_ShouldKeepTheOccupiedDestinationInFallback()
     {
-        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS()) return;
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
+        {
+            Assert.Skip("The hard-link fallback for a missing no-replace rename exists only on Linux and macOS.");
+        }
+
         var source = Path.Join(_root, "restore.stage");
         var destination = Path.Join(_root, "occupied.ttf");
         File.WriteAllBytes(source, [1]);

@@ -6,7 +6,6 @@ using Jellyfin.Plugin.AssSubsetter.ScheduledTasks;
 using Jellyfin.Plugin.AssSubsetter.Services;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Persistence;
 using Jellyfin.Plugin.AssSubsetter.Tests.ScheduledTasks;
-using Jellyfin.Plugin.AssSubsetter.Tests.Services;
 using MediaBrowser.Model.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -53,13 +52,14 @@ public sealed class FontOperationRequestSchedulerTests
         });
         var processed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var prematureCalls = 0;
+        // Nothing signals the scheduler here, so only its timed recheck of the blocked queue can find the registered task.
         using var scheduler = CreateScheduler(repository, manager.Object, () => false, async (kind, token) =>
         {
             if (Volatile.Read(ref workers).Length == 0) Interlocked.Increment(ref prematureCalls);
             var result = await executor.ExecutePendingOperationAsync(kind, new Progress<double>(), token);
             processed.TrySetResult();
             return result;
-        });
+        }, retryDelay: TimeSpan.FromMilliseconds(50));
         await scheduler.StartAsync(CancellationToken.None);
         await registrationChecked.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.False(processed.Task.IsCompleted);
@@ -202,32 +202,6 @@ public sealed class FontOperationRequestSchedulerTests
         await scheduler.StopAsync(token);
     }
 
-    [Fact]
-    public async Task StartupRecoveryPersistsAnalysisWithoutCallingTheUnregisteredTaskQueue()
-    {
-        var repository = new InMemoryFontRepository();
-        var normalizer = new Mock<IFontFilenameNormalizationExecutor>();
-        normalizer.Setup(item => item.ReconcileAsync(It.IsAny<CancellationToken>())).Returns(async (CancellationToken token) =>
-        {
-            Assert.Equal(1, repository.InitializeCallCount);
-            Assert.Equal(0, repository.RuntimeSnapshotLoadCallCount);
-            await new FontOperationRequestStore(repository, TimeProvider.System).CreateTaskAsync(FontOperationKind.Analyze, "rename-refresh:startup", token);
-        });
-        var coordinator = new FontMaintenanceCoordinator();
-        using var libraryFixture = new RuntimeFontLibraryFixture(repository, coordinator);
-        var library = libraryFixture.Library;
-        var readiness = new FontCatalogReadiness();
-        using var recovery = RuntimeFontLibraryFixture.CreateStartupService(library, repository,
-            new FileRenameManifestStore(Path.Combine(Path.GetTempPath(), "ass-startup-" + Guid.NewGuid().ToString("N"))),
-            new InMemoryQuarantineManifestStore(), coordinator, readiness, normalizer: normalizer.Object);
-        await recovery.StartAsync(CancellationToken.None);
-        Assert.True(await readiness.WaitAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
-        Assert.Equal(1, repository.RuntimeSnapshotLoadCallCount);
-        var request = Assert.Single(repository.OperationRequests);
-        Assert.Equal(FontOperationKind.Analyze, request.Kind);
-        Assert.Equal(OperationRequestStatus.Pending, request.Status);
-    }
-
     private static Task<OperationRequest> CreateRequest(InMemoryFontRepository repository, FontOperationKind kind, string key)
         => repository.CreateOperationRequestAsync(new OperationRequest { Kind = kind, IdempotencyKey = key, RequestJson = "{}" }, CancellationToken.None);
 
@@ -239,8 +213,10 @@ public sealed class FontOperationRequestSchedulerTests
             (request, _) => Task.FromResult(new MaintenanceBatch { Id = 1, OperationRequestId = request.Id, Kind = request.Kind, Status = MaintenanceBatchStatus.Complete, SummaryJson = "{}" }),
             (_, _) => Task.FromResult(0), (batch, _, _) => Task.FromResult(batch with { Id = 1 }));
 
-    private static FontOperationRequestScheduler CreateScheduler(InMemoryFontRepository repository, ITaskManager manager, Func<bool> isBusy, Func<FontOperationKind, CancellationToken, Task<FontTaskExecutionResult>> execute)
-        => new(repository, manager, isBusy, execute, NullLogger<FontOperationRequestScheduler>.Instance);
+    private static FontOperationRequestScheduler CreateScheduler(InMemoryFontRepository repository, ITaskManager manager, Func<bool> isBusy, Func<FontOperationKind, CancellationToken, Task<FontTaskExecutionResult>> execute, TimeSpan? retryDelay = null)
+        => retryDelay is null
+            ? new(repository, manager, isBusy, execute, NullLogger<FontOperationRequestScheduler>.Instance)
+            : new(repository, manager, isBusy, execute, NullLogger<FontOperationRequestScheduler>.Instance, null, retryDelay.Value);
 
     private static Mock<ITaskManager> Manager(IFontMaintenanceTaskExecutor executor)
     {

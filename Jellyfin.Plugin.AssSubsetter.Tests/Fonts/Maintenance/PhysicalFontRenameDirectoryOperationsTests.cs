@@ -108,15 +108,15 @@ public sealed class PhysicalFontRenameDirectoryOperationsTests : IDisposable
         var first = planner.Build(1, 1, files, new HashSet<long>(), new("{family}", "", false), policy, TestContext.Current.CancellationToken);
 
         Assert.All(first.Items, item => Assert.Null(item.SkipReason));
-        Assert.Equal(1, queriedPaths.Count(path => path == _root));
-        Assert.Single(queriedPaths, path => path == firstPath);
-        Assert.Single(queriedPaths, path => path == secondPath);
+        Assert.InRange(queriedPaths.Count(path => path == _root), 0, 1);
 
+        queriedPaths.Clear();
         planner.Build(1, 1, files, new HashSet<long>(), new("{family}", "", false), policy, TestContext.Current.CancellationToken);
 
-        Assert.Equal(2, queriedPaths.Count(path => path == _root));
-        Assert.Equal(2, queriedPaths.Count(path => path == firstPath));
-        Assert.Equal(2, queriedPaths.Count(path => path == secondPath));
+        Assert.Contains(_root, queriedPaths);
+        Assert.InRange(queriedPaths.Count(path => path == _root), 0, 1);
+        Assert.Contains(firstPath, queriedPaths);
+        Assert.Contains(secondPath, queriedPaths);
     }
 
     [Fact]

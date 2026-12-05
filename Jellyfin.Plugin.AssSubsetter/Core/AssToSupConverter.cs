@@ -318,8 +318,16 @@ public partial class AssToSupConverter : IDisposable
     /// <summary>
     ///     Composes all ASS_Image layers into an RGBA bitmap covering only the clipped subtitle region.
     /// </summary>
+    /// <param name="firstImage">The first image of the libass image list.</param>
+    /// <param name="width">The frame width that clips the layers.</param>
+    /// <param name="height">The frame height that clips the layers.</param>
+    /// <param name="canvas">The reusable RGBA buffer the region is composed into.</param>
+    /// <param name="cropX">The left edge of the composed region.</param>
+    /// <param name="cropY">The top edge of the composed region.</param>
+    /// <param name="cropW">The width of the composed region.</param>
+    /// <param name="cropH">The height of the composed region.</param>
     /// <returns>The byte length of the composed region at the start of <paramref name="canvas"/>, grown as needed.</returns>
-    private static int ComposeFrame(
+    internal static int ComposeFrame(
         nint firstImage,
         int width,
         int height,
@@ -499,7 +507,9 @@ public partial class AssToSupConverter : IDisposable
     /// <summary>
     ///     Parses ASS dialogue events to extract timing information.
     /// </summary>
-    private static List<AssEvent> ParseAssEvents(string assFilePath)
+    /// <param name="assFilePath">The ASS file to read.</param>
+    /// <returns>The dialogue events in file order.</returns>
+    internal static List<AssEvent> ParseAssEvents(string assFilePath)
         => ParseArtifactEvents(File.ReadAllText(assFilePath));
 
     private static List<AssEvent> ParseArtifactEvents(string assContent)
@@ -619,5 +629,5 @@ public partial class AssToSupConverter : IDisposable
     /// <summary>
     ///     Represents a parsed ASS dialogue event with timing information.
     /// </summary>
-    private sealed record AssEvent(long StartMs, long EndMs, bool HasAnimation);
+    internal sealed record AssEvent(long StartMs, long EndMs, bool HasAnimation);
 }

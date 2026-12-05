@@ -255,19 +255,20 @@ public sealed class FontManagementControllerTests
         dispatcher.Verify(item => item.Signal(), Times.Exactly(2));
     }
 
+    // FontNamingTemplateTests covers which templates are valid; the action only passes their errors through
+    // beside the canonical default, format version and field catalog, and saves nothing.
     [Fact]
-    public async Task ValidationReturnsCanonicalDefaultWithoutMutation()
+    public void ValidationReturnsTemplateErrorsWithCanonicalCatalogWithoutMutation()
     {
         var repository = new InMemoryFontRepository();
-        var manager = new Mock<IFontOperationRequestDispatcher>();
+        var manager = new Mock<IFontOperationRequestDispatcher>(MockBehavior.Strict);
         var controller = CreateController(repository, manager.Object);
-        var invalid = controller.ValidateNamingRules(new FontNamingRules("{unknown}", "", false));
-        Assert.NotEmpty(invalid.Errors);
-        Assert.Equal(FontNamingRules.DefaultFileNameTemplate, invalid.DefaultFileNameTemplate);
-        var valid = controller.ValidateNamingRules(new FontNamingRules("{fullName}", "{family}", true));
-        Assert.Empty(valid.Errors);
+        var result = controller.ValidateNamingRules(new FontNamingRules("{unknown}", "", false, 1));
+        Assert.NotEmpty(result.Errors);
+        Assert.Equal(FontNamingRules.DefaultFileNameTemplate, result.DefaultFileNameTemplate);
+        Assert.Equal(FontNamingRules.CurrentFormatVersion, result.FormatVersion);
+        Assert.Equal(FontNamingFieldCatalog.Fields, result.Fields);
         Assert.Empty(repository.OperationRequests);
-        manager.VerifyNoOtherCalls();
     }
 
     [Fact]
@@ -287,21 +288,6 @@ public sealed class FontManagementControllerTests
         Assert.IsType<NotFoundResult>((await controller.GetRenameDirectoriesAsync(other.Id, CancellationToken.None)).Result);
     }
 
-    [Theory]
-    [InlineData("{family}", 2)]
-    [InlineData("{resolvedName}{styleSuffix}{collectionSuffix}", 1)]
-    [InlineData("{isCollection}", 2)]
-    public void ValidationAlwaysReturnsCanonicalCatalog(string template, int version)
-    {
-        var rules = new FontNamingRules(template, "", false, version);
-        var result = CreateController(new InMemoryFontRepository(), Mock.Of<IFontOperationRequestDispatcher>()).ValidateNamingRules(rules);
-        Assert.Equal(2, result.FormatVersion);
-        Assert.Equal(FontNamingRules.DefaultFileNameTemplate, result.DefaultFileNameTemplate);
-        Assert.Equal(FontNamingFieldCatalog.Fields, result.Fields);
-        Assert.Equal(template, rules.FileNameTemplate);
-        Assert.Equal(version, rules.FormatVersion);
-        Assert.Equal(template == "{family}", result.Errors.Count == 0);
-    }
     private static FontManagementController CreateController(InMemoryFontRepository repository, IFontOperationRequestDispatcher taskManager, IFontRestoreRequestDispatcher? restoreDispatcher = null, Func<FontNamingRules>? rules = null, FontRenameCandidateRefreshQueue? queue = null)
     {
         var requestStore = new FontOperationRequestStore(repository, TimeProvider.System);
