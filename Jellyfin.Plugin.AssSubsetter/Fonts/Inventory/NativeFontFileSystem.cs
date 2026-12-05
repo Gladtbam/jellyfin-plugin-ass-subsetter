@@ -11,6 +11,11 @@ internal static class NativeFontFileSystem
     internal const int AtFileDescriptorCurrentWorkingDirectory = -100;
     internal const uint StatxBasicStats = 0x000007ff;
 
+    // EEXIST has the same value on Linux and macOS.
+    private const int UnixFileExists = 17;
+    private const uint LinuxRenameNoReplace = 1;
+    private const uint MacRenameExclusive = 4;
+
     internal static string? GetFileSystemIdentity(string path)
     {
         try
@@ -32,6 +37,12 @@ internal static class NativeFontFileSystem
                         ? $"unix:{information._deviceMajor:x8}:{information._deviceMinor:x8}:{information._mountId:x16}"
                         : null;
             }
+
+            if (OperatingSystem.IsMacOS())
+            {
+                // Every mounted macOS volume, including each APFS volume in a container, has its own st_dev.
+                return MacStat(path, out var information) == 0 ? $"mac:{information._device:x8}" : null;
+            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or DllNotFoundException or EntryPointNotFoundException)
         {
@@ -48,9 +59,9 @@ internal static class NativeFontFileSystem
             return CreateDirectory(path, nint.Zero) ? true : Marshal.GetLastWin32Error() == 183 && Directory.Exists(path) ? false : null;
         }
 
-        if (OperatingSystem.IsLinux())
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
         {
-            return Mkdir(path, 0x1ff) == 0 ? true : Marshal.GetLastWin32Error() == 17 && Directory.Exists(path) ? false : null;
+            return Mkdir(path, 0x1ff) == 0 ? true : Marshal.GetLastWin32Error() == UnixFileExists && Directory.Exists(path) ? false : null;
         }
 
         return null;
@@ -62,7 +73,9 @@ internal static class NativeFontFileSystem
         {
             var moved = OperatingSystem.IsWindows()
                 ? MoveFileEx(source, destination, 0)
-                : OperatingSystem.IsLinux() && RenameAt2(AtFileDescriptorCurrentWorkingDirectory, source, AtFileDescriptorCurrentWorkingDirectory, destination, 1) == 0;
+                : OperatingSystem.IsLinux()
+                    ? RenameAt2(AtFileDescriptorCurrentWorkingDirectory, source, AtFileDescriptorCurrentWorkingDirectory, destination, LinuxRenameNoReplace) == 0
+                    : OperatingSystem.IsMacOS() && RenameX(source, destination, MacRenameExclusive) == 0;
             if (!moved)
             {
                 throw new IOException("Atomic no-overwrite font move failed.", new Win32Exception(Marshal.GetLastWin32Error()));
@@ -75,14 +88,16 @@ internal static class NativeFontFileSystem
     }
 
     internal static void MoveRestoreFileWithoutOverwrite(string source, string destination)
+        => MoveRestoreFileWithoutOverwrite(source, destination, MoveFileAtomically);
+
+    internal static void MoveRestoreFileWithoutOverwrite(string source, string destination, Action<string, string> moveFileAtomically)
     {
+        ArgumentNullException.ThrowIfNull(moveFileAtomically);
         try
         {
-            MoveFileAtomically(source, destination);
+            moveFileAtomically(source, destination);
         }
-        catch (IOException exception) when (OperatingSystem.IsLinux()
-            && (exception.InnerException is Win32Exception { NativeErrorCode: 22 or 38 or 95 }
-                or EntryPointNotFoundException))
+        catch (IOException exception) when (IsNoReplaceRenameUnsupported(exception.InnerException))
         {
             // link() creates the destination atomically and rejects occupied paths and cross-volume moves.
             // Keep both links if unlink fails; the durable Restoring intent reconciles that state.
@@ -98,6 +113,24 @@ internal static class NativeFontFileSystem
         }
     }
 
+    // Errors meaning the filesystem or C library cannot do a no-replace rename, not that the move itself is invalid.
+    // Linux: EINVAL, ENOSYS, EOPNOTSUPP. macOS: EINVAL, ENOTSUP, ENOSYS, EOPNOTSUPP.
+    // EEXIST and EXDEV are not listed; link() would fail with them as well.
+    private static bool IsNoReplaceRenameUnsupported(Exception? error) => error switch
+    {
+        EntryPointNotFoundException => OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(),
+        Win32Exception { NativeErrorCode: var code } when OperatingSystem.IsLinux() => code is 22 or 38 or 95,
+        Win32Exception { NativeErrorCode: var code } when OperatingSystem.IsMacOS() => code is 22 or 45 or 78 or 102,
+        _ => false,
+    };
+
+    // Intel macOS keeps the legacy 32-bit-inode struct behind plain "stat"; the 144-byte layout is "stat$INODE64".
+    // Apple silicon only has the 64-bit-inode layout, exported as plain "stat".
+    internal static int MacStat(string path, out MacStatBuffer buffer)
+        => RuntimeInformation.ProcessArchitecture == Architecture.X64
+            ? MacStatInode64(path, out buffer)
+            : MacStatNative(path, out buffer);
+
     [DllImport("libc", EntryPoint = "link", SetLastError = true)]
     private static extern int Link([MarshalAs(UnmanagedType.LPUTF8Str)] string source, [MarshalAs(UnmanagedType.LPUTF8Str)] string destination);
 
@@ -111,12 +144,21 @@ internal static class NativeFontFileSystem
     [DllImport("libc", EntryPoint = "renameat2", SetLastError = true)]
     private static extern int RenameAt2(int sourceDirectory, [MarshalAs(UnmanagedType.LPUTF8Str)] string source, int targetDirectory, [MarshalAs(UnmanagedType.LPUTF8Str)] string destination, uint flags);
 
+    [DllImport("libc", EntryPoint = "renamex_np", SetLastError = true)]
+    private static extern int RenameX([MarshalAs(UnmanagedType.LPUTF8Str)] string source, [MarshalAs(UnmanagedType.LPUTF8Str)] string destination, uint flags);
+
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool GetFileInformationByHandle(SafeFileHandle file, out ByHandleFileInformation information);
 
     [DllImport("libc", EntryPoint = "statx", SetLastError = true)]
     internal static extern int Statx(int directoryFileDescriptor, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags, uint mask, out StatxBuffer buffer);
+
+    [DllImport("libc", EntryPoint = "stat$INODE64", SetLastError = true)]
+    private static extern int MacStatInode64([MarshalAs(UnmanagedType.LPUTF8Str)] string path, out MacStatBuffer buffer);
+
+    [DllImport("libc", EntryPoint = "stat", SetLastError = true)]
+    private static extern int MacStatNative([MarshalAs(UnmanagedType.LPUTF8Str)] string path, out MacStatBuffer buffer);
 
     [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeFileHandle CreateFile(string fileName, uint access, FileShare share, nint security, uint creation, uint flags, nint template);
@@ -164,5 +206,19 @@ internal static class NativeFontFileSystem
 
         [FieldOffset(144)]
         public ulong _mountId;
+    }
+
+    // macOS 64-bit-inode struct stat (same on arm64 and x86_64): st_dev int32 at 0, st_nlink uint16 at 6, st_ino uint64 at 8.
+    [StructLayout(LayoutKind.Explicit, Size = 144)]
+    internal struct MacStatBuffer
+    {
+        [FieldOffset(0)]
+        public uint _device;
+
+        [FieldOffset(6)]
+        public ushort _numberOfLinks;
+
+        [FieldOffset(8)]
+        public ulong _inode;
     }
 }

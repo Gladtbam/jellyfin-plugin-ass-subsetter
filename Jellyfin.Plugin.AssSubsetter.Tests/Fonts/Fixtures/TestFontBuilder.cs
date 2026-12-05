@@ -7,6 +7,7 @@ internal sealed class TestFontBuilder
 {
     private readonly SortedDictionary<string, byte[]> _tables = new(StringComparer.Ordinal);
     private int _tablePadding;
+    private uint _scalerType = 0x00010000;
 
     public static TestFontBuilder Sfnt() => new();
 
@@ -26,7 +27,13 @@ internal sealed class TestFontBuilder
 
     public TestFontBuilder WithNames(params (ushort NameId, string Value)[] names)
     {
-        byte[][] encoded = [.. names.Select(name => Encoding.BigEndianUnicode.GetBytes(name.Value))];
+        return WithNameRecords([.. names.Select(name => ((ushort)3, (ushort)1, (ushort)0x0409, name.NameId, name.Value))]);
+    }
+
+    /// <summary>Writes name records in the given order; Mac-platform (1) values are Latin-1, all others UTF-16BE.</summary>
+    public TestFontBuilder WithNameRecords(params (ushort PlatformId, ushort EncodingId, ushort LanguageId, ushort NameId, string Value)[] names)
+    {
+        byte[][] encoded = [.. names.Select(name => name.PlatformId == 1 ? Encoding.Latin1.GetBytes(name.Value) : Encoding.BigEndianUnicode.GetBytes(name.Value))];
         var recordsLength = checked(names.Length * 12);
         var stringOffset = checked(6 + recordsLength);
         var data = new byte[checked(stringOffset + encoded.Sum(value => value.Length))];
@@ -36,9 +43,9 @@ internal sealed class TestFontBuilder
         for (var index = 0; index < names.Length; index++)
         {
             var recordOffset = 6 + (index * 12);
-            BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(recordOffset, 2), 3);
-            BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(recordOffset + 2, 2), 1);
-            BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(recordOffset + 4, 2), 0x0409);
+            BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(recordOffset, 2), names[index].PlatformId);
+            BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(recordOffset + 2, 2), names[index].EncodingId);
+            BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(recordOffset + 4, 2), names[index].LanguageId);
             BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(recordOffset + 6, 2), names[index].NameId);
             BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(recordOffset + 8, 2), checked((ushort)encoded[index].Length));
             BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(recordOffset + 10, 2), checked((ushort)relativeOffset));
@@ -157,6 +164,12 @@ internal sealed class TestFontBuilder
         return this;
     }
 
+    public TestFontBuilder WithScalerType(uint scalerType)
+    {
+        _scalerType = scalerType;
+        return this;
+    }
+
     public TestFontBuilder PadTablesBy(int bytes)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(bytes);
@@ -175,7 +188,7 @@ internal sealed class TestFontBuilder
         }
 
         var result = new byte[length];
-        BinaryPrimitives.WriteUInt32BigEndian(result.AsSpan(0, 4), 0x00010000);
+        BinaryPrimitives.WriteUInt32BigEndian(result.AsSpan(0, 4), _scalerType);
         BinaryPrimitives.WriteUInt16BigEndian(result.AsSpan(4, 2), checked((ushort)_tables.Count));
         var recordOffset = 12;
         var tableOffset = dataOffset;
