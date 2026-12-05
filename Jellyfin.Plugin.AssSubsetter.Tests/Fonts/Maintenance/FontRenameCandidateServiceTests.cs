@@ -310,7 +310,7 @@ public sealed class FontRenameCandidateServiceTests : IDisposable
         var files = new List<FontFileRecord> { file with { GenerationId = generation } };
         if (includeSecondFile)
         {
-            files.Add(FontNamingTestData.File(Path.Combine(_root, "other.ttf"), FontNamingTestData.Face(names: [(1, "Other")])) with { Id = 2, GenerationId = generation });
+            files.Add(FontNamingTestData.File(Path.Combine(_root, "second.ttf"), FontNamingTestData.Face(names: [(1, "Other")])) with { Id = 2, GenerationId = generation });
         }
 
         for (var index = 0; index < files.Count; index++)

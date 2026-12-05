@@ -306,6 +306,7 @@ public sealed class FontRenamePlannerTests : IDisposable
     [Fact]
     public void CaseOnlyTargetIsNotAlreadyNormalized()
     {
+        CaseOnlyRenameSupport.SkipWhereUnsupported();
         var source = Source(Path.Combine(_root, "APARAJITA-BOLD.TTF"));
         var result = Build([source], new(FontNamingRules.DefaultFileNameTemplate, "", false)).Items.Single();
         Assert.Null(result.SkipReason);

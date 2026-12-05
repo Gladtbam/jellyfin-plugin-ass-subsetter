@@ -173,6 +173,7 @@ public class FontFilenameNormalizerTests
     [Fact]
     public async Task ReconcileAsync_ShouldRecoverCaseOnlyTemporaryHopAfterCrash()
     {
+        CaseOnlyRenameSupport.SkipWhereUnsupported();
         await using var fixture = await RenameFixture.CreateAsync();
         var source = await fixture.AddAsync(1, "example-regular-v2.003.TTF");
         await fixture.PublishAsync([source]);

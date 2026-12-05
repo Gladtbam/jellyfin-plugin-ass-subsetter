@@ -87,8 +87,8 @@ public sealed class PhysicalFontRenameDirectoryOperationsTests : IDisposable
     public void PreviewReusesTargetFilesystemEvidenceOnlyWithinOneCalculation()
     {
         Directory.CreateDirectory(_root);
-        var firstPath = Path.Combine(_root, "first.ttf");
-        var secondPath = Path.Combine(_root, "second.ttf");
+        var firstPath = Path.Combine(_root, "one.ttf");
+        var secondPath = Path.Combine(_root, "two.ttf");
         File.WriteAllText(firstPath, "first");
         File.WriteAllText(secondPath, "second");
         var queriedPaths = new List<string>();
