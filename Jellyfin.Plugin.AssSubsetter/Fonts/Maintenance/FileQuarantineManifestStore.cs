@@ -3,19 +3,33 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 
-/// <summary>Stores recovery manifests atomically under a fixed plugin-internal quarantine root.</summary>
+/// <summary>Stores recovery manifests under a fixed plugin-internal quarantine root with an append-only journal of item states.</summary>
+/// <remarks>
+///     A batch's manifest is written once, when the batch is created; a later save appends only the items whose state
+///     changed, so a batch's files grow with its transitions instead of with its size times its transitions. Manifests that
+///     earlier versions rewrote on every save load unchanged. The journal names the SHA-256 of the manifest it extends, so a
+///     manifest rewritten without it, as an earlier version would after a downgrade, makes it stale instead of letting it
+///     undo newer states; the next save starts it again. Saves must not run concurrently; the maintenance executor runs one
+///     operation at a time. Loads may run at any time.
+/// </remarks>
 public sealed class FileQuarantineManifestStore : IQuarantineManifestStore
 {
+    private const string ManifestFileName = "manifest.json";
+    private const string JournalFileName = "journal.jsonl";
     private static readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+    private static readonly JsonSerializerOptions _lineOptions = new(JsonSerializerDefaults.Web) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     private readonly string _manifestRoot;
     private readonly string _quarantineRoot;
+    private Stored? _written;
 
     /// <summary>Initializes a new instance of the <see cref="FileQuarantineManifestStore"/> class.</summary>
     /// <param name="root">The fixed plugin-internal quarantine root.</param>
@@ -35,18 +49,205 @@ public sealed class FileQuarantineManifestStore : IQuarantineManifestStore
         _quarantineRoot = Path.GetFullPath(quarantineRoot);
     }
 
-    /// <summary>Atomically writes the complete manifest to its generated batch path.</summary>
-    /// <param name="manifest">The complete manifest.</param>
-    /// <param name="cancellationToken">A token that cancels before atomic promotion.</param>
+    /// <summary>Durably records the complete manifest at its generated batch path, writing only the item states that changed.</summary>
+    /// <param name="manifest">The complete manifest. Once a batch is stored, only item states may change.</param>
+    /// <param name="cancellationToken">A token that cancels before anything is written.</param>
     /// <returns>A task representing durable persistence.</returns>
     public async Task SaveAsync(QuarantineManifest manifest, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(manifest);
-        var manifestDirectory = ManifestBatchDirectory(manifest.BatchId);
+        var directory = ManifestBatchDirectory(manifest.BatchId);
+        var manifestPath = Path.Combine(directory, ManifestFileName);
+        var journalPath = Path.Combine(directory, JournalFileName);
+        var written = _written;
+        if (written is null
+            || written.Manifest.BatchId != manifest.BatchId
+            || FileLength(manifestPath) != written.ManifestLength
+            || FileLength(journalPath) != written.JournalLength)
+        {
+            // Another store instance, an earlier version or an interrupted append changed the files after this store last wrote them.
+            written = await LoadBatchAsync(manifestPath, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (written is null)
+        {
+            ValidateGeneratedItemPaths(manifest, QuarantineBatchDirectory(manifest.BatchId));
+            Directory.CreateDirectory(directory);
+            _written = null;
+            _written = await WriteNewAsync(manifestPath, journalPath, manifest, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var changes = Changes(written.Manifest, manifest);
+        if (changes.Count == 0)
+        {
+            // Nothing durable changed; keeping the caller's copy lets the next save skip the items it shares.
+            _written = written with { Manifest = manifest };
+            return;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        _written = null;
+        var length = await AppendAsync(journalPath, written, changes).ConfigureAwait(false);
+        _written = written with { Manifest = manifest, JournalLength = length };
+    }
+
+    /// <summary>Loads and validates every manifest stored at a generated batch path, with its journaled item states applied.</summary>
+    /// <param name="cancellationToken">A token that cancels enumeration.</param>
+    /// <returns>The valid manifests ordered by batch identifier.</returns>
+    public async Task<IReadOnlyList<QuarantineManifest>> LoadAllAsync(CancellationToken cancellationToken)
+    {
+        if (!Directory.Exists(_manifestRoot))
+        {
+            return [];
+        }
+
+        var manifests = new List<QuarantineManifest>();
+        foreach (var path in Directory.EnumerateFiles(_manifestRoot, ManifestFileName, SearchOption.AllDirectories))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var stored = await LoadBatchAsync(path, cancellationToken).ConfigureAwait(false);
+            if (stored is not null)
+            {
+                manifests.Add(stored.Manifest);
+            }
+        }
+
+        return [.. manifests.OrderBy(manifest => manifest.BatchId)];
+    }
+
+    private async Task<Stored?> LoadBatchAsync(string manifestPath, CancellationToken cancellationToken)
+    {
+        byte[] bytes;
+        try
+        {
+            // Sharing deletion lets a save replace a manifest that a load is reading.
+            bytes = await ReadAsync(manifestPath, FileShare.Read | FileShare.Delete, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+
+        var manifest = JsonSerializer.Deserialize<QuarantineManifest>(bytes, _jsonOptions);
+        if (manifest is null
+            || !string.Equals(Path.GetFullPath(manifestPath), Path.Combine(ManifestBatchDirectory(manifest.BatchId), ManifestFileName), FontPathComparison.Comparison))
+        {
+            return null;
+        }
+
         ValidateGeneratedItemPaths(manifest, QuarantineBatchDirectory(manifest.BatchId));
-        Directory.CreateDirectory(manifestDirectory);
-        var finalPath = Path.Combine(manifestDirectory, "manifest.json");
-        var temporaryPath = Path.Combine(manifestDirectory, "manifest.tmp");
+        var sha256 = Convert.ToHexString(SHA256.HashData(bytes));
+        var journalPath = Path.Combine(Path.GetDirectoryName(manifestPath)!, JournalFileName);
+        var (states, journalLength) = await ReadJournalAsync(journalPath, sha256, manifest, cancellationToken).ConfigureAwait(false);
+        if (states.Count > 0)
+        {
+            QuarantineManifestItem[] items = [.. manifest.Items];
+            foreach (var state in states)
+            {
+                items[state.Index] = items[state.Index] with
+                {
+                    Status = state.Status,
+                    QuarantinedUtc = state.QuarantinedUtc,
+                    ExpiresUtc = state.ExpiresUtc,
+                    RestoredUtc = state.RestoredUtc,
+                    Error = state.Error
+                };
+            }
+
+            manifest = manifest with { Items = items };
+        }
+
+        return new(manifest, bytes.Length, sha256, journalLength);
+    }
+
+    private static async Task<(List<ItemState> States, long Length)> ReadJournalAsync(
+        string path,
+        string manifestSha256,
+        QuarantineManifest manifest,
+        CancellationToken cancellationToken)
+    {
+        byte[] bytes;
+        try
+        {
+            // Loads may run while a save appends, so the file stays open for writing and the unfinished line is skipped.
+            bytes = await ReadAsync(path, FileShare.ReadWrite | FileShare.Delete, cancellationToken).ConfigureAwait(false);
+        }
+        catch (FileNotFoundException)
+        {
+            return ([], 0);
+        }
+
+        var states = new List<ItemState>();
+        var complete = 0;
+        while (true)
+        {
+            var end = Array.IndexOf(bytes, (byte)'\n', complete);
+            if (end < 0)
+            {
+                break;
+            }
+
+            JournalLine? line;
+            try
+            {
+                line = JsonSerializer.Deserialize<JournalLine>(bytes.AsSpan(complete, end - complete), _lineOptions);
+            }
+            catch (JsonException) when (Array.IndexOf(bytes, (byte)'\n', end + 1) < 0)
+            {
+                // Only the last line can be an append a crash cut short, and the save that wrote it never returned.
+                break;
+            }
+            catch (JsonException exception)
+            {
+                throw new InvalidDataException("A quarantine journal line is unreadable.", exception);
+            }
+
+            if (complete == 0)
+            {
+                if (line?.ManifestSha256 is null || line.Items is not null)
+                {
+                    throw new InvalidDataException("A quarantine journal does not name the manifest it extends.");
+                }
+
+                if (!string.Equals(line.ManifestSha256, manifestSha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    // The manifest was rewritten after this journal began, so the manifest already holds the latest states.
+                    return ([], 0);
+                }
+            }
+            else
+            {
+                if (line?.Items is null || line.ManifestSha256 is not null)
+                {
+                    throw new InvalidDataException("A quarantine journal entry is incomplete.");
+                }
+
+                foreach (var state in line.Items)
+                {
+                    if (state.Index < 0
+                        || state.Index >= manifest.Items.Count
+                        || manifest.Items[state.Index].FileId != state.FileId
+                        || !Enum.IsDefined(state.Status))
+                    {
+                        throw new InvalidDataException("A quarantine journal entry does not match its manifest.");
+                    }
+                }
+
+                states.AddRange(line.Items);
+            }
+
+            complete = end + 1;
+        }
+
+        return (states, complete);
+    }
+
+    private static async Task<Stored> WriteNewAsync(string manifestPath, string journalPath, QuarantineManifest manifest, CancellationToken cancellationToken)
+    {
+        // A journal left without its manifest belongs to no stored batch.
+        File.Delete(journalPath);
+        var temporaryPath = Path.ChangeExtension(manifestPath, ".tmp");
         var json = JsonSerializer.SerializeToUtf8Bytes(manifest, _jsonOptions);
         try
         {
@@ -65,7 +266,7 @@ public sealed class FileQuarantineManifestStore : IQuarantineManifestStore
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            File.Move(temporaryPath, finalPath, overwrite: true);
+            File.Move(temporaryPath, manifestPath, overwrite: true);
         }
         finally
         {
@@ -74,51 +275,110 @@ public sealed class FileQuarantineManifestStore : IQuarantineManifestStore
                 File.Delete(temporaryPath);
             }
         }
+
+        return new(manifest, json.Length, Convert.ToHexString(SHA256.HashData(json)), 0);
     }
 
-    /// <summary>Loads and validates every manifest stored at a generated batch path.</summary>
-    /// <param name="cancellationToken">A token that cancels enumeration.</param>
-    /// <returns>The valid manifests ordered by batch identifier.</returns>
-    public async Task<IReadOnlyList<QuarantineManifest>> LoadAllAsync(CancellationToken cancellationToken)
+    private static async Task<long> AppendAsync(string path, Stored written, List<ItemState> changes)
     {
-        if (!Directory.Exists(_manifestRoot))
+        var entry = Line(new JournalLine { Items = changes });
+        var append = written.JournalLength == 0 ? [.. Line(new JournalLine { ManifestSha256 = written.ManifestSha256 }), .. entry] : entry;
+        var stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read | FileShare.Delete, 4096, FileOptions.Asynchronous);
+        await using (stream.ConfigureAwait(false))
         {
-            return [];
+            // Drops an unfinished line that an interrupted append left, or a journal that a rewritten manifest made stale.
+            stream.SetLength(written.JournalLength);
+            stream.Position = written.JournalLength;
+            await stream.WriteAsync(append, CancellationToken.None).ConfigureAwait(false);
+            await stream.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+            RandomAccess.FlushToDisk(stream.SafeFileHandle);
         }
 
-        var manifests = new List<QuarantineManifest>();
-        foreach (var path in Directory.EnumerateFiles(_manifestRoot, "manifest.json", SearchOption.AllDirectories))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var stream = new FileStream(
-                path,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.Read,
-                64 * 1024,
-                FileOptions.Asynchronous | FileOptions.SequentialScan);
-            await using var streamScope = stream.ConfigureAwait(false);
-            var manifest = await JsonSerializer.DeserializeAsync<QuarantineManifest>(
-                stream,
-                _jsonOptions,
-                cancellationToken).ConfigureAwait(false);
-            if (manifest is null)
-            {
-                continue;
-            }
-
-            var manifestDirectory = ManifestBatchDirectory(manifest.BatchId);
-            if (!string.Equals(Path.GetFullPath(path), Path.Combine(manifestDirectory, "manifest.json"), FontPathComparison.Comparison))
-            {
-                continue;
-            }
-
-            ValidateGeneratedItemPaths(manifest, QuarantineBatchDirectory(manifest.BatchId));
-            manifests.Add(manifest);
-        }
-
-        return [.. manifests.OrderBy(manifest => manifest.BatchId)];
+        return written.JournalLength + append.Length;
     }
+
+    private static byte[] Line(JournalLine line) => [.. JsonSerializer.SerializeToUtf8Bytes(line, _lineOptions), (byte)'\n'];
+
+    private static async Task<byte[]> ReadAsync(string path, FileShare share, CancellationToken cancellationToken)
+    {
+        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, share, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        await using (stream.ConfigureAwait(false))
+        {
+            using var buffer = new MemoryStream();
+            await stream.CopyToAsync(buffer, cancellationToken).ConfigureAwait(false);
+            return buffer.ToArray();
+        }
+    }
+
+    private static long FileLength(string path)
+    {
+        var info = new FileInfo(path);
+        return info.Exists ? info.Length : 0;
+    }
+
+    // Returns the item states that changed, after checking that nothing else did. Items shared with the earlier copy are
+    // skipped, so a save costs in proportion to its changes.
+    private static List<ItemState> Changes(QuarantineManifest previous, QuarantineManifest current)
+    {
+        if (previous with { Items = current.Items } != current || previous.Items.Count != current.Items.Count)
+        {
+            throw new InvalidOperationException("A stored quarantine manifest can change only its item states.");
+        }
+
+        var changes = new List<ItemState>();
+        for (var index = 0; index < current.Items.Count; index++)
+        {
+            var before = previous.Items[index];
+            var after = current.Items[index];
+            if (ReferenceEquals(before, after))
+            {
+                continue;
+            }
+
+            if (!SameEvidence(before, after))
+            {
+                throw new InvalidOperationException("A stored quarantine manifest can change only its item states.");
+            }
+
+            var state = State(index, after);
+            if (state != State(index, before))
+            {
+                changes.Add(state);
+            }
+        }
+
+        return changes;
+    }
+
+    private static bool SameEvidence(QuarantineManifestItem before, QuarantineManifestItem after)
+    {
+        // Record equality compares the remaining fields, including any added later; memory and lists compare by content.
+        var scalars = before with
+        {
+            Sha256 = after.Sha256,
+            Replacements = after.Replacements,
+            FaceReplacementProofs = after.FaceReplacementProofs,
+            Status = after.Status,
+            QuarantinedUtc = after.QuarantinedUtc,
+            ExpiresUtc = after.ExpiresUtc,
+            RestoredUtc = after.RestoredUtc,
+            Error = after.Error
+        };
+        return scalars == after
+            && before.Sha256.Span.SequenceEqual(after.Sha256.Span)
+            && SameReplacements(before.Replacements, after.Replacements)
+            && (ReferenceEquals(before.FaceReplacementProofs, after.FaceReplacementProofs)
+                || before.FaceReplacementProofs.SequenceEqual(after.FaceReplacementProofs));
+    }
+
+    private static bool SameReplacements(IReadOnlyList<QuarantineReplacementEvidence> before, IReadOnlyList<QuarantineReplacementEvidence> after)
+        => ReferenceEquals(before, after)
+            || (before.Count == after.Count
+                && before.Zip(after).All(pair => pair.First with { Sha256 = pair.Second.Sha256 } == pair.Second
+                    && pair.First.Sha256.Span.SequenceEqual(pair.Second.Sha256.Span)));
+
+    private static ItemState State(int index, QuarantineManifestItem item)
+        => new(index, item.FileId, item.Status, item.QuarantinedUtc, item.ExpiresUtc, item.RestoredUtc, item.Error);
 
     private static void ValidateGeneratedItemPaths(QuarantineManifest manifest, string batchDirectory)
     {
@@ -146,5 +406,26 @@ public sealed class FileQuarantineManifestStore : IQuarantineManifestStore
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batchId);
         return Path.Combine(_quarantineRoot, batchId.ToString("D20", CultureInfo.InvariantCulture));
+    }
+
+    /// <summary>A batch as stored: its latest manifest, and the stored file lengths and manifest digest that identify it.</summary>
+    private sealed record Stored(QuarantineManifest Manifest, long ManifestLength, string ManifestSha256, long JournalLength);
+
+    /// <summary>One item's durable state at its manifest position.</summary>
+    private sealed record ItemState(
+        int Index,
+        long FileId,
+        QuarantineItemStatus Status,
+        DateTimeOffset? QuarantinedUtc,
+        DateTimeOffset? ExpiresUtc,
+        DateTimeOffset? RestoredUtc,
+        string? Error);
+
+    /// <summary>A journal line: the first names the manifest the journal extends, and each later one holds the states one save changed.</summary>
+    private sealed record JournalLine
+    {
+        public string? ManifestSha256 { get; init; }
+
+        public IReadOnlyList<ItemState>? Items { get; init; }
     }
 }

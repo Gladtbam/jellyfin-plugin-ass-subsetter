@@ -8,6 +8,8 @@ namespace Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Maintenance;
 
 public sealed class FileQuarantineManifestStoreTests
 {
+    private static readonly JsonSerializerOptions _manifestJson = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+
     [Theory]
     [InlineData(1, 2)]
     [InlineData(2, 1)]
@@ -148,9 +150,336 @@ public sealed class FileQuarantineManifestStoreTests
         }
     }
 
-    private static QuarantineManifest Manifest(string root)
+    [Fact]
+    public async Task SaveAsync_ShouldWriteOnlyWhatChanged()
+    {
+        Assert.Equal(await TransitionGrowthAsync(2), await TransitionGrowthAsync(40));
+    }
+
+    [Fact]
+    public async Task SaveAsync_ShouldKeepEveryItemStateThroughAnotherStore()
+    {
+        var root = TemporaryRoot();
+        try
+        {
+            var token = TestContext.Current.CancellationToken;
+            var store = new FileQuarantineManifestStore(root);
+            var manifest = Manifest(root, 3);
+            await store.SaveAsync(manifest, token);
+            var written = await File.ReadAllBytesAsync(ManifestPath(root), token);
+            var quarantinedUtc = DateTimeOffset.UnixEpoch.AddDays(2);
+            manifest = WithItem(manifest, 0, item => item with { Status = QuarantineItemStatus.Staged });
+            await store.SaveAsync(manifest, token);
+            manifest = WithItem(manifest, 2, item => item with { Status = QuarantineItemStatus.FailedIo, Error = "io-failure: locked" });
+            await store.SaveAsync(manifest, token);
+            manifest = WithItem(manifest, 0, item => item with { Status = QuarantineItemStatus.Quarantined, QuarantinedUtc = quarantinedUtc, ExpiresUtc = quarantinedUtc.AddDays(30) });
+            await store.SaveAsync(manifest, token);
+
+            // A store that did not write the batch continues it, and a copy with the same evidence and states adds nothing.
+            var other = new FileQuarantineManifestStore(root);
+            var loaded = Assert.Single(await other.LoadAllAsync(token));
+            AssertStates(manifest, loaded);
+            var size = StoredSize(root);
+            await other.SaveAsync(loaded, token);
+            Assert.Equal(size, StoredSize(root));
+            manifest = WithItem(manifest, 0, item => item with { Status = QuarantineItemStatus.Restored, RestoredUtc = quarantinedUtc.AddDays(1) });
+            await other.SaveAsync(manifest, token);
+
+            AssertStates(manifest, Assert.Single(await new FileQuarantineManifestStore(root).LoadAllAsync(token)));
+            Assert.Equal(written, await File.ReadAllBytesAsync(ManifestPath(root), token));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task UnfinishedAppend_ShouldBeIgnoredAndReplacedByTheNextSave(bool firstAppend, bool endsLine)
+    {
+        var root = TemporaryRoot();
+        try
+        {
+            var token = TestContext.Current.CancellationToken;
+            var store = new FileQuarantineManifestStore(root);
+            var manifest = Manifest(root, 2);
+            await store.SaveAsync(manifest, token);
+            if (!firstAppend)
+            {
+                manifest = WithItem(manifest, 0, item => item with { Status = QuarantineItemStatus.Staged });
+                await store.SaveAsync(manifest, token);
+            }
+
+            const string Unfinished = "{\"items\":[{\"index\":1,\"fileId\":43,\"status\":7,\"err";
+            await File.AppendAllTextAsync(JournalPath(root), endsLine ? Unfinished + "\n" : Unfinished, token);
+            AssertStates(manifest, Assert.Single(await store.LoadAllAsync(token)));
+
+            manifest = WithItem(manifest, 1, item => item with { Status = QuarantineItemStatus.Staged });
+            await store.SaveAsync(manifest, token);
+
+            AssertStates(manifest, Assert.Single(await new FileQuarantineManifestStore(root).LoadAllAsync(token)));
+            Assert.DoesNotContain(Unfinished, await File.ReadAllTextAsync(JournalPath(root), token), StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task LoadAllAsync_ShouldRejectAnUnreadableEntryBeforeLaterOnes()
+    {
+        var root = TemporaryRoot();
+        try
+        {
+            var token = TestContext.Current.CancellationToken;
+            var store = new FileQuarantineManifestStore(root);
+            var manifest = Manifest(root, 2);
+            await store.SaveAsync(manifest, token);
+            await store.SaveAsync(WithItem(manifest, 0, item => item with { Status = QuarantineItemStatus.Staged }), token);
+            await store.SaveAsync(WithItem(manifest, 1, item => item with { Status = QuarantineItemStatus.Staged }), token);
+            var lines = await File.ReadAllLinesAsync(JournalPath(root), token);
+            Assert.Equal(3, lines.Length);
+            lines[1] = lines[1][..^4];
+            await File.WriteAllLinesAsync(JournalPath(root), lines, token);
+
+            await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAllAsync(token));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("{\"items\":[{\"index\":2,\"fileId\":44,\"status\":1}]}")]
+    [InlineData("{\"items\":[{\"index\":-1,\"fileId\":42,\"status\":1}]}")]
+    [InlineData("{\"items\":[{\"index\":1,\"fileId\":42,\"status\":1}]}")]
+    [InlineData("{\"items\":[{\"index\":0,\"fileId\":42,\"status\":99}]}")]
+    [InlineData("{}")]
+    [InlineData("{\"manifestSha256\":\"00\"}")]
+    public async Task LoadAllAsync_ShouldRejectAnEntryThatDoesNotMatchTheManifest(string entry)
+    {
+        var root = TemporaryRoot();
+        try
+        {
+            var token = TestContext.Current.CancellationToken;
+            var store = new FileQuarantineManifestStore(root);
+            var manifest = Manifest(root, 2);
+            await store.SaveAsync(manifest, token);
+            await store.SaveAsync(WithItem(manifest, 0, item => item with { Status = QuarantineItemStatus.Staged }), token);
+            Assert.Single(await store.LoadAllAsync(token));
+            await File.AppendAllTextAsync(JournalPath(root), entry + "\n" + entry + "\n", token);
+
+            await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAllAsync(token));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task LoadAllAsync_ShouldRejectAJournalThatDoesNotNameItsManifest()
+    {
+        var root = TemporaryRoot();
+        try
+        {
+            var token = TestContext.Current.CancellationToken;
+            var store = new FileQuarantineManifestStore(root);
+            var manifest = Manifest(root, 2);
+            await store.SaveAsync(manifest, token);
+            await store.SaveAsync(WithItem(manifest, 0, item => item with { Status = QuarantineItemStatus.Staged }), token);
+            await store.SaveAsync(WithItem(manifest, 1, item => item with { Status = QuarantineItemStatus.Staged }), token);
+            var lines = await File.ReadAllLinesAsync(JournalPath(root), token);
+            await File.WriteAllTextAsync(JournalPath(root), lines[1] + "\n" + lines[2] + "\n", token);
+
+            await Assert.ThrowsAsync<InvalidDataException>(() => store.LoadAllAsync(token));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ManifestRewrittenWithoutTheJournal_ShouldKeepItsStatesAndRestartTheJournal()
+    {
+        var root = TemporaryRoot();
+        try
+        {
+            var token = TestContext.Current.CancellationToken;
+            var store = new FileQuarantineManifestStore(root);
+            var manifest = Manifest(root, 2);
+            await store.SaveAsync(manifest, token);
+            var quarantinedUtc = DateTimeOffset.UnixEpoch.AddDays(2);
+            manifest = WithItem(manifest, 0, item => item with { Status = QuarantineItemStatus.Quarantined, QuarantinedUtc = quarantinedUtc, ExpiresUtc = quarantinedUtc.AddDays(30) });
+            await store.SaveAsync(manifest, token);
+
+            // An earlier version reads the manifest without the journal and rewrites it whole with what it did next.
+            var rewritten = WithItem(manifest, 0, item => item with { Status = QuarantineItemStatus.Restored, RestoredUtc = quarantinedUtc.AddDays(1) });
+            await File.WriteAllBytesAsync(ManifestPath(root), JsonSerializer.SerializeToUtf8Bytes(rewritten, _manifestJson), token);
+            AssertStates(rewritten, Assert.Single(await store.LoadAllAsync(token)));
+
+            rewritten = WithItem(rewritten, 1, item => item with { Status = QuarantineItemStatus.EvidenceDrift, Error = "drift" });
+            await store.SaveAsync(rewritten, token);
+
+            AssertStates(rewritten, Assert.Single(await new FileQuarantineManifestStore(root).LoadAllAsync(token)));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task JournalReplacedByAnOlderCopy_ShouldTakeTheNextSaveWhole()
+    {
+        var root = TemporaryRoot();
+        try
+        {
+            var token = TestContext.Current.CancellationToken;
+            var store = new FileQuarantineManifestStore(root);
+            var manifest = Manifest(root, 3);
+            await store.SaveAsync(manifest, token);
+            for (var index = 0; index < 3; index++)
+            {
+                manifest = WithItem(manifest, index, item => item with { Status = QuarantineItemStatus.Staged });
+                await store.SaveAsync(manifest, token);
+            }
+
+            // A backup restores the journal as it was two saves ago, behind the store that wrote the newer one.
+            var lines = await File.ReadAllLinesAsync(JournalPath(root), token);
+            await File.WriteAllTextAsync(JournalPath(root), lines[0] + "\n" + lines[1] + "\n", token);
+            manifest = WithItem(manifest, 0, item => item with { Status = QuarantineItemStatus.Promoted });
+            await store.SaveAsync(manifest, token);
+
+            AssertStates(manifest, Assert.Single(await new FileQuarantineManifestStore(root).LoadAllAsync(token)));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ManifestRemovedBehindTheStore_ShouldNotTakeItsOldJournal()
+    {
+        var root = TemporaryRoot();
+        try
+        {
+            var token = TestContext.Current.CancellationToken;
+            var store = new FileQuarantineManifestStore(root);
+            var manifest = Manifest(root, 2);
+            await store.SaveAsync(manifest, token);
+            await store.SaveAsync(WithItem(manifest, 0, item => item with { Status = QuarantineItemStatus.Staged }), token);
+            File.Delete(ManifestPath(root));
+
+            await store.SaveAsync(manifest, token);
+
+            AssertStates(manifest, Assert.Single(await new FileQuarantineManifestStore(root).LoadAllAsync(token)));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("request")]
+    [InlineData("count")]
+    [InlineData("source")]
+    [InlineData("sha256")]
+    [InlineData("replacement")]
+    [InlineData("proof")]
+    public async Task SaveAsync_ShouldRejectChangedEvidenceOfAStoredBatch(string change)
+    {
+        var root = TemporaryRoot();
+        try
+        {
+            var token = TestContext.Current.CancellationToken;
+            var store = new FileQuarantineManifestStore(root);
+            var manifest = Manifest(root, 2);
+            await store.SaveAsync(manifest, token);
+            var written = await File.ReadAllBytesAsync(ManifestPath(root), token);
+            var changed = change switch
+            {
+                "request" => manifest with { OperationRequestJson = "{\"batchId\":9,\"selectedFileIds\":[43]}" },
+                "count" => manifest with { Items = [manifest.Items[0]] },
+                "source" => WithItem(manifest, 1, item => item with { SourcePath = item.SourcePath + ".moved" }),
+                "sha256" => WithItem(manifest, 1, item => item with { Sha256 = Enumerable.Repeat((byte)1, 32).ToArray() }),
+                "replacement" => WithItem(manifest, 1, item => item with { Replacements = [item.Replacements[0] with { Sha256 = Enumerable.Repeat((byte)1, 32).ToArray() }] }),
+                _ => WithItem(manifest, 1, item => item with { FaceReplacementProofs = [item.FaceReplacementProofs[0] with { ReplacementFaceId = 99 }] })
+            };
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => store.SaveAsync(WithItem(changed, 0, item => item with { Status = QuarantineItemStatus.Staged }), token));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => new FileQuarantineManifestStore(root).SaveAsync(changed, token));
+
+            Assert.Equal(written, await File.ReadAllBytesAsync(ManifestPath(root), token));
+            Assert.False(File.Exists(JournalPath(root)));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static async Task<long> TransitionGrowthAsync(int count)
+    {
+        var root = TemporaryRoot();
+        try
+        {
+            var token = TestContext.Current.CancellationToken;
+            var store = new FileQuarantineManifestStore(root);
+            var manifest = Manifest(root, count);
+            await store.SaveAsync(manifest, token);
+            var written = await File.ReadAllBytesAsync(ManifestPath(root), token);
+            manifest = WithItem(manifest, 0, item => item with { Status = QuarantineItemStatus.Staged });
+            await store.SaveAsync(manifest, token);
+            var before = StoredSize(root);
+            manifest = WithItem(manifest, 1, item => item with { Status = QuarantineItemStatus.Staged });
+            await store.SaveAsync(manifest, token);
+            manifest = WithItem(manifest, 1, item => item with { Status = QuarantineItemStatus.Staged });
+            await store.SaveAsync(manifest, token);
+            Assert.Equal(written, await File.ReadAllBytesAsync(ManifestPath(root), token));
+            return StoredSize(root) - before;
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void AssertStates(QuarantineManifest expected, QuarantineManifest actual)
+    {
+        Assert.Equal(expected.Items.Count, actual.Items.Count);
+        Assert.Equal(
+            expected.Items.Select(item => (item.FileId, item.Status, item.QuarantinedUtc, item.ExpiresUtc, item.RestoredUtc, item.Error)),
+            actual.Items.Select(item => (item.FileId, item.Status, item.QuarantinedUtc, item.ExpiresUtc, item.RestoredUtc, item.Error)));
+    }
+
+    private static QuarantineManifest WithItem(QuarantineManifest manifest, int index, Func<QuarantineManifestItem, QuarantineManifestItem> change)
+    {
+        QuarantineManifestItem[] items = [.. manifest.Items];
+        items[index] = change(items[index]);
+        return manifest with { Items = items };
+    }
+
+    private static long StoredSize(string root)
+        => Directory.EnumerateFiles(Path.Combine(root, "00000000000000000007")).Sum(path => new FileInfo(path).Length);
+
+    private static string ManifestPath(string root) => Path.Combine(root, "00000000000000000007", "manifest.json");
+
+    private static string JournalPath(string root) => Path.Combine(root, "00000000000000000007", "journal.jsonl");
+
+    private static QuarantineManifest Manifest(string root, int count = 1)
     {
         var itemRoot = Path.Combine(root, "00000000000000000007", "items");
+        var fileIds = Enumerable.Range(42, count).Select(fileId => (long)fileId).ToArray();
         return new QuarantineManifest
         {
             Version = 2,
@@ -158,25 +487,25 @@ public sealed class FileQuarantineManifestStoreTests
             BatchId = 7,
             OperationRequestId = 8,
             OperationIdempotencyKey = "quarantine-request",
-            OperationRequestJson = "{\"batchId\":9,\"selectedFileIds\":[42]}",
+            OperationRequestJson = JsonSerializer.Serialize(new { batchId = 9, selectedFileIds = fileIds }),
             AnalysisBatchId = 9,
             CreatedUtc = DateTimeOffset.UnixEpoch,
             Items =
             [
-                new QuarantineManifestItem
+                .. fileIds.Select(fileId => new QuarantineManifestItem
                 {
-                    FileId = 42,
-                    SourcePath = Path.Combine(root, "..", "source.ttf"),
-                    SourcePhysicalIdentity = "source-identity",
-                    StagingPath = Path.Combine(itemRoot, "00000000000000000042.stage"),
-                    QuarantinePath = Path.Combine(itemRoot, "00000000000000000042.font"),
+                    FileId = fileId,
+                    SourcePath = Path.Combine(root, "..", fileId == 42 ? "source.ttf" : "source-" + fileId + ".ttf"),
+                    SourcePhysicalIdentity = "source-identity-" + fileId,
+                    StagingPath = Path.Combine(itemRoot, fileId.ToString("D20", System.Globalization.CultureInfo.InvariantCulture) + ".stage"),
+                    QuarantinePath = Path.Combine(itemRoot, fileId.ToString("D20", System.Globalization.CultureInfo.InvariantCulture) + ".font"),
                     Size = 3,
                     ModifiedUtc = DateTimeOffset.UnixEpoch,
                     Sha256 = new byte[32],
-                    Replacements = [],
-                    FaceReplacementProofs = [],
+                    Replacements = count == 1 ? [] : [new QuarantineReplacementEvidence(100 + fileId, Path.Combine(root, "..", "retained-" + fileId + ".ttf"), 3, new byte[32])],
+                    FaceReplacementProofs = count == 1 ? [] : [new QuarantineFaceReplacementProof(fileId * 10, fileId * 10 + 1, 100 + fileId, FontRelationshipKind.IdenticalFileHash, FontReplacementDirection.LeftReplacesRight, "TrueType")],
                     Status = QuarantineItemStatus.Pending
-                }
+                })
             ]
         };
     }

@@ -7,9 +7,9 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 /// <summary>Persists immutable recovery manifests beside quarantine contents.</summary>
 public interface IQuarantineManifestStore
 {
-    /// <summary>Writes the complete current manifest atomically.</summary>
+    /// <summary>Durably records the complete current manifest; a load returns it, or the state before it if the save did not finish.</summary>
     /// <param name="manifest">The complete manifest document.</param>
-    /// <param name="cancellationToken">A token that cancels before replacement.</param>
+    /// <param name="cancellationToken">A token that cancels before anything is written.</param>
     /// <returns>A task representing durable persistence.</returns>
     Task SaveAsync(QuarantineManifest manifest, CancellationToken cancellationToken);
 
