@@ -156,78 +156,92 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
     [Fact]
     public async Task GetOrGenerateSubtitleAsync_ShouldDedup_WhenCalledTwiceForSameItem()
     {
-        // Arrange — Use a mock so we can track calls to GetOrGenerateSupAsync
-        var mockCacheService = new Mock<SubtitleCacheService>(
-            (Func<PluginConfiguration>)(() => _config), null!, null!, _customCachePath, new NullLogger<SubtitleCacheService>());
-
-        // Make GetOrGenerateSupAsync block to simulate long-running conversion
-        mockCacheService.Protected()
-            .Setup<Task<string>>("GetOrGenerateSupAsync",
-                ItExpr.IsAny<Guid>(), ItExpr.IsAny<string>(), ItExpr.IsAny<int>(), ItExpr.IsAny<int>(), ItExpr.IsAny<CancellationToken>())
-            .Returns(async (Guid id, string path, int w, int h, CancellationToken ct) =>
+        var token = TestContext.Current.CancellationToken;
+        var itemId = Guid.NewGuid();
+        var sentinelId = Guid.NewGuid();
+        var itemCalls = 0;
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sentinelRan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var service = new Mock<SubtitleCacheService>(
+            (Func<PluginConfiguration>)(() => _config), null!, null!, _customCachePath, NullLogger<SubtitleCacheService>.Instance)
+        {
+            CallBase = true
+        };
+        using var lifetime = service.Object;
+        service.Protected().Setup<Task<string>>(
+            "GetOrGenerateSupAsync",
+            ItExpr.IsAny<Guid>(),
+            ItExpr.IsAny<string>(),
+            ItExpr.IsAny<int>(),
+            ItExpr.IsAny<int>(),
+            ItExpr.IsAny<CancellationToken>())
+            .Returns(async (Guid id, string path, int width, int height, CancellationToken cancellationToken) =>
             {
-                await Task.Delay(3000, ct);
+                if (id == sentinelId)
+                {
+                    sentinelRan.TrySetResult();
+                }
+                else if (Interlocked.Increment(ref itemCalls) == 1)
+                {
+                    // The first conversion holds one of the two workers until the service stops.
+                    firstStarted.TrySetResult();
+                    await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                }
+
                 return string.Empty;
             });
+        var source = Path.Join(_tempDataPath, "dedup_test.ass");
+        var sentinelSource = Path.Join(_tempDataPath, "dedup_sentinel.ass");
+        await File.WriteAllTextAsync(source, "source", token);
+        await File.WriteAllTextAsync(sentinelSource, "sentinel", token);
 
-        mockCacheService.CallBase = true;
+        await lifetime.GetOrGenerateSubtitleAsync(itemId, source, 1920, 1080, token);
+        await lifetime.GetOrGenerateSubtitleAsync(itemId, source, 1920, 1080, token);
+        await lifetime.GetOrGenerateSubtitleAsync(sentinelId, sentinelSource, 1920, 1080, token);
 
-        var itemId = Guid.NewGuid();
-        var originalAssPath = Path.Join(_tempDataPath, "dedup_test.ass");
-
-        using var cts = new CancellationTokenSource();
-
-        // Act — call GetOrGenerateSubtitleAsync twice rapidly (both should trigger background but dedup)
-        _ = mockCacheService.Object.GetOrGenerateSubtitleAsync(itemId, originalAssPath, 1920, 1080, cts.Token);
-        _ = mockCacheService.Object.GetOrGenerateSubtitleAsync(itemId, originalAssPath, 1920, 1080, cts.Token);
-
-        // Wait briefly for background task to start
-        await Task.Delay(300, TestContext.Current.CancellationToken);
-
-        // Cancel to clean up
-        await cts.CancelAsync();
-
-        // Assert — GetOrGenerateSupAsync should be called at most once (second call deduped)
-        mockCacheService.Protected().Verify(
-            "GetOrGenerateSupAsync",
-            Times.AtMostOnce(),
-            ItExpr.IsAny<Guid>(), ItExpr.IsAny<string>(), ItExpr.IsAny<int>(), ItExpr.IsAny<int>(), ItExpr.IsAny<CancellationToken>());
+        // Jobs leave the queue in order and only the other worker is free, so a duplicate queued ahead of the
+        // sentinel would have run before it.
+        await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        await sentinelRan.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        Assert.Equal(1, Volatile.Read(ref itemCalls));
     }
 
     [Fact]
     public async Task GetOrGenerateSubtitleAsync_ShouldAllowRetrigger_AfterCompletion()
     {
-        // Arrange
-        var mockCacheService = new Mock<SubtitleCacheService>(
-            (Func<PluginConfiguration>)(() => _config), null!, null!, _customCachePath, new NullLogger<SubtitleCacheService>());
-
-        var callCount = 0;
-        mockCacheService.Protected()
-            .Setup<Task<string>>("GetOrGenerateSupAsync",
-                ItExpr.IsAny<Guid>(), ItExpr.IsAny<string>(), ItExpr.IsAny<int>(), ItExpr.IsAny<int>(), ItExpr.IsAny<CancellationToken>())
-            .Returns(async (Guid id, string path, int w, int h, CancellationToken ct) =>
+        var token = TestContext.Current.CancellationToken;
+        using var calls = new SemaphoreSlim(0);
+        var service = new Mock<SubtitleCacheService>(
+            (Func<PluginConfiguration>)(() => _config), null!, null!, _customCachePath, NullLogger<SubtitleCacheService>.Instance)
+        {
+            CallBase = true
+        };
+        using var lifetime = service.Object;
+        service.Protected().Setup<Task<string>>(
+            "GetOrGenerateSupAsync",
+            ItExpr.IsAny<Guid>(),
+            ItExpr.IsAny<string>(),
+            ItExpr.IsAny<int>(),
+            ItExpr.IsAny<int>(),
+            ItExpr.IsAny<CancellationToken>())
+            .Returns(async (Guid id, string path, int width, int height, CancellationToken cancellationToken) =>
             {
-                Interlocked.Increment(ref callCount);
+                calls.Release();
                 await Task.Yield();
                 return string.Empty;
             });
-
-        mockCacheService.CallBase = true;
-
         var itemId = Guid.NewGuid();
-        var originalAssPath = Path.Join(_tempDataPath, "retrigger_test.ass");
+        var source = Path.Join(_tempDataPath, "retrigger_test.ass");
+        await File.WriteAllTextAsync(source, "source", token);
 
-        using var cts = new CancellationTokenSource();
+        await lifetime.GetOrGenerateSubtitleAsync(itemId, source, 1920, 1080, token);
+        Assert.True(await calls.WaitAsync(TimeSpan.FromSeconds(5), token));
+        await WaitUntilIdleAsync(lifetime);
 
-        // Act — trigger, wait for completion, trigger again
-        _ = mockCacheService.Object.GetOrGenerateSubtitleAsync(itemId, originalAssPath, 1920, 1080, cts.Token);
-        await Task.Delay(500, TestContext.Current.CancellationToken);
-
-        _ = mockCacheService.Object.GetOrGenerateSubtitleAsync(itemId, originalAssPath, 1920, 1080, cts.Token);
-        await Task.Delay(500, TestContext.Current.CancellationToken);
-
-        // Assert — should have been called twice (retrigger allowed after first completes)
-        Assert.True(callCount >= 2, $"Expected at least 2 calls, got {callCount}.");
+        await lifetime.GetOrGenerateSubtitleAsync(itemId, source, 1920, 1080, token);
+        Assert.True(await calls.WaitAsync(TimeSpan.FromSeconds(5), token));
+        await WaitUntilIdleAsync(lifetime);
+        Assert.Equal(0, calls.CurrentCount);
     }
 
     [Fact]
@@ -502,6 +516,17 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
                 It.IsAny<Func<It.IsAnyType, Exception?, string>>()),
             Times.AtLeastOnce());
         await lifetime.StopAsync(TestContext.Current.CancellationToken);
+    }
+
+    // A finished conversion releases its key just after it returns; wait for that before triggering it again.
+    private static async Task WaitUntilIdleAsync(SubtitleCacheService service)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        while (service.ActiveBackgroundConversionCount > 0)
+        {
+            await Task.Delay(1, timeout.Token);
+        }
     }
 
     public void Dispose()

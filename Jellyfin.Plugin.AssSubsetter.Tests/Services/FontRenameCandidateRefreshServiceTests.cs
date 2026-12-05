@@ -34,10 +34,12 @@ public sealed class FontRenameCandidateRefreshServiceTests
         dispatcher.Verify(item => item.Signal(), Times.AtLeast(2));
         await service.StopAsync(CancellationToken.None);
         Assert.True(disposed);
+
+        // The worker has exited, so nothing is left to act on a notification that arrives after stopping.
+        Assert.True(service.ExecuteTask!.IsCompleted);
         var requestId = latest.OperationRequestId;
         rules = rules with { FileNameTemplate = "{family}-after-stop" };
         changed();
-        await Task.Delay(50, TestContext.Current.CancellationToken);
         Assert.Equal(requestId, (await fixture.Repository.GetRenameCandidateContextAsync(currentRequirements, CancellationToken.None)).State!.OperationRequestId);
     }
 
