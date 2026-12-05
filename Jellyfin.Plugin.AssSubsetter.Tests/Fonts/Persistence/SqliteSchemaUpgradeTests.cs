@@ -114,7 +114,9 @@ public sealed class SqliteSchemaUpgradeTests : IDisposable
         await using var reader = await command.ExecuteReaderAsync(TestContext.Current.CancellationToken);
         while (await reader.ReadAsync(TestContext.Current.CancellationToken))
         {
-            rows.Add(string.Join('|', reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3)));
+            // SQLite stores each statement as written and ignores its line endings. EF writes Environment.NewLine,
+            // while the upgrade script and the version 8 fixture keep those of the checked-out source.
+            rows.Add(string.Join('|', reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3).ReplaceLineEndings("\n")));
         }
 
         rows.Add("user_version=" + await ScalarAsync(connection, "PRAGMA user_version;"));
