@@ -155,8 +155,10 @@ public partial class AssProcessor
             var fontPrefixMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var attachments = new List<SubsetFontAttachment>();
             var hasMissingFonts = false;
+            LoadedFontFile? loaded = null;
 
-            foreach (var kvp in usedChars)
+            // Variants of one family usually resolve to the same file, so taking them together lets one read serve them all.
+            foreach (var kvp in usedChars.GroupBy(pair => pair.Key.FontName, StringComparer.OrdinalIgnoreCase).SelectMany(group => group))
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
@@ -185,7 +187,8 @@ public partial class AssProcessor
                     _logger.LogDebug("[AssSubsetter] Subsetting font '{FontName}' from {Path} (Face {FaceIndex}) ({Count} characters)...", fontName, physicalPath, faceIndex, kvp.Value.Count);
                 }
 
-                var fontData = await File.ReadAllBytesAsync(physicalPath, cancellationToken).ConfigureAwait(false);
+                loaded = await LoadFontFileAsync(physicalPath, loaded, cancellationToken).ConfigureAwait(false);
+                var fontData = loaded.Data;
                 _validateFontDependency?.Invoke(desc, kvp.Value, lease, fontData);
                 var subsetData = HarfBuzzSubsetNative.SubsetFont(fontData, (uint)faceIndex, kvp.Value, _logger);
                 if (subsetData == null || subsetData.Length == 0)
@@ -455,4 +458,24 @@ public partial class AssProcessor
 
         return lines;
     }
+
+    /// <summary>Reads a leased font file, reusing the previous variant's bytes when it resolved to the same unchanged file.</summary>
+    /// <param name="path">The leased font path.</param>
+    /// <param name="previous">The file the previous variant read, if any.</param>
+    /// <param name="cancellationToken">Cancels the read.</param>
+    /// <returns>The file's bytes with the size and modification time seen before reading them.</returns>
+    private static async Task<LoadedFontFile> LoadFontFileAsync(string path, LoadedFontFile? previous, CancellationToken cancellationToken)
+    {
+        var info = new FileInfo(path);
+        var size = info.Length;
+        var modifiedUtc = info.LastWriteTimeUtc;
+        if (previous is not null && string.Equals(previous.Path, path, StringComparison.Ordinal) && previous.Size == size && previous.ModifiedUtc == modifiedUtc)
+        {
+            return previous;
+        }
+
+        return new LoadedFontFile(path, size, modifiedUtc, await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false));
+    }
+
+    private sealed record LoadedFontFile(string Path, long Size, DateTime ModifiedUtc, byte[] Data);
 }

@@ -14,6 +14,8 @@ internal sealed class SubtitleFontDependencyValidation : IDisposable
     private readonly Action _restore;
     private readonly HashSet<string> _observed = new(StringComparer.Ordinal);
     private bool _valid = true;
+    private byte[]? _hashedBytes;
+    private string _hash = string.Empty;
 
     internal SubtitleFontDependencyValidation(SubtitleFontDependencies expected, Action restore)
     {
@@ -30,7 +32,7 @@ internal sealed class SubtitleFontDependencyValidation : IDisposable
             ? "missing"
             : bytes is null
                 ? "unreadable"
-                : SubtitleFontDependencies.FaceIdentity(Convert.ToHexString(SHA256.HashData(bytes)), lease.FaceIndex);
+                : SubtitleFontDependencies.FaceIdentity(Hash(bytes), lease.FaceIndex);
         if (!_expected.Selections.TryGetValue(key, out var expected) || !StringComparer.Ordinal.Equals(identity, expected))
         {
             _valid = false;
@@ -42,4 +44,16 @@ internal sealed class SubtitleFontDependencyValidation : IDisposable
 
     /// <summary>Restores the enclosing font dependency validation scope.</summary>
     public void Dispose() => _restore();
+
+    // Variants that resolve to one file share its bytes, so the previous hash usually serves the next variant too.
+    private string Hash(byte[] bytes)
+    {
+        if (!ReferenceEquals(bytes, _hashedBytes))
+        {
+            _hash = Convert.ToHexString(SHA256.HashData(bytes));
+            _hashedBytes = bytes;
+        }
+
+        return _hash;
+    }
 }

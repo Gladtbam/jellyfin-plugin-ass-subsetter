@@ -146,6 +146,60 @@ public sealed class AssProcessorTests : IDisposable
         Assert.Empty(result.Fonts);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GenerateSubsetArtifactAsync_ShouldReadAFileOnceForVariantsThatShareIt(bool changeBetweenVariants)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var inputAss = Path.Join(_tempDataPath, "variants.ass");
+        // The bold request is parsed after another family, so it is not next to its regular variant in parse order.
+        const string Content = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,SharedFont,20\nStyle: Sign,OtherFont,20\n"
+            + "[Events]\nFormat: Layer, Start, End, Style, Text\n"
+            + "Dialogue: 0,0:00:00.00,0:00:01.00,Default,A\n"
+            + "Dialogue: 0,0:00:00.00,0:00:01.00,Sign,B\n"
+            + "Dialogue: 0,0:00:00.00,0:00:01.00,Default,{\\b1}C";
+        await File.WriteAllTextAsync(inputAss, Content, token);
+        var shared = Path.Join(_tempDataPath, "shared.ttf");
+        var other = Path.Join(_tempDataPath, "other.ttf");
+        await File.WriteAllBytesAsync(shared, [1, 2, 3], token);
+        await File.WriteAllBytesAsync(other, [4, 5, 6], token);
+        var sharedReads = new List<(FontDescriptor Descriptor, byte[] Bytes)>();
+        var processor = new AssProcessor(
+            () => _config,
+            async (descriptor, _, cancellationToken) =>
+            {
+                if (changeBetweenVariants && descriptor.IsBoldRequest)
+                {
+                    await File.WriteAllBytesAsync(shared, [7, 8, 9, 10], cancellationToken);
+                }
+
+                return new FontFileLease(descriptor.FontName == "SharedFont" ? shared : other, 0, () => ValueTask.CompletedTask);
+            },
+            () => "PREFIX",
+            new AssDocumentParser(),
+            NullLogger<AssProcessor>.Instance,
+            (descriptor, _, _, bytes) =>
+            {
+                if (descriptor.FontName == "SharedFont")
+                {
+                    sharedReads.Add((descriptor, bytes!));
+                }
+            });
+
+        await processor.GenerateSubsetArtifactAsync(inputAss, token);
+
+        Assert.Equal([false, true], sharedReads.Select(read => read.Descriptor.IsBoldRequest));
+        if (changeBetweenVariants)
+        {
+            Assert.Equal([7, 8, 9, 10], sharedReads[1].Bytes);
+        }
+        else
+        {
+            Assert.Same(sharedReads[0].Bytes, sharedReads[1].Bytes);
+        }
+    }
+
     [Fact]
     public async Task GenerateSubsetArtifactAsync_ShouldNotAccessRepositoryWhenRuntimeSnapshotIsCold()
     {
