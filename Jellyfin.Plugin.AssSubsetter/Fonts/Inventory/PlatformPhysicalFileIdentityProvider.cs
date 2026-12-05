@@ -31,6 +31,11 @@ public sealed class PlatformPhysicalFileIdentityProvider : IPhysicalFileIdentity
                         ? information._numberOfLinks
                         : null;
             }
+
+            if (OperatingSystem.IsMacOS())
+            {
+                return MacStat(path, out var information) == 0 ? information._numberOfLinks : null;
+            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or DllNotFoundException or EntryPointNotFoundException)
         {
@@ -60,6 +65,13 @@ public sealed class PlatformPhysicalFileIdentityProvider : IPhysicalFileIdentity
             if (Statx(AtFileDescriptorCurrentWorkingDirectory, path, 0, StatxBasicStats, out information) == 0)
             {
                 return $"unix:{information._deviceMajor:x8}:{information._deviceMinor:x8}:{information._inode:x16}";
+            }
+        }
+        else if (OperatingSystem.IsMacOS())
+        {
+            if (MacStat(path, out var information) == 0)
+            {
+                return $"mac:{information._device:x8}:{information._inode:x16}";
             }
         }
 
