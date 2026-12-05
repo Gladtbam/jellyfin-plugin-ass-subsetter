@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -19,6 +20,10 @@ public sealed class FontManagementQuery
     private static readonly string[] _technologies = ["TrueType", "OpenType", "OpenType CFF", "OpenType CFF2"];
     private readonly IFontManagementReader _repository;
     private readonly Func<FontDirectoryPolicyResolver>? _policy;
+
+    // Report rows depend only on a report's metadata, so they are built once for each metadata the repository keeps and
+    // released with it; a page then only filters and slices them.
+    private readonly ConditionalWeakTable<object, ReportRows> _reportRows = new();
 
     /// <summary>Initializes a new instance of the <see cref="FontManagementQuery"/> class.</summary>
     /// <param name="repository">The durable font repository used by all API reads.</param>
@@ -127,7 +132,7 @@ public sealed class FontManagementQuery
             cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task<PagedResult<FontReportItemDto>> ReadReportPageAsync(
+    private async Task<PagedResult<FontReportItemDto>> ReadReportPageAsync(
         FontReportSnapshot? batch, ReportFilters filters, int page, int pageSize, CancellationToken cancellationToken)
     {
         if (batch is null)
@@ -135,6 +140,66 @@ public sealed class FontManagementQuery
             return new PagedResult<FontReportItemDto>([], page, pageSize, 0);
         }
 
+        var report = batch.MetadataKey is { } key ? _reportRows.GetValue(key, _ => BuildReportRows(batch)) : BuildReportRows(batch);
+        var faces = report.Faces;
+        var membersByFace = report.MembersByFace;
+        IEnumerable<ReportRow> filtered = report.Rows;
+        if (filters.Relationship is { } relationship)
+        {
+            filtered = filtered.Where(row => row.Item.RelationshipKind == relationship || row.Item.Replacement?.RelationshipKinds.Contains(relationship) == true);
+        }
+
+        filtered = filters.Unclassifiable switch
+        {
+            UnclassifiableFilter.Only => filtered.Where(row => row.Item.IsUnclassifiable),
+            UnclassifiableFilter.Exclude => filtered.Where(row => !row.Item.IsUnclassifiable),
+            _ => filtered
+        };
+        if (filters.Directory is { } directory)
+        {
+            filtered = filtered.Where(row => row.Item.Directories.Any(candidate => FontPathComparison.Comparer.Equals(NormalizeDirectory(candidate), directory)));
+        }
+
+        if (filters.Technology is { } technology)
+        {
+            filtered = filtered.Where(row => row.Item.Technologies.Contains(technology, StringComparer.Ordinal));
+        }
+
+        if (filters.Action is { } action)
+        {
+            filtered = filtered.Where(row => row.Item.Action == action);
+        }
+
+        // The rows are already in report order, and filtering keeps it.
+        var selected = Page(filtered as IReadOnlyList<ReportRow> ?? [.. filtered], page, pageSize);
+        long[] relationIds = [.. selected.Items.Where(row => row.Relation.HasValue).Select(row => row.Relation!.Value.Id).Distinct()];
+        long[] scoreFaceIds = [.. selected.Items.Where(row => row.Item.Replacement is null).SelectMany(row => row.Item.FaceIds).Distinct()];
+        if (relationIds.Length == 0 && scoreFaceIds.Length == 0)
+        {
+            return new PagedResult<FontReportItemDto>([.. selected.Items.Select(row => row.Item)], page, pageSize, selected.TotalCount);
+        }
+
+        var pageEvidence = await batch.LoadEvidenceAsync(relationIds, scoreFaceIds, cancellationToken).ConfigureAwait(false);
+        var pairFaces = new Dictionary<long, PairFace>(pageEvidence.Faces.Count);
+        foreach (var face in pageEvidence.Faces)
+        {
+            if (faces.TryGetValue(face.Id, out var inventory))
+            {
+                pairFaces.Add(face.Id, new PairFace(inventory.File.Id, inventory.File.Path, inventory.File.Faces.Count, face));
+            }
+        }
+
+        var relationsByPair = pageEvidence.Relations.ToDictionary(relation => (relation.Id, relation.LeftFaceId, relation.RightFaceId));
+        var scoresByFace = pageEvidence.Scores.ToDictionary(score => score.FaceId);
+        return new PagedResult<FontReportItemDto>(
+            [.. selected.Items.Select(row => ReadReportEvidence(row, pairFaces, relationsByPair, scoresByFace, membersByFace))],
+            page,
+            pageSize,
+            selected.TotalCount);
+    }
+
+    private static ReportRows BuildReportRows(FontReportSnapshot batch)
+    {
         var faces = batch.Files
             .SelectMany(file => file.Faces.Select(face => (face.Id, Value: (File: file, Face: face))))
             .ToDictionary(pair => pair.Id, pair => pair.Value);
@@ -195,67 +260,16 @@ public sealed class FontManagementQuery
             rows.Add(new ReportRow(item, UnclassifiableFile: file));
         }
 
-        IEnumerable<ReportRow> filtered = rows;
-        if (filters.Relationship is { } relationship)
-        {
-            filtered = filtered.Where(row => row.Item.RelationshipKind == relationship || row.Item.Replacement?.RelationshipKinds.Contains(relationship) == true);
-        }
-
-        filtered = filters.Unclassifiable switch
-        {
-            UnclassifiableFilter.Only => filtered.Where(row => row.Item.IsUnclassifiable),
-            UnclassifiableFilter.Exclude => filtered.Where(row => !row.Item.IsUnclassifiable),
-            _ => filtered
-        };
-        if (filters.Directory is { } directory)
-        {
-            filtered = filtered.Where(row => row.Item.Directories.Any(candidate => FontPathComparison.Comparer.Equals(NormalizeDirectory(candidate), directory)));
-        }
-
-        if (filters.Technology is { } technology)
-        {
-            filtered = filtered.Where(row => row.Item.Technologies.Contains(technology, StringComparer.Ordinal));
-        }
-
-        if (filters.Action is { } action)
-        {
-            filtered = filtered.Where(row => row.Item.Action == action);
-        }
-
         ReportRow[] ordered =
         [
-            .. filtered
+            .. rows
                 .OrderBy(row => row.Item.IsUnclassifiable)
                 .ThenBy(row => row.Item.Replacement is null)
                 .ThenByDescending(row => row.Item.Replacement?.ReclaimableBytes ?? 0)
                 .ThenBy(row => row.Item.Replacement?.GroupId ?? row.Item.RelationId ?? long.MaxValue)
                 .ThenBy(row => row.Item.FileIds.Count == 0 ? 0 : row.Item.FileIds[0])
         ];
-        var selected = Page(ordered, page, pageSize);
-        long[] relationIds = [.. selected.Items.Where(row => row.Relation.HasValue).Select(row => row.Relation!.Value.Id).Distinct()];
-        long[] scoreFaceIds = [.. selected.Items.Where(row => row.Item.Replacement is null).SelectMany(row => row.Item.FaceIds).Distinct()];
-        if (relationIds.Length == 0 && scoreFaceIds.Length == 0)
-        {
-            return new PagedResult<FontReportItemDto>([.. selected.Items.Select(row => row.Item)], page, pageSize, selected.TotalCount);
-        }
-
-        var pageEvidence = await batch.LoadEvidenceAsync(relationIds, scoreFaceIds, cancellationToken).ConfigureAwait(false);
-        var pairFaces = new Dictionary<long, PairFace>(pageEvidence.Faces.Count);
-        foreach (var face in pageEvidence.Faces)
-        {
-            if (faces.TryGetValue(face.Id, out var inventory))
-            {
-                pairFaces.Add(face.Id, new PairFace(inventory.File.Id, inventory.File.Path, inventory.File.Faces.Count, face));
-            }
-        }
-
-        var relationsByPair = pageEvidence.Relations.ToDictionary(relation => (relation.Id, relation.LeftFaceId, relation.RightFaceId));
-        var scoresByFace = pageEvidence.Scores.ToDictionary(score => score.FaceId);
-        return new PagedResult<FontReportItemDto>(
-            [.. selected.Items.Select(row => ReadReportEvidence(row, pairFaces, relationsByPair, scoresByFace, membersByFace))],
-            page,
-            pageSize,
-            selected.TotalCount);
+        return new ReportRows(faces, membersByFace, ordered);
     }
 
     /// <summary>Loads one safe structured duplicate-group detail from persisted data.</summary>
@@ -738,4 +752,9 @@ public sealed class FontManagementQuery
     private readonly record struct ReportRow(FontReportItemDto Item, FontReportRelation? Relation = null, FontReportFile? UnclassifiableFile = null);
 
     private readonly record struct PairFace(long FileId, string Path, int FileFaceCount, FontFaceRecord Face);
+
+    private sealed record ReportRows(
+        Dictionary<long, (FontReportFile File, FontReportFace Face)> Faces,
+        ILookup<long, FontReportMember> MembersByFace,
+        ReportRow[] Rows);
 }

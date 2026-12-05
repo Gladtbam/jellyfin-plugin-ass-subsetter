@@ -42,6 +42,9 @@ public sealed class FontDatabase : IAsyncDisposable
     /// </summary>
     public string? RecoveredCorruptDatabasePath { get; private set; }
 
+    /// <summary>Gets the clock this catalog keeps time by.</summary>
+    internal TimeProvider TimeProvider => _timeProvider;
+
     internal string DatabasePath => _paths.DatabasePath;
 
     /// <summary>Initializes the database and its schema.</summary>

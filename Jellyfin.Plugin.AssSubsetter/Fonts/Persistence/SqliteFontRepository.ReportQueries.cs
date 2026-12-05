@@ -13,6 +13,14 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 
 public sealed partial class SqliteFontRepository
 {
+    /// <summary>How long the metadata of the last report read stays in memory after its last page was read.</summary>
+    internal static readonly TimeSpan ReportMetadataIdleLifetime = TimeSpan.FromMinutes(2);
+
+    // An analysis does not change while it exists: its relations and groups are written and deleted with it, and its
+    // generation's files cannot be pruned before it. Paging through one report therefore reuses what the first page read,
+    // until no page has been read for the idle lifetime.
+    private ReportMetadata? _reportMetadata;
+
     async Task<TResult> IFontManagementReader.ReadReportAsync<TResult>(
         long? analysisBatchId, Func<FontReportSnapshot?, Task<TResult>> readPage, CancellationToken cancellationToken)
     {
@@ -24,13 +32,40 @@ public sealed partial class SqliteFontRepository
         var batches = analysisBatchId is long id
             ? context.Set<AnalysisBatchRow>().Where(batch => batch.Id == id)
             : PublishedCompleteAnalysisBatches(context);
-        var batch = await batches.Select(row => new { row.Id, row.GenerationId })
+        var batch = await batches.Select(row => new ReportBatch(row.Id, row.GenerationId, row.StartedUtc, row.CompletedUtc))
             .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         if (batch is null)
         {
             return await readPage(null).ConfigureAwait(false);
         }
 
+        var readTimestamp = _database.TimeProvider.GetTimestamp();
+        var metadata = Volatile.Read(ref _reportMetadata);
+        if (metadata?.Batch == batch)
+        {
+            metadata.MarkRead(readTimestamp);
+        }
+        else
+        {
+            metadata = await ReadReportMetadataAsync(context, batch, readTimestamp, cancellationToken).ConfigureAwait(false);
+            Volatile.Write(ref _reportMetadata, metadata);
+            _ = ReleaseWhenIdleAsync(metadata);
+        }
+
+        return await readPage(new FontReportSnapshot(
+            batch.Id,
+            metadata.Relations,
+            metadata.Groups,
+            metadata.Files,
+            (relationIds, scoreFaceIds, token) => ReadReportEvidenceAsync(context, batch.Id, batch.GenerationId, relationIds, scoreFaceIds, token))
+        {
+            MetadataKey = metadata
+        }).ConfigureAwait(false);
+    }
+
+    private static async Task<ReportMetadata> ReadReportMetadataAsync(
+        FontDbContext context, ReportBatch batch, long readTimestamp, CancellationToken cancellationToken)
+    {
         var relations = context.Set<FontRelationRow>().Where(row => row.AnalysisBatchId == batch.Id);
         var relationMetadata = await relations.OrderBy(row => row.LeftFaceId).ThenBy(row => row.RightFaceId)
             .Select(row => new FontReportRelation(
@@ -56,14 +91,25 @@ public sealed partial class SqliteFontRepository
         var files = context.Set<FontFileRow>().Where(file => file.GenerationId == batch.GenerationId
             && (file.Health == (int)FontFileHealth.Unclassifiable || relatedFileIds.Contains(file.Id)));
         var inventory = await ReadReportFilesAsync(files, faces, cancellationToken).ConfigureAwait(false);
-
-        return await readPage(new FontReportSnapshot(
-            batch.Id,
+        return new ReportMetadata(
+            batch,
             relationMetadata,
             [.. groupMetadata.Select(group => new FontReportGroup(group.Id, group.ReclaimableBytes, [.. membersByGroup[group.Id]]))],
             inventory,
-            (relationIds, scoreFaceIds, token) => ReadReportEvidenceAsync(context, batch.Id, batch.GenerationId, relationIds, scoreFaceIds, token)))
-            .ConfigureAwait(false);
+            readTimestamp);
+    }
+
+    // Lets the metadata go once it has gone unread for the idle lifetime, unless another report has replaced it already.
+    private async Task ReleaseWhenIdleAsync(ReportMetadata metadata)
+    {
+        var clock = _database.TimeProvider;
+        TimeSpan idle;
+        while ((idle = clock.GetElapsedTime(metadata.LastRead)) < ReportMetadataIdleLifetime)
+        {
+            await Task.Delay(ReportMetadataIdleLifetime - idle, clock).ConfigureAwait(false);
+        }
+
+        Interlocked.CompareExchange(ref _reportMetadata, null, metadata);
     }
 
     private static async Task<FontReportFile[]> ReadReportFilesAsync(
@@ -153,5 +199,30 @@ public sealed partial class SqliteFontRepository
             ) AS INTEGER) IN (SELECT value FROM json_each({faceIdsJson}))
             """).ToListAsync(cancellationToken).ConfigureAwait(false);
         return [.. rows.Select(row => JsonSerializer.Deserialize<FontFaceAnalysisRecord>(row, JsonSerializerOptions.Web)!)];
+    }
+
+    // The timestamps tell a batch apart from one that reuses its identifiers in a catalog recreated after corruption.
+    private sealed record ReportBatch(long Id, long GenerationId, string StartedUtc, string? CompletedUtc);
+
+    private sealed class ReportMetadata(
+        ReportBatch batch,
+        IReadOnlyList<FontReportRelation> relations,
+        IReadOnlyList<FontReportGroup> groups,
+        IReadOnlyList<FontReportFile> files,
+        long readTimestamp)
+    {
+        private long _lastRead = readTimestamp;
+
+        public ReportBatch Batch { get; } = batch;
+
+        public IReadOnlyList<FontReportRelation> Relations { get; } = relations;
+
+        public IReadOnlyList<FontReportGroup> Groups { get; } = groups;
+
+        public IReadOnlyList<FontReportFile> Files { get; } = files;
+
+        public long LastRead => Volatile.Read(ref _lastRead);
+
+        public void MarkRead(long timestamp) => Volatile.Write(ref _lastRead, timestamp);
     }
 }

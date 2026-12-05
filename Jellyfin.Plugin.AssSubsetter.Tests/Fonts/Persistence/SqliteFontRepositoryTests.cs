@@ -1226,11 +1226,11 @@ public sealed partial class SqliteFontRepositoryTests
 
         public SqliteFontRepository Repository { get; }
 
-        public static async Task<SqliteRepositoryFixture> CreateAsync(string? pathSegment = null)
+        public static async Task<SqliteRepositoryFixture> CreateAsync(string? pathSegment = null, TimeProvider? timeProvider = null)
         {
             var root = Path.Join(Path.GetTempPath(), "ass-subsetter-tests", pathSegment ?? Guid.NewGuid().ToString("N"), Guid.NewGuid().ToString("N"));
             var paths = new FontStoragePaths(root, Path.Join(root, "catalog.db"), Path.Join(root, "quarantine"), Path.Join(root, "manifests"));
-            var database = new FontDatabase(paths);
+            var database = new FontDatabase(paths, timeProvider);
             try
             {
                 var repository = new SqliteFontRepository(database);

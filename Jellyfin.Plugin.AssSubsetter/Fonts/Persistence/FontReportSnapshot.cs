@@ -15,6 +15,13 @@ internal sealed record FontReportSnapshot(
     IReadOnlyList<FontReportSnapshot.FontReportFile> Files,
     Func<long[], long[], CancellationToken, Task<FontReportSnapshot.FontReportEvidence>> LoadEvidenceAsync)
 {
+    /// <summary>Gets an object shared by every snapshot that carries these same relations, groups, and files.</summary>
+    /// <remarks>
+    /// Null when they were read for this snapshot alone. A reader that keeps a report's metadata between reads sets it, so
+    /// work derived only from that metadata can be kept for as long as the reader keeps it.
+    /// </remarks>
+    internal object? MetadataKey { get; init; }
+
     internal static async Task<TResult> ReadFromRepositoryAsync<TResult>(
         IFontManagementReader repository,
         long? batchId,
