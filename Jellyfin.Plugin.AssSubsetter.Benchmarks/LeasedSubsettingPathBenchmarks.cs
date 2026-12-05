@@ -22,7 +22,7 @@ public class LeasedSubsettingPathBenchmarks : IAsyncDisposable
     private string _fontPath = null!;
     private FontDatabase _database = null!;
     private FontInventoryScanner _scanner = null!;
-    private FontCacheManager _manager = null!;
+    private RuntimeFontLibrary _library = null!;
     private FontDescriptor _request = null!;
     private uint[] _codepoints = null!;
     private string _assPath = null!;
@@ -85,8 +85,8 @@ public class LeasedSubsettingPathBenchmarks : IAsyncDisposable
             SummaryJson = "{\"faceScores\":[]}"
         }, CancellationToken.None).ConfigureAwait(false);
         _scanner = new FontInventoryScanner(repository, () => policy, new PathPhysicalFileIdentityProvider(), NullLogger<FontInventoryScanner>.Instance);
-        _manager = new FontCacheManager(repository, _scanner, new FontMaintenanceCoordinator());
-        await _manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, CancellationToken.None).ConfigureAwait(false);
+        _library = new RuntimeFontLibrary(repository, _scanner, new FontMaintenanceCoordinator());
+        await _library.LoadPublishedSnapshotAsync(restoreFencesAsync: null, CancellationToken.None).ConfigureAwait(false);
 
         _assPath = Path.Combine(_root, "fixture.ass");
         var ass = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default," + face.FamilyName
@@ -102,7 +102,7 @@ public class LeasedSubsettingPathBenchmarks : IAsyncDisposable
             NullLogger<AssProcessor>.Instance);
         _catalogProcessor = new AssProcessor(
             () => configuration,
-            _manager.AcquireFontAsync,
+            _library.AcquireFontAsync,
             () => "BENCHMARK",
             parser,
             NullLogger<AssProcessor>.Instance);
@@ -135,7 +135,7 @@ public class LeasedSubsettingPathBenchmarks : IAsyncDisposable
     [Benchmark]
     public async Task<byte[]> CatalogLeaseReadAndSubsetAsync()
     {
-        var lease = await _manager.AcquireFontAsync(_request, Array.Empty<uint>(), CancellationToken.None).ConfigureAwait(false)
+        var lease = await _library.AcquireFontAsync(_request, Array.Empty<uint>(), CancellationToken.None).ConfigureAwait(false)
             ?? throw new InvalidOperationException("The warm runtime index did not resolve the fixture font.");
         await using var leaseScope = lease.ConfigureAwait(false);
         return await SubsetAsync(lease.Path, lease.FaceIndex).ConfigureAwait(false);
@@ -158,7 +158,7 @@ public class LeasedSubsettingPathBenchmarks : IAsyncDisposable
     [GlobalCleanup]
     public async Task CleanupAsync()
     {
-        _manager?.Dispose();
+        _library?.Dispose();
         _scanner?.Dispose();
         if (_database is not null)
         {

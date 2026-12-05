@@ -218,10 +218,10 @@ public sealed partial class FontMaintenanceTaskTests
         services.AddLogging();
         using var provider = services.BuildServiceProvider();
 
-        var manager = provider.GetRequiredService<FontCacheManager>();
+        var library = provider.GetRequiredService<RuntimeFontLibrary>();
 
-        Assert.Same(manager, provider.GetRequiredService<FontCacheManager>());
-        Assert.Null(await FontCacheManagerFixture.LookupAsync(manager, new Jellyfin.Plugin.AssSubsetter.Models.FontDescriptor("Cold Font", null, false, false)));
+        Assert.Same(library, provider.GetRequiredService<RuntimeFontLibrary>());
+        Assert.Null(await RuntimeFontLibraryFixture.LookupAsync(library, new Jellyfin.Plugin.AssSubsetter.Models.FontDescriptor("Cold Font", null, false, false)));
         Assert.Equal(0, repository.InitializeCallCount);
     }
 

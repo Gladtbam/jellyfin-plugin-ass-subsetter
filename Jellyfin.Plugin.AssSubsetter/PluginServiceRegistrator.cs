@@ -171,7 +171,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<IFontRestoreRequestDispatcher>(provider => provider.GetRequiredService<FontRestoreRequestWorker>());
         serviceCollection.AddSingleton<IHostedService>(provider => provider.GetRequiredService<FontRestoreRequestWorker>());
 
-        serviceCollection.AddSingleton(provider => new FontCacheManager(
+        serviceCollection.AddSingleton(provider => new RuntimeFontLibrary(
             provider.GetRequiredService<IFontRepository>(),
             provider.GetRequiredService<FontInventoryScanner>(),
             provider.GetRequiredService<FontMaintenanceCoordinator>()));
@@ -182,9 +182,9 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         {
             var logger = provider.GetRequiredService<ILogger<AssProcessor>>();
             var configFactory = provider.GetRequiredService<Func<PluginConfiguration>>();
-            var fontCacheManager = provider.GetRequiredService<FontCacheManager>();
+            var fontLibrary = provider.GetRequiredService<RuntimeFontLibrary>();
             var assParser = provider.GetRequiredService<AssDocumentParser>();
-            return new AssProcessor(configFactory, fontCacheManager, assParser, logger);
+            return new AssProcessor(configFactory, fontLibrary, assParser, logger);
         });
 
         serviceCollection.AddSingleton(provider =>
@@ -204,7 +204,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
             var mksMuxer = provider.GetRequiredService<MksMuxer>();
             var logger = provider.GetRequiredService<ILogger<SubtitleCacheService>>();
             var configFactory = provider.GetRequiredService<Func<PluginConfiguration>>();
-            return new SubtitleCacheService(configFactory, assProcessor, assToSupConverter, mksMuxer, string.Empty, logger, provider.GetRequiredService<FontCacheManager>());
+            return new SubtitleCacheService(configFactory, assProcessor, assToSupConverter, mksMuxer, string.Empty, logger, provider.GetRequiredService<RuntimeFontLibrary>());
         });
         serviceCollection.AddSingleton<IHostedService>(provider => provider.GetRequiredService<SubtitleCacheService>());
 

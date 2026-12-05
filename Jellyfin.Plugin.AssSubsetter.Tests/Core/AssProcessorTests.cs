@@ -22,7 +22,7 @@ public sealed class AssProcessorTests : IDisposable
 {
     private readonly string _tempDataPath;
     private readonly PluginConfiguration _config;
-    private readonly FontCacheManagerFixture _fontCache;
+    private readonly RuntimeFontLibraryFixture _fontLibrary;
     private readonly AssProcessor _assProcessor;
 
     public AssProcessorTests()
@@ -32,9 +32,9 @@ public sealed class AssProcessorTests : IDisposable
 
         _config = new PluginConfiguration();
 
-        _fontCache = new FontCacheManagerFixture();
+        _fontLibrary = new RuntimeFontLibraryFixture();
         var assParser = new AssDocumentParser();
-        _assProcessor = new AssProcessor(() => _config, _fontCache.Manager, assParser, NullLogger<AssProcessor>.Instance);
+        _assProcessor = new AssProcessor(() => _config, _fontLibrary.Library, assParser, NullLogger<AssProcessor>.Instance);
     }
 
     [Fact]
@@ -158,8 +158,8 @@ public sealed class AssProcessorTests : IDisposable
             () => new FontDirectoryPolicyResolver(null, null, null, includePlatformDefaults: false),
             new PathPhysicalFileIdentityProvider(),
             NullLogger<FontInventoryScanner>.Instance);
-        using var manager = new FontCacheManager(repository, scanner, new FontMaintenanceCoordinator());
-        var processor = new AssProcessor(() => _config, manager, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
+        using var library = new RuntimeFontLibrary(repository, scanner, new FontMaintenanceCoordinator());
+        var processor = new AssProcessor(() => _config, library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
 
         var result = await processor.GenerateSubsetArtifactAsync(inputAss, TestContext.Current.CancellationToken);
 
@@ -171,7 +171,7 @@ public sealed class AssProcessorTests : IDisposable
 
     public void Dispose()
     {
-        _fontCache.Dispose();
+        _fontLibrary.Dispose();
         if (Directory.Exists(_tempDataPath))
         {
             try { Directory.Delete(_tempDataPath, true); } catch (IOException) { /* Ignore */ } catch (UnauthorizedAccessException) { /* Ignore */ }

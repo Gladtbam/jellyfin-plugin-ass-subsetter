@@ -37,7 +37,7 @@ public sealed class FontMaintenanceRuntimeTests
             var coordinator = new FontMaintenanceCoordinator();
             Func<FontDirectoryPolicyResolver> policy = () => new(root, null, null, false);
             using var scanner = new FontInventoryScanner(repository, policy, identity, NullLogger<FontInventoryScanner>.Instance);
-            using var manager = new FontCacheManager(repository, scanner, coordinator);
+            using var library = new RuntimeFontLibrary(repository, scanner, coordinator);
             var evidence = new PhysicalFontAnalysisEvidenceSource(repository, File.ReadAllBytesAsync,
                 (_, _, _) => FontVerificationStatus.Passed,
                 (_, _) => FontVerificationStatus.Passed);
@@ -53,10 +53,10 @@ public sealed class FontMaintenanceRuntimeTests
                 FaceScores = runtimeScores,
                 SummaryJson = System.Text.Json.JsonSerializer.Serialize(new { faceScores = runtimeScores }, System.Text.Json.JsonSerializerOptions.Web)
             };
-            analysis = await manager.PublishAnalyzedGenerationAsync(analysis, TestContext.Current.CancellationToken);
+            analysis = await library.PublishAnalyzedGenerationAsync(analysis, TestContext.Current.CancellationToken);
             Assert.Contains(analysis.Groups.SelectMany(group => group.Members), member => member.FileId == 1 && member.Decision == DuplicateGroupMemberDecision.QuarantineCandidate);
             var descriptor = new FontDescriptor(source.Faces[0].FamilyName, null, false, false);
-            Assert.Equal(sourcePath, (await FontCacheManagerFixture.LookupAsync(manager, descriptor))?.Path);
+            Assert.Equal(sourcePath, (await RuntimeFontLibraryFixture.LookupAsync(library, descriptor))?.Path);
             var initialized = repository.InitializeCallCount;
             var loaded = repository.RuntimeSnapshotLoadCallCount;
             var files = new PausingFileSystem(sourcePath, selectedBeforeMutation);
@@ -67,26 +67,26 @@ public sealed class FontMaintenanceRuntimeTests
             if (selectedBeforeMutation)
             {
                 await files.SourceReadStarted.Task.WaitAsync(TestContext.Current.CancellationToken);
-                queuedLookup = manager.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken);
+                queuedLookup = library.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken);
                 Assert.False(queuedLookup.IsCompleted);
                 files.ReleaseSourceRead.TrySetResult();
             }
 
             var result = await operation;
             Assert.Equal(QuarantineItemStatus.Quarantined, Assert.Single(result.Items).Status);
-            await using (var lease = await (queuedLookup ?? manager.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken)))
+            await using (var lease = await (queuedLookup ?? library.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken)))
             {
                 Assert.NotNull(lease);
                 Assert.True(File.Exists(lease.Path));
                 Assert.Equal(retainedPath, lease.Path);
             }
 
-            Assert.Equal(retainedPath, (await FontCacheManagerFixture.LookupAsync(manager, descriptor))?.Path);
+            Assert.Equal(retainedPath, (await RuntimeFontLibraryFixture.LookupAsync(library, descriptor))?.Path);
             Assert.Equal(initialized, repository.InitializeCallCount);
             Assert.Equal(loaded, repository.RuntimeSnapshotLoadCallCount);
             var restore = await new FontOperationRequestStore(repository, TimeProvider.System).CreateAsync(FontOperationKind.Restore, result.Id, [1], "real-runtime-restore", TestContext.Current.CancellationToken);
             await quarantine.RestoreAsync(restore, TestContext.Current.CancellationToken);
-            await using var restored = await manager.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken);
+            await using var restored = await library.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken);
             Assert.NotNull(restored);
             Assert.True(File.Exists(restored.Path));
             Assert.Equal(sourcePath, restored.Path);

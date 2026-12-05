@@ -20,7 +20,7 @@ public sealed class SubtitleCacheServiceTests : IDisposable
     private readonly string _tempDataPath;
     private readonly string _customCachePath;
     private readonly PluginConfiguration _config;
-    private readonly FontCacheManagerFixture _fontCache;
+    private readonly RuntimeFontLibraryFixture _fontLibrary;
     private readonly AssProcessor _assProcessor;
     private readonly SubtitleCacheService _cacheService;
 
@@ -43,9 +43,9 @@ public sealed class SubtitleCacheServiceTests : IDisposable
             MaxCacheSizeMB = 1
         };
 
-        _fontCache = new FontCacheManagerFixture();
+        _fontLibrary = new RuntimeFontLibraryFixture();
         var assParser = new AssDocumentParser();
-        _assProcessor = new AssProcessor(() => _config, _fontCache.Manager, assParser, new NullLogger<AssProcessor>());
+        _assProcessor = new AssProcessor(() => _config, _fontLibrary.Library, assParser, new NullLogger<AssProcessor>());
 
         _cacheService = new SubtitleCacheService(() => _config, _assProcessor, null, _customCachePath, new NullLogger<SubtitleCacheService>());
     }
@@ -229,7 +229,7 @@ public sealed class SubtitleCacheServiceTests : IDisposable
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var proceed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Func<PluginConfiguration> config = () => _config;
-        var processor = new Mock<AssProcessor>(config, _fontCache.Manager, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
+        var processor = new Mock<AssProcessor>(config, _fontLibrary.Library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
         processor.Setup(value => value.GenerateSubsetArtifactAsync(source, It.IsAny<CancellationToken>()))
             .Returns(async (string _, CancellationToken ct) =>
             {
@@ -352,7 +352,7 @@ public sealed class SubtitleCacheServiceTests : IDisposable
         var source = Path.Join(_tempDataPath, "large-cache-output.ass");
         await File.WriteAllTextAsync(source, "plain", token);
         Func<PluginConfiguration> config = () => _config;
-        var processor = new Mock<AssProcessor>(config, _fontCache.Manager, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
+        var processor = new Mock<AssProcessor>(config, _fontLibrary.Library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
         processor.Setup(value => value.GenerateSubsetArtifactAsync(source, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SubsetArtifact(new string('a', 600 * 1024), []));
         using var service = new SubtitleCacheService(config, processor.Object, null, _customCachePath, NullLogger<SubtitleCacheService>.Instance);
@@ -463,7 +463,7 @@ public sealed class SubtitleCacheServiceTests : IDisposable
     public void Dispose()
     {
         _cacheService.Dispose();
-        _fontCache.Dispose();
+        _fontLibrary.Dispose();
         if (Directory.Exists(_tempDataPath))
         {
             try

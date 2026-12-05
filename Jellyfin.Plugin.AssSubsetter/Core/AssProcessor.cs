@@ -32,17 +32,17 @@ public partial class AssProcessor
     ///     Initializes a new instance of the <see cref="AssProcessor" /> class.
     /// </summary>
     /// <param name="configFactory">The configuration factory.</param>
-    /// <param name="fontCacheManager">The font cache manager.</param>
+    /// <param name="fontLibrary">Selects and leases the fonts each subtitle needs.</param>
     /// <param name="assParser">The ASS document parser.</param>
     /// <param name="logger">The logger.</param>
-    public AssProcessor(Func<PluginConfiguration> configFactory, FontCacheManager fontCacheManager, AssDocumentParser assParser, ILogger<AssProcessor> logger)
+    public AssProcessor(Func<PluginConfiguration> configFactory, RuntimeFontLibrary fontLibrary, AssDocumentParser assParser, ILogger<AssProcessor> logger)
         : this(
             configFactory,
-            (fontCacheManager ?? throw new ArgumentNullException(nameof(fontCacheManager))).AcquireFontAsync,
+            (fontLibrary ?? throw new ArgumentNullException(nameof(fontLibrary))).AcquireFontAsync,
             FontNameRewriter.GenerateRandomPrefix,
             assParser,
             logger,
-            fontCacheManager.ValidateFontDependency)
+            fontLibrary.ValidateFontDependency)
     {
     }
 

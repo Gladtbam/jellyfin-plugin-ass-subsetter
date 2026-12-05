@@ -13,7 +13,7 @@ using Moq;
 
 namespace Jellyfin.Plugin.AssSubsetter.Tests.Services;
 
-public sealed class FontCacheManagerTests
+public sealed class RuntimeFontLibraryTests
 {
     [Fact]
     public async Task CandidateWriteFailureKeepsOldRuntimeAndPublication()
@@ -25,22 +25,22 @@ public sealed class FontCacheManagerTests
         var oldFile = Assert.Single(await fixture.Repository.LoadInventoryAsync(oldGeneration, CancellationToken.None));
         var oldPrepared = new FontRenameCandidatePreparation(fixture.State with { GenerationId = oldGeneration, AnalysisBatchId = 0 }, [new FontRenameCandidate { File = oldFile, SourceRoot = root, NewPath = Path.Combine(root, "OldFont.ttf") }]);
         var oldAnalysis = await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = oldGeneration, Status = AnalysisBatchStatus.Complete, EvidenceVersion = 1, SummaryJson = "{\"faceScores\":[]}" }, CancellationToken.None, oldPrepared);
-        using var managerFixture = new FontCacheManagerFixture(fixture.Repository);
-        var manager = managerFixture.Manager;
-        await manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, CancellationToken.None);
-        Assert.Equal(oldFile.Path, (await FontCacheManagerFixture.LookupAsync(manager, new FontDescriptor("OldFont", null, false, false)))?.Path);
+        using var libraryFixture = new RuntimeFontLibraryFixture(fixture.Repository);
+        var library = libraryFixture.Library;
+        await library.LoadPublishedSnapshotAsync(restoreFencesAsync: null, CancellationToken.None);
+        Assert.Equal(oldFile.Path, (await RuntimeFontLibraryFixture.LookupAsync(library, new FontDescriptor("OldFont", null, false, false)))?.Path);
         var next = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await fixture.Repository.WriteInventoryAsync(next, [RuntimeFile("NewFont", Path.Combine(root, "new.ttf")) with { GenerationId = next }], CancellationToken.None);
         var nextFile = Assert.Single(await fixture.Repository.LoadInventoryAsync(next, CancellationToken.None));
         var nextPrepared = new FontRenameCandidatePreparation(fixture.State with { GenerationId = next, AnalysisBatchId = 0 }, [new FontRenameCandidate { File = nextFile, SourceRoot = root, NewPath = Path.Combine(root, "NewFont.ttf") }]);
         await fixture.ExecuteAsync("CREATE TRIGGER fail_publication_candidate BEFORE INSERT ON rename_candidate BEGIN SELECT RAISE(ABORT, 'test candidate publication failure'); END;");
-        await Assert.ThrowsAsync<Microsoft.Data.Sqlite.SqliteException>(() => manager.PublishAnalyzedGenerationAsync(new AnalysisBatch { GenerationId = next, Status = AnalysisBatchStatus.Complete, EvidenceVersion = 1, SummaryJson = "{\"faceScores\":[]}" }, CancellationToken.None, nextPrepared));
+        await Assert.ThrowsAsync<Microsoft.Data.Sqlite.SqliteException>(() => library.PublishAnalyzedGenerationAsync(new AnalysisBatch { GenerationId = next, Status = AnalysisBatchStatus.Complete, EvidenceVersion = 1, SummaryJson = "{\"faceScores\":[]}" }, CancellationToken.None, nextPrepared));
         var current = await fixture.Repository.LoadRenameCandidatesAsync(null, fixture.Requirements, CancellationToken.None);
         Assert.Equal(oldGeneration, current.Context.Publication!.GenerationId);
         Assert.Equal(oldAnalysis.Id, current.Context.Publication.AnalysisBatchId);
         Assert.Equal(oldPrepared.Items[0].NewPath, Assert.Single(current.Items).NewPath);
-        Assert.Equal(oldFile.Path, (await FontCacheManagerFixture.LookupAsync(manager, new FontDescriptor("OldFont", null, false, false)))?.Path);
-        Assert.Null(await FontCacheManagerFixture.LookupAsync(manager, new FontDescriptor("NewFont", null, false, false)));
+        Assert.Equal(oldFile.Path, (await RuntimeFontLibraryFixture.LookupAsync(library, new FontDescriptor("OldFont", null, false, false)))?.Path);
+        Assert.Null(await RuntimeFontLibraryFixture.LookupAsync(library, new FontDescriptor("NewFont", null, false, false)));
     }
 
     [Fact]
@@ -48,8 +48,8 @@ public sealed class FontCacheManagerTests
     {
         var repository = new InMemoryFontRepository();
         await PublishAsync(repository, RuntimeFile("FakeFont", "/fonts/old.ttf"));
-        using var managerFixture = new FontCacheManagerFixture(repository);
-        var manager = managerFixture.Manager;
+        using var libraryFixture = new RuntimeFontLibraryFixture(repository);
+        var library = libraryFixture.Library;
         var readStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         repository.RuntimeSnapshotReadDelay = token =>
@@ -58,19 +58,19 @@ public sealed class FontCacheManagerTests
             readStarted.SetResult();
             return releaseRead.Task.WaitAsync(token);
         };
-        var startup = manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
+        var startup = library.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
         await readStarted.Task;
-        var scan = manager.StageInventoryAsync(cancellationToken: TestContext.Current.CancellationToken);
+        var scan = library.StageInventoryAsync(cancellationToken: TestContext.Current.CancellationToken);
 
         var stagedGeneration = (await scan).GenerationId;
         Assert.Single(repository.PublishedFiles);
         releaseRead.SetResult();
         await startup;
-        Assert.Equal("/fonts/old.ttf", (await FontCacheManagerFixture.LookupAsync(manager, new FontDescriptor("FakeFont", null, false, false)))?.Path);
+        Assert.Equal("/fonts/old.ttf", (await RuntimeFontLibraryFixture.LookupAsync(library, new FontDescriptor("FakeFont", null, false, false)))?.Path);
         var analysis = new AnalysisBatch { GenerationId = stagedGeneration, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" };
-        await manager.PublishAnalyzedGenerationAsync(analysis, TestContext.Current.CancellationToken);
+        await library.PublishAnalyzedGenerationAsync(analysis, TestContext.Current.CancellationToken);
         Assert.Empty(repository.PublishedFiles);
-        await using var lease = await manager.AcquireFontAsync(
+        await using var lease = await library.AcquireFontAsync(
             new FontDescriptor("FakeFont", null, false, false), [], TestContext.Current.CancellationToken);
         Assert.Null(lease);
     }
@@ -80,15 +80,15 @@ public sealed class FontCacheManagerTests
     {
         var repository = new InMemoryFontRepository();
         await PublishAsync(repository, RuntimeFile("FakeFont", "/fonts/old.ttf"));
-        using var managerFixture = new FontCacheManagerFixture(repository);
-        var manager = managerFixture.Manager;
-        await manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
-        var staged = (await manager.StageInventoryAsync(cancellationToken: TestContext.Current.CancellationToken)).GenerationId;
+        using var libraryFixture = new RuntimeFontLibraryFixture(repository);
+        var library = libraryFixture.Library;
+        await library.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
+        var staged = (await library.StageInventoryAsync(cancellationToken: TestContext.Current.CancellationToken)).GenerationId;
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => manager.PublishAnalyzedGenerationAsync(new AnalysisBatch { GenerationId = staged, Status = AnalysisBatchStatus.Running, SummaryJson = "{}" }, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => library.PublishAnalyzedGenerationAsync(new AnalysisBatch { GenerationId = staged, Status = AnalysisBatchStatus.Running, SummaryJson = "{}" }, TestContext.Current.CancellationToken));
 
         Assert.Equal("/fonts/old.ttf", Assert.Single(repository.PublishedFiles).Path);
-        Assert.Equal("/fonts/old.ttf", (await FontCacheManagerFixture.LookupAsync(manager, new FontDescriptor("FakeFont", null, false, false)))?.Path);
+        Assert.Equal("/fonts/old.ttf", (await RuntimeFontLibraryFixture.LookupAsync(library, new FontDescriptor("FakeFont", null, false, false)))?.Path);
     }
 
     [Fact]
@@ -97,21 +97,21 @@ public sealed class FontCacheManagerTests
         var repository = new InMemoryFontRepository();
         await PublishAsync(repository, RuntimeFile("FakeFont", "/fonts/old.ttf"));
         var coordinator = new FontMaintenanceCoordinator();
-        using var managerFixture = new FontCacheManagerFixture(repository, coordinator);
-        var manager = managerFixture.Manager;
-        await manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
+        using var libraryFixture = new RuntimeFontLibraryFixture(repository, coordinator);
+        var library = libraryFixture.Library;
+        await library.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
         coordinator.SetRenamePathAvailable("/fonts/old.ttf", false);
         coordinator.SetPathAvailable("/fonts/quarantined.ttf", false);
-        Assert.Null(await FontCacheManagerFixture.LookupAsync(manager, new FontDescriptor("FakeFont", null, false, false)));
+        Assert.Null(await RuntimeFontLibraryFixture.LookupAsync(library, new FontDescriptor("FakeFont", null, false, false)));
 
         var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
         await repository.WriteInventoryAsync(generation, [RuntimeFile("FakeFont", "/fonts/new.ttf") with { GenerationId = generation }], TestContext.Current.CancellationToken);
         var analysis = new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" };
-        await manager.PublishAnalyzedGenerationAsync(analysis, TestContext.Current.CancellationToken);
+        await library.PublishAnalyzedGenerationAsync(analysis, TestContext.Current.CancellationToken);
 
         Assert.True(coordinator.IsPathAvailable("/fonts/old.ttf"));
         Assert.False(coordinator.IsPathAvailable("/fonts/quarantined.ttf"));
-        Assert.Equal("/fonts/new.ttf", (await FontCacheManagerFixture.LookupAsync(manager, new FontDescriptor("FakeFont", null, false, false)))?.Path);
+        Assert.Equal("/fonts/new.ttf", (await RuntimeFontLibraryFixture.LookupAsync(library, new FontDescriptor("FakeFont", null, false, false)))?.Path);
     }
 
     [Fact]
@@ -123,25 +123,25 @@ public sealed class FontCacheManagerTests
         await repository.WriteInventoryAsync(generation, [RuntimeFile("FakeFont", "/fonts/new.ttf") with { GenerationId = generation }], TestContext.Current.CancellationToken);
         var analysis = new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" };
         var coordinator = new FontMaintenanceCoordinator();
-        using var managerFixture = new FontCacheManagerFixture(repository, coordinator);
-        var manager = managerFixture.Manager;
+        using var libraryFixture = new RuntimeFontLibraryFixture(repository, coordinator);
+        var library = libraryFixture.Library;
         var recoveryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseRecovery = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var startup = manager.LoadPublishedSnapshotAsync(async token =>
+        var startup = library.LoadPublishedSnapshotAsync(async token =>
         {
             recoveryStarted.SetResult();
             await releaseRecovery.Task.WaitAsync(token);
             coordinator.SetRenamePathAvailable("/fonts/old.ttf", false);
         }, TestContext.Current.CancellationToken);
         await recoveryStarted.Task;
-        Task publish = manager.PublishAnalyzedGenerationAsync(analysis, TestContext.Current.CancellationToken);
+        Task publish = library.PublishAnalyzedGenerationAsync(analysis, TestContext.Current.CancellationToken);
         Assert.False(publish.IsCompleted);
 
         releaseRecovery.SetResult();
         await Task.WhenAll(startup, publish);
 
         Assert.True(coordinator.IsPathAvailable("/fonts/old.ttf"));
-        Assert.Equal("/fonts/new.ttf", (await FontCacheManagerFixture.LookupAsync(manager, new FontDescriptor("FakeFont", null, false, false)))?.Path);
+        Assert.Equal("/fonts/new.ttf", (await RuntimeFontLibraryFixture.LookupAsync(library, new FontDescriptor("FakeFont", null, false, false)))?.Path);
     }
 
     [Fact]
@@ -149,10 +149,10 @@ public sealed class FontCacheManagerTests
     {
         var repository = new InMemoryFontRepository();
         await PublishAsync(repository, RuntimeFile("FakeFont", "/fonts/previous.ttf"));
-        using var managerFixture = new FontCacheManagerFixture(repository);
-        var manager = managerFixture.Manager;
-        await manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
-        var generationId = (await manager.StageInventoryAsync(cancellationToken: TestContext.Current.CancellationToken)).GenerationId;
+        using var libraryFixture = new RuntimeFontLibraryFixture(repository);
+        var library = libraryFixture.Library;
+        await library.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
+        var generationId = (await library.StageInventoryAsync(cancellationToken: TestContext.Current.CancellationToken)).GenerationId;
         var analysis = new AnalysisBatch { GenerationId = generationId, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" };
         var readStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -162,21 +162,21 @@ public sealed class FontCacheManagerTests
             readStarted.SetResult();
             return releaseRead.Task.WaitAsync(token);
         };
-        var owner = manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
+        var owner = library.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
         await readStarted.Task;
         using var cancellation = new CancellationTokenSource();
-        Task waiter = manager.PublishAnalyzedGenerationAsync(analysis, cancellation.Token);
+        Task waiter = library.PublishAnalyzedGenerationAsync(analysis, cancellation.Token);
         Task? subsequentPublication = null;
         try
         {
-            await AssertPreviousMemoryLookupAsync(manager, repository);
+            await AssertPreviousMemoryLookupAsync(library, repository);
             Assert.False(waiter.IsCompleted);
             await cancellation.CancelAsync();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiter);
-            subsequentPublication = manager.PublishAnalyzedGenerationAsync(analysis, TestContext.Current.CancellationToken);
+            subsequentPublication = library.PublishAnalyzedGenerationAsync(analysis, TestContext.Current.CancellationToken);
             Assert.False(subsequentPublication.IsCompleted);
             Assert.False(owner.IsCompleted);
-            await AssertPreviousMemoryLookupAsync(manager, repository);
+            await AssertPreviousMemoryLookupAsync(library, repository);
         }
         finally
         {
@@ -188,7 +188,7 @@ public sealed class FontCacheManagerTests
             }
         }
 
-        Assert.Null(await FontCacheManagerFixture.LookupAsync(manager, new FontDescriptor("FakeFont", null, false, false)));
+        Assert.Null(await RuntimeFontLibraryFixture.LookupAsync(library, new FontDescriptor("FakeFont", null, false, false)));
     }
 
     [Theory]
@@ -198,10 +198,10 @@ public sealed class FontCacheManagerTests
     {
         var repository = new InMemoryFontRepository();
         await PublishAsync(repository, RuntimeFile("FakeFont", "/fonts/previous.ttf"));
-        using var managerFixture = new FontCacheManagerFixture(repository);
-        var manager = managerFixture.Manager;
-        await manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
-        var generationId = (await manager.StageInventoryAsync(cancellationToken: TestContext.Current.CancellationToken)).GenerationId;
+        using var libraryFixture = new RuntimeFontLibraryFixture(repository);
+        var library = libraryFixture.Library;
+        await library.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
+        var generationId = (await library.StageInventoryAsync(cancellationToken: TestContext.Current.CancellationToken)).GenerationId;
         var analysis = new AnalysisBatch { GenerationId = generationId, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" };
         using var cancellation = new CancellationTokenSource();
         var readStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -211,9 +211,9 @@ public sealed class FontCacheManagerTests
             readStarted.SetResult();
             return cancel ? releaseRead.Task.WaitAsync(token) : Task.FromException(new IOException("Controlled snapshot read failure."));
         };
-        Task interrupted = manager.PublishAnalyzedGenerationAsync(analysis, cancellation.Token);
+        Task interrupted = library.PublishAnalyzedGenerationAsync(analysis, cancellation.Token);
         await readStarted.Task;
-        await AssertPreviousMemoryLookupAsync(manager, repository);
+        await AssertPreviousMemoryLookupAsync(library, repository);
         if (cancel)
         {
             await cancellation.CancelAsync();
@@ -224,10 +224,10 @@ public sealed class FontCacheManagerTests
             await Assert.ThrowsAsync<IOException>(() => interrupted);
         }
 
-        await AssertPreviousMemoryLookupAsync(manager, repository);
+        await AssertPreviousMemoryLookupAsync(library, repository);
         repository.RuntimeSnapshotReadDelay = null;
-        await manager.PublishAnalyzedGenerationAsync(analysis, TestContext.Current.CancellationToken);
-        Assert.Null(await FontCacheManagerFixture.LookupAsync(manager, new FontDescriptor("FakeFont", null, false, false)));
+        await library.PublishAnalyzedGenerationAsync(analysis, TestContext.Current.CancellationToken);
+        Assert.Null(await RuntimeFontLibraryFixture.LookupAsync(library, new FontDescriptor("FakeFont", null, false, false)));
     }
 
     [Fact]
@@ -235,18 +235,18 @@ public sealed class FontCacheManagerTests
     {
         var repository = new InMemoryFontRepository();
         await PublishAsync(repository, RuntimeFile("FakeFont", "/fonts/previous.ttf"));
-        using var managerFixture = new FontCacheManagerFixture(repository);
-        var manager = managerFixture.Manager;
-        await manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
+        using var libraryFixture = new RuntimeFontLibraryFixture(repository);
+        var library = libraryFixture.Library;
+        await library.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
         repository.InitializationDelay = _ => Task.FromException(new IOException("Controlled scan initialization failure."));
 
-        await Assert.ThrowsAsync<IOException>(() => manager.StageInventoryAsync(cancellationToken: TestContext.Current.CancellationToken));
-        await AssertPreviousMemoryLookupAsync(manager, repository);
+        await Assert.ThrowsAsync<IOException>(() => library.StageInventoryAsync(cancellationToken: TestContext.Current.CancellationToken));
+        await AssertPreviousMemoryLookupAsync(library, repository);
         repository.InitializationDelay = null;
-        var recovered = manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
+        var recovered = library.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
         Assert.True(recovered.IsCompletedSuccessfully);
         await recovered;
-        await AssertPreviousMemoryLookupAsync(manager, repository);
+        await AssertPreviousMemoryLookupAsync(library, repository);
     }
 
     [Fact]
@@ -254,11 +254,11 @@ public sealed class FontCacheManagerTests
     {
         var repository = new InMemoryFontRepository();
         await PublishAsync(repository, RuntimeFile("FakeFont", "/fonts/published.ttf"));
-        using var managerFixture = new FontCacheManagerFixture(repository);
-        var manager = managerFixture.Manager;
+        using var libraryFixture = new RuntimeFontLibraryFixture(repository);
+        var library = libraryFixture.Library;
         var descriptor = new FontDescriptor("FakeFont", null, false, false);
 
-        await using var lease = await manager.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken);
+        await using var lease = await library.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken);
         Assert.Null(lease);
         Assert.Equal(0, repository.InitializeCallCount);
         Assert.Equal(0, repository.RuntimeSnapshotLoadCallCount);
@@ -270,16 +270,16 @@ public sealed class FontCacheManagerTests
         var repository = new InMemoryFontRepository();
         await PublishAsync(repository, RuntimeFile("FakeFont", "/fonts/published.ttf"));
         var coordinator = new FontMaintenanceCoordinator();
-        using var managerFixture = new FontCacheManagerFixture(repository, coordinator);
-        var manager = managerFixture.Manager;
+        using var libraryFixture = new RuntimeFontLibraryFixture(repository, coordinator);
+        var library = libraryFixture.Library;
         var readiness = new FontCatalogReadiness();
-        using var startup = FontCacheManagerFixture.CreateStartupService(manager, repository,
+        using var startup = RuntimeFontLibraryFixture.CreateStartupService(library, repository,
             new FileRenameManifestStore(Path.Combine(Path.GetTempPath(), "ass-startup-" + Guid.NewGuid().ToString("N"))),
             new InMemoryQuarantineManifestStore(), coordinator, readiness);
 
         await startup.StartAsync(TestContext.Current.CancellationToken);
         Assert.True(await readiness.WaitAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
-        var path = await FontCacheManagerFixture.LookupAsync(manager, new FontDescriptor("FakeFont", null, false, false));
+        var path = await RuntimeFontLibraryFixture.LookupAsync(library, new FontDescriptor("FakeFont", null, false, false));
 
         Assert.NotNull(path);
         Assert.Equal("/fonts/published.ttf", path.Value.Path);
@@ -320,9 +320,9 @@ public sealed class FontCacheManagerTests
         });
 
         var coordinator = new FontMaintenanceCoordinator();
-        using var managerFixture = new FontCacheManagerFixture(repository, coordinator);
+        using var libraryFixture = new RuntimeFontLibraryFixture(repository, coordinator);
         var readiness = new FontCatalogReadiness();
-        using var startup = FontCacheManagerFixture.CreateStartupService(managerFixture.Manager, repository,
+        using var startup = RuntimeFontLibraryFixture.CreateStartupService(libraryFixture.Library, repository,
             new FileRenameManifestStore(root), manifests.Object, coordinator, readiness);
         await using (await coordinator.AcquireExclusiveAsync([second.Path], token))
         {
@@ -372,10 +372,10 @@ public sealed class FontCacheManagerTests
             }
         };
         var coordinator = new FontMaintenanceCoordinator();
-        using var managerFixture = new FontCacheManagerFixture(repository, coordinator);
-        var manager = managerFixture.Manager;
+        using var libraryFixture = new RuntimeFontLibraryFixture(repository, coordinator);
+        var library = libraryFixture.Library;
         var readiness = new FontCatalogReadiness();
-        using var startup = FontCacheManagerFixture.CreateStartupService(manager, repository,
+        using var startup = RuntimeFontLibraryFixture.CreateStartupService(library, repository,
             new FileRenameManifestStore(Path.Combine(Path.GetTempPath(), "ass-startup-" + Guid.NewGuid().ToString("N"))),
             new InMemoryQuarantineManifestStore(), coordinator, readiness, host.Object);
         var startupTask = startup.StartAsync(TestContext.Current.CancellationToken);
@@ -389,7 +389,7 @@ public sealed class FontCacheManagerTests
             Volatile.Write(ref hostStarted, true);
             await initializing.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
             var descriptor = new FontDescriptor("FakeFont", null, false, false);
-            var lookup = manager.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken);
+            var lookup = library.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken);
 
             Assert.True(lookup.IsCompletedSuccessfully);
             Assert.Null(await lookup);
@@ -418,10 +418,10 @@ public sealed class FontCacheManagerTests
         });
         var repository = new InMemoryFontRepository();
         var coordinator = new FontMaintenanceCoordinator();
-        using var managerFixture = new FontCacheManagerFixture(repository, coordinator);
-        var manager = managerFixture.Manager;
+        using var libraryFixture = new RuntimeFontLibraryFixture(repository, coordinator);
+        var library = libraryFixture.Library;
         var readiness = new FontCatalogReadiness();
-        using var startup = FontCacheManagerFixture.CreateStartupService(manager, repository,
+        using var startup = RuntimeFontLibraryFixture.CreateStartupService(library, repository,
             new FileRenameManifestStore(Path.Combine(Path.GetTempPath(), "ass-startup-" + Guid.NewGuid().ToString("N"))),
             new InMemoryQuarantineManifestStore(), coordinator, readiness, host.Object);
         var token = TestContext.Current.CancellationToken;
@@ -441,10 +441,10 @@ public sealed class FontCacheManagerTests
         var normalizer = new Mock<IFontFilenameNormalizationExecutor>();
         normalizer.Setup(item => item.ReconcileAsync(It.IsAny<CancellationToken>())).ThrowsAsync(new IOException("Maintenance journal unavailable."));
         var coordinator = new FontMaintenanceCoordinator();
-        using var managerFixture = new FontCacheManagerFixture(repository, coordinator);
-        var manager = managerFixture.Manager;
+        using var libraryFixture = new RuntimeFontLibraryFixture(repository, coordinator);
+        var library = libraryFixture.Library;
         var readiness = new FontCatalogReadiness();
-        using var startup = FontCacheManagerFixture.CreateStartupService(manager, repository,
+        using var startup = RuntimeFontLibraryFixture.CreateStartupService(library, repository,
             new FileRenameManifestStore(Path.Combine(Path.GetTempPath(), "ass-startup-" + Guid.NewGuid().ToString("N"))),
             new InMemoryQuarantineManifestStore(), coordinator, readiness, normalizer: normalizer.Object);
         var token = TestContext.Current.CancellationToken;
@@ -461,12 +461,12 @@ public sealed class FontCacheManagerTests
     {
         var repository = new InMemoryFontRepository();
         await PublishAsync(repository, RuntimeFile("FakeFont", "/fonts/first.ttf"));
-        using var managerFixture = new FontCacheManagerFixture(repository);
-        var manager = managerFixture.Manager;
-        await manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
+        using var libraryFixture = new RuntimeFontLibraryFixture(repository);
+        var library = libraryFixture.Library;
+        await library.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
         await PublishAsync(repository, RuntimeFile("FakeFont", "/fonts/second.ttf"));
 
-        await using var lease = await manager.AcquireFontAsync(
+        await using var lease = await library.AcquireFontAsync(
             new FontDescriptor("FakeFont", null, false, false),
             [],
             TestContext.Current.CancellationToken);
@@ -487,11 +487,11 @@ public sealed class FontCacheManagerTests
             repository,
             partial with { Faces = [.. partial.Faces.Select(face => face with { UnicodeCoverage = [new UnicodeRange('A', 'A')], RetentionScore = 90 })] },
             complete with { Faces = [.. complete.Faces.Select(face => face with { UnicodeCoverage = [new UnicodeRange('A', 'B')], RetentionScore = 10 })] });
-        using var managerFixture = new FontCacheManagerFixture(repository);
-        var manager = managerFixture.Manager;
-        await manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
+        using var libraryFixture = new RuntimeFontLibraryFixture(repository);
+        var library = libraryFixture.Library;
+        await library.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
 
-        await using var lease = await manager.AcquireFontAsync(
+        await using var lease = await library.AcquireFontAsync(
             new FontDescriptor("Example", 400, false, false),
             ['A', 'B'],
             TestContext.Current.CancellationToken);
@@ -506,22 +506,22 @@ public sealed class FontCacheManagerTests
     {
         var repository = new InMemoryFontRepository();
         await PublishAsync(repository, RuntimeFile("Comic Sans MS", "/fonts/comic.ttf"));
-        using var managerFixture = new FontCacheManagerFixture(repository);
-        var manager = managerFixture.Manager;
-        await manager.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
+        using var libraryFixture = new RuntimeFontLibraryFixture(repository);
+        var library = libraryFixture.Library;
+        await library.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
 
-        var result = await FontCacheManagerFixture.LookupAsync(manager, new FontDescriptor("Comic Sans", null, false, false));
+        var result = await RuntimeFontLibraryFixture.LookupAsync(library, new FontDescriptor("Comic Sans", null, false, false));
 
         Assert.NotNull(result);
         Assert.Equal("/fonts/comic.ttf", result.Value.Path);
     }
 
-    private static async Task AssertPreviousMemoryLookupAsync(FontCacheManager manager, InMemoryFontRepository repository)
+    private static async Task AssertPreviousMemoryLookupAsync(RuntimeFontLibrary library, InMemoryFontRepository repository)
     {
         var initialized = repository.InitializeCallCount;
         var loaded = repository.RuntimeSnapshotLoadCallCount;
         var descriptor = new FontDescriptor("FakeFont", null, false, false);
-        var lookup = manager.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken);
+        var lookup = library.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken);
         Assert.True(lookup.IsCompletedSuccessfully);
         await using var lease = await lookup;
         Assert.NotNull(lease);

@@ -10,11 +10,11 @@ using Moq;
 
 namespace Jellyfin.Plugin.AssSubsetter.Tests.Services;
 
-internal sealed class FontCacheManagerFixture : IDisposable
+internal sealed class RuntimeFontLibraryFixture : IDisposable
 {
     private readonly FontInventoryScanner _scanner;
 
-    public FontCacheManagerFixture(IFontRepository? repository = null, FontMaintenanceCoordinator? coordinator = null)
+    public RuntimeFontLibraryFixture(IFontRepository? repository = null, FontMaintenanceCoordinator? coordinator = null)
     {
         repository ??= new InMemoryFontRepository();
         _scanner = new FontInventoryScanner(
@@ -22,25 +22,25 @@ internal sealed class FontCacheManagerFixture : IDisposable
             () => new FontDirectoryPolicyResolver(null, null, null, includePlatformDefaults: false),
             new PathPhysicalFileIdentityProvider(),
             NullLogger<FontInventoryScanner>.Instance);
-        Manager = new FontCacheManager(repository, _scanner, coordinator ?? new FontMaintenanceCoordinator());
+        Library = new RuntimeFontLibrary(repository, _scanner, coordinator ?? new FontMaintenanceCoordinator());
     }
 
-    public FontCacheManager Manager { get; }
+    public RuntimeFontLibrary Library { get; }
 
     public void Dispose()
     {
-        Manager.Dispose();
+        Library.Dispose();
         _scanner.Dispose();
     }
 
-    public static async Task<(string Path, int FaceIndex)?> LookupAsync(FontCacheManager manager, FontDescriptor descriptor)
+    public static async Task<(string Path, int FaceIndex)?> LookupAsync(RuntimeFontLibrary library, FontDescriptor descriptor)
     {
-        await using var lease = await manager.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken);
+        await using var lease = await library.AcquireFontAsync(descriptor, [], TestContext.Current.CancellationToken);
         return lease is null ? null : (lease.Path, lease.FaceIndex);
     }
 
     public static FontRuntimeSnapshotStartupService CreateStartupService(
-        FontCacheManager manager,
+        RuntimeFontLibrary library,
         IFontRepository repository,
         FileRenameManifestStore renameManifests,
         IQuarantineManifestStore quarantineManifests,
@@ -48,7 +48,7 @@ internal sealed class FontCacheManagerFixture : IDisposable
         FontCatalogReadiness readiness,
         IServerApplicationHost? applicationHost = null,
         IFontFilenameNormalizationExecutor? normalizer = null)
-        => new(manager, NullLogger<FontRuntimeSnapshotStartupService>.Instance, repository, renameManifests, quarantineManifests,
+        => new(library, NullLogger<FontRuntimeSnapshotStartupService>.Instance, repository, renameManifests, quarantineManifests,
             coordinator, applicationHost ?? Mock.Of<IServerApplicationHost>(host => host.CoreStartupHasCompleted),
             normalizer ?? Mock.Of<IFontFilenameNormalizationExecutor>(), readiness);
 }

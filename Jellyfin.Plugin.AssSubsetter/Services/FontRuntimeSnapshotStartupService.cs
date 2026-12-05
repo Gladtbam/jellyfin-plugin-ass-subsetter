@@ -18,7 +18,7 @@ namespace Jellyfin.Plugin.AssSubsetter.Services;
 public sealed class FontRuntimeSnapshotStartupService : BackgroundService
 {
     private static readonly TimeSpan _startupCheckInterval = TimeSpan.FromMilliseconds(250);
-    private readonly FontCacheManager _fontCacheManager;
+    private readonly RuntimeFontLibrary _fontLibrary;
     private readonly ILogger<FontRuntimeSnapshotStartupService> _logger;
     private readonly IFontInventoryReader _repository;
     private readonly FileRenameManifestStore _renameManifests;
@@ -30,7 +30,7 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
     private readonly PlatformPhysicalFileIdentityProvider _identity = new();
 
     /// <summary>Initializes a new instance of the <see cref="FontRuntimeSnapshotStartupService"/> class with both durable maintenance journals.</summary>
-    /// <param name="fontCacheManager">The owner of the published immutable runtime snapshot.</param>
+    /// <param name="fontLibrary">The owner of the published immutable runtime snapshot.</param>
     /// <param name="logger">The diagnostic sink for startup failures.</param>
     /// <param name="repository">The durable catalog whose published generation may still contain moved paths.</param>
     /// <param name="renameManifests">The durable rename transition journal.</param>
@@ -40,7 +40,7 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
     /// <param name="normalizer">Recovers durable rename and quarantine state before new maintenance work is allowed.</param>
     /// <param name="readiness">Reports the result of catalog recovery to other font consumers.</param>
     public FontRuntimeSnapshotStartupService(
-        FontCacheManager fontCacheManager,
+        RuntimeFontLibrary fontLibrary,
         ILogger<FontRuntimeSnapshotStartupService> logger,
         IFontInventoryReader repository,
         FileRenameManifestStore renameManifests,
@@ -50,7 +50,7 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
         IFontFilenameNormalizationExecutor normalizer,
         FontCatalogReadiness readiness)
     {
-        _fontCacheManager = fontCacheManager ?? throw new ArgumentNullException(nameof(fontCacheManager));
+        _fontLibrary = fontLibrary ?? throw new ArgumentNullException(nameof(fontLibrary));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _repository = repository ?? throw new ArgumentNullException(nameof(repository));
         _renameManifests = renameManifests ?? throw new ArgumentNullException(nameof(renameManifests));
@@ -79,7 +79,7 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
             }
 
             stoppingToken.ThrowIfCancellationRequested();
-            await _fontCacheManager.LoadPublishedSnapshotAsync(
+            await _fontLibrary.LoadPublishedSnapshotAsync(
                 async token =>
                 {
                     await _normalizer.ReconcileAsync(token).ConfigureAwait(false);

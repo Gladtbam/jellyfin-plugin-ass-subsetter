@@ -14,7 +14,7 @@ namespace Jellyfin.Plugin.AssSubsetter.Services;
 /// <summary>
 /// Owns the published in-memory font lookup snapshot and read leases used by subtitle processing.
 /// </summary>
-public sealed class FontCacheManager : IDisposable
+public sealed class RuntimeFontLibrary : IDisposable
 {
     private readonly IFontRepository _repository;
     private readonly FontInventoryScanner _scanner;
@@ -25,11 +25,11 @@ public sealed class FontCacheManager : IDisposable
     private readonly AsyncLocal<SubtitleFontDependencyValidation?> _dependencyValidation = new();
     private RuntimeFontIndex _runtimeIndex = RuntimeFontIndex.Empty;
 
-    /// <summary>Initializes a new instance of the <see cref="FontCacheManager"/> class backed by SQLite.</summary>
+    /// <summary>Initializes a new instance of the <see cref="RuntimeFontLibrary"/> class backed by SQLite.</summary>
     /// <param name="repository">The durable font catalog.</param>
     /// <param name="scanner">The staged inventory scanner.</param>
     /// <param name="coordinator">The file read/maintenance coordinator.</param>
-    public FontCacheManager(
+    public RuntimeFontLibrary(
         IFontRepository repository,
         FontInventoryScanner scanner,
         FontMaintenanceCoordinator coordinator)
@@ -79,7 +79,7 @@ public sealed class FontCacheManager : IDisposable
     internal void ValidateFontDependency(FontDescriptor descriptor, IReadOnlyCollection<uint> characters, FontFileLease? lease, byte[]? bytes)
         => _dependencyValidation.Value?.Observe(descriptor, characters, lease, bytes);
 
-    /// <summary>Releases synchronization resources owned by the manager.</summary>
+    /// <summary>Releases synchronization resources owned by the library.</summary>
     public void Dispose() => _loadGate.Dispose();
 
     /// <summary>Restores durable path fences within the same boundary as startup snapshot publication.</summary>

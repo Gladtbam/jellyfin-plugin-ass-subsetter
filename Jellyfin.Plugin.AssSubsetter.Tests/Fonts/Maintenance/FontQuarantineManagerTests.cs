@@ -166,11 +166,11 @@ public sealed class FontQuarantineManagerTests
             Items = [Assert.Single(manifest.Items) with { Status = durableStatus }]
         }, CancellationToken.None);
         var coordinator = new FontMaintenanceCoordinator();
-        using var managerFixture = new Tests.Services.FontCacheManagerFixture(fixture.Repository, coordinator);
-        var manager = managerFixture.Manager;
+        using var libraryFixture = new Tests.Services.RuntimeFontLibraryFixture(fixture.Repository, coordinator);
+        var library = libraryFixture.Library;
         var readiness = new FontCatalogReadiness();
-        using var startup = Tests.Services.FontCacheManagerFixture.CreateStartupService(
-            manager,
+        using var startup = Tests.Services.RuntimeFontLibraryFixture.CreateStartupService(
+            library,
             fixture.Repository,
             new FileRenameManifestStore(Path.Combine(Path.GetTempPath(), "rename-test-" + Guid.NewGuid().ToString("N"))),
             fixture.ManifestStore,
@@ -181,7 +181,7 @@ public sealed class FontQuarantineManagerTests
         Assert.True(await readiness.WaitAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
 
         Assert.False(coordinator.IsPathAvailable(fixture.SourcePath));
-        Assert.NotEqual(fixture.SourcePath, (await Tests.Services.FontCacheManagerFixture.LookupAsync(manager, new FontDescriptor("Family", null, false, false)))?.Path);
+        Assert.NotEqual(fixture.SourcePath, (await Tests.Services.RuntimeFontLibraryFixture.LookupAsync(library, new FontDescriptor("Family", null, false, false)))?.Path);
     }
 
     [Fact]
@@ -202,10 +202,10 @@ public sealed class FontQuarantineManagerTests
             addedPathWasLeased |= coordinator.IsInUse(addedPath);
             return (IReadOnlyList<QuarantineManifest>)[++reads == 1 ? manifest with { Items = [initial] } : manifest];
         });
-        using var manager = new Tests.Services.FontCacheManagerFixture(fixture.Repository, coordinator);
+        using var libraryFixture = new Tests.Services.RuntimeFontLibraryFixture(fixture.Repository, coordinator);
         var readiness = new FontCatalogReadiness();
-        using var startup = Tests.Services.FontCacheManagerFixture.CreateStartupService(
-            manager.Manager,
+        using var startup = Tests.Services.RuntimeFontLibraryFixture.CreateStartupService(
+            libraryFixture.Library,
             fixture.Repository,
             new FileRenameManifestStore(Path.Combine(Path.GetTempPath(), "rename-test-" + Guid.NewGuid().ToString("N"))),
             manifests.Object,

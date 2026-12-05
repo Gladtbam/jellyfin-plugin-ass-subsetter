@@ -214,10 +214,10 @@ public sealed class FontOperationRequestSchedulerTests
             await new FontOperationRequestStore(repository, TimeProvider.System).CreateTaskAsync(FontOperationKind.Analyze, "rename-refresh:startup", token);
         });
         var coordinator = new FontMaintenanceCoordinator();
-        using var managerFixture = new FontCacheManagerFixture(repository, coordinator);
-        var cache = managerFixture.Manager;
+        using var libraryFixture = new RuntimeFontLibraryFixture(repository, coordinator);
+        var library = libraryFixture.Library;
         var readiness = new FontCatalogReadiness();
-        using var recovery = FontCacheManagerFixture.CreateStartupService(cache, repository,
+        using var recovery = RuntimeFontLibraryFixture.CreateStartupService(library, repository,
             new FileRenameManifestStore(Path.Combine(Path.GetTempPath(), "ass-startup-" + Guid.NewGuid().ToString("N"))),
             new InMemoryQuarantineManifestStore(), coordinator, readiness, normalizer: normalizer.Object);
         await recovery.StartAsync(CancellationToken.None);

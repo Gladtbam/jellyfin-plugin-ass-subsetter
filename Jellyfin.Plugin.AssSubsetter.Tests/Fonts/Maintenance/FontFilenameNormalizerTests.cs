@@ -398,11 +398,11 @@ public class FontFilenameNormalizerTests
         await Assert.ThrowsAsync<SimulatedCrashException>(() => fixture.Normalizer.ExecuteAsync(request, CancellationToken.None));
 
         var restartedCoordinator = new FontMaintenanceCoordinator();
-        using var managerFixture = new Jellyfin.Plugin.AssSubsetter.Tests.Services.FontCacheManagerFixture(fixture.Repository, restartedCoordinator);
-        var manager = managerFixture.Manager;
+        using var libraryFixture = new Jellyfin.Plugin.AssSubsetter.Tests.Services.RuntimeFontLibraryFixture(fixture.Repository, restartedCoordinator);
+        var library = libraryFixture.Library;
         var readiness = new FontCatalogReadiness();
-        using var startup = Tests.Services.FontCacheManagerFixture.CreateStartupService(
-            manager,
+        using var startup = Tests.Services.RuntimeFontLibraryFixture.CreateStartupService(
+            library,
             fixture.Repository,
             fixture.Manifests,
             new InMemoryQuarantineManifestStore(),
@@ -431,11 +431,11 @@ public class FontFilenameNormalizerTests
         await Assert.ThrowsAsync<SimulatedCrashException>(() => fixture.Normalizer.RollbackAsync(rollback, CancellationToken.None));
 
         var restartedCoordinator = new FontMaintenanceCoordinator();
-        using var managerFixture = new Jellyfin.Plugin.AssSubsetter.Tests.Services.FontCacheManagerFixture(fixture.Repository, restartedCoordinator);
-        var manager = managerFixture.Manager;
+        using var libraryFixture = new Jellyfin.Plugin.AssSubsetter.Tests.Services.RuntimeFontLibraryFixture(fixture.Repository, restartedCoordinator);
+        var library = libraryFixture.Library;
         var readiness = new FontCatalogReadiness();
-        using var startup = Tests.Services.FontCacheManagerFixture.CreateStartupService(
-            manager,
+        using var startup = Tests.Services.RuntimeFontLibraryFixture.CreateStartupService(
+            library,
             fixture.Repository,
             fixture.Manifests,
             new InMemoryQuarantineManifestStore(),

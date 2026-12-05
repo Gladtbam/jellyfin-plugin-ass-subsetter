@@ -26,17 +26,17 @@ public sealed class FontAnalysisWorkflow
 
     /// <summary>Initializes a new instance of the <see cref="FontAnalysisWorkflow"/> class.</summary>
     /// <param name="repository">The versioned font catalog.</param>
-    /// <param name="fontCacheManager">The inventory and publication owner.</param>
+    /// <param name="fontLibrary">The inventory and publication owner.</param>
     /// <param name="analyzer">The duplicate analysis engine.</param>
     /// <param name="candidateService">The rename candidate lifecycle.</param>
     /// <param name="logger">The analysis stage logger.</param>
-    public FontAnalysisWorkflow(IFontRepository repository, FontCacheManager fontCacheManager, FontDuplicateAnalyzer analyzer, FontRenameCandidateService candidateService, ILogger<FontAnalysisWorkflow> logger)
+    public FontAnalysisWorkflow(IFontRepository repository, RuntimeFontLibrary fontLibrary, FontDuplicateAnalyzer analyzer, FontRenameCandidateService candidateService, ILogger<FontAnalysisWorkflow> logger)
         : this(
             repository,
-            (fontCacheManager ?? throw new ArgumentNullException(nameof(fontCacheManager))).StageInventoryAsync,
+            (fontLibrary ?? throw new ArgumentNullException(nameof(fontLibrary))).StageInventoryAsync,
             (analyzer ?? throw new ArgumentNullException(nameof(analyzer))).AnalyzeAsync,
-            (batch, prepared, token) => fontCacheManager.PublishAnalyzedGenerationAsync(batch, token, prepared),
-            (scan, progress, token) => fontCacheManager.ValidatePublicationInputsAsync(scan, token, progress),
+            (batch, prepared, token) => fontLibrary.PublishAnalyzedGenerationAsync(batch, token, prepared),
+            (scan, progress, token) => fontLibrary.ValidatePublicationInputsAsync(scan, token, progress),
             (candidateService ?? throw new ArgumentNullException(nameof(candidateService))).PrepareForPublicationAsync,
             repairCandidates: async (requestId, token) =>
             {

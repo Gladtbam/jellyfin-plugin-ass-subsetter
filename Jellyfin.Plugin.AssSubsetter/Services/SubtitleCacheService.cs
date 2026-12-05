@@ -16,7 +16,7 @@ namespace Jellyfin.Plugin.AssSubsetter.Services;
 /// </summary>
 public class SubtitleCacheService : IHostedService, IDisposable
 {
-    private readonly FontCacheManager? _fontCacheManager;
+    private readonly RuntimeFontLibrary? _fontLibrary;
     private readonly Func<PluginConfiguration> _configFactory;
     private readonly SubtitleCacheFormat _subsetting;
     private readonly SubtitleCacheFormat _sup;
@@ -50,7 +50,7 @@ public class SubtitleCacheService : IHostedService, IDisposable
     /// <param name="mksMuxer">The MKS muxer instance.</param>
     /// <param name="cacheFolderPath">Optional custom cache path.</param>
     /// <param name="logger">The logger instance.</param>
-    /// <param name="fontCacheManager">The shared font selection and dependency validator.</param>
+    /// <param name="fontLibrary">The shared font selection and dependency validator.</param>
     public SubtitleCacheService(
         Func<PluginConfiguration> configFactory,
         AssProcessor assProcessor,
@@ -58,10 +58,10 @@ public class SubtitleCacheService : IHostedService, IDisposable
         MksMuxer? mksMuxer,
         string cacheFolderPath,
         ILogger<SubtitleCacheService> logger,
-        FontCacheManager? fontCacheManager = null)
+        RuntimeFontLibrary? fontLibrary = null)
     {
         _configFactory = configFactory;
-        _fontCacheManager = fontCacheManager;
+        _fontLibrary = fontLibrary;
         _subsetting = SubtitleCacheFormat.Subsetting(assProcessor);
         _sup = SubtitleCacheFormat.Sup(assToSupConverter);
         _mks = SubtitleCacheFormat.Mks(assProcessor, mksMuxer);
@@ -219,7 +219,7 @@ public class SubtitleCacheService : IHostedService, IDisposable
 
     private (string Path, SubtitleFontDependencies? Dependencies) CaptureCacheIdentity(CacheRequest request)
     {
-        var dependencies = _fontCacheManager?.GetSubtitleDependencies(request.SourcePath);
+        var dependencies = _fontLibrary?.GetSubtitleDependencies(request.SourcePath);
         var fingerprint = SubtitleCacheFingerprint.Create(
             request.SourcePath,
             request.Format.Mode,
@@ -261,7 +261,7 @@ public class SubtitleCacheService : IHostedService, IDisposable
                 return null;
             }
 
-            using var validation = dependencies is null ? null : _fontCacheManager?.BeginDependencyValidation(dependencies);
+            using var validation = dependencies is null ? null : _fontLibrary?.BeginDependencyValidation(dependencies);
             var success = await AtomicCacheFile.WriteAsync(
                 cachePath,
                 async (temporaryPath, token) =>
