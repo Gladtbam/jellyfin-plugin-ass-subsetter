@@ -17,8 +17,8 @@ public interface IFontAnalysisEvidenceRepository : IFontInventoryReader
     /// <returns>The stored payload, or <see langword="null"/> when no compatible evidence exists.</returns>
     Task<string?> LoadReusableDeepEvidenceAsync(FontFileRecord file, string evidenceKey, CancellationToken cancellationToken);
 
-    /// <summary>Persists validated evidence for one physical file in the current generation.</summary>
-    /// <param name="fileId">The current persisted file identifier.</param>
+    /// <summary>Persists validated evidence for the content of one physical file, beyond the lifetime of its generation.</summary>
+    /// <param name="fileId">The current persisted file identifier; nothing is stored when it no longer exists.</param>
     /// <param name="evidenceKey">The parser and native-environment compatibility key.</param>
     /// <param name="payload">The serialized comparison and quality evidence.</param>
     /// <param name="cancellationToken">Cancels persistence.</param>

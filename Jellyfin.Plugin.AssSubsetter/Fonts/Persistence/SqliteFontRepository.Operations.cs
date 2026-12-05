@@ -71,13 +71,11 @@ public sealed partial class SqliteFontRepository
         await using var scope = context.ConfigureAwait(false);
         var modified = file.ModifiedUtc.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
         var hash = file.Sha256.ToArray();
-        var payload = await (
-            from evidence in context.Set<FontDeepEvidenceRow>()
-            join saved in context.Set<FontFileRow>() on evidence.FileId equals saved.Id
-            where saved.PhysicalIdentity == file.PhysicalIdentity && saved.Size == file.Size
-                && saved.ModifiedUtc == modified && saved.Sha256 == hash && evidence.EvidenceKey == evidenceKey
-            orderby evidence.FileId descending
-            select evidence.PayloadGzip).FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        var payload = await context.Set<DeepEvidenceCacheRow>()
+            .Where(row => row.PhysicalIdentity == file.PhysicalIdentity && row.Size == file.Size
+                && row.ModifiedUtc == modified && row.Sha256 == hash && row.EvidenceKey == evidenceKey)
+            .Select(row => row.PayloadGzip)
+            .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         return payload is null ? null : DecompressDeepEvidence(payload);
     }
 

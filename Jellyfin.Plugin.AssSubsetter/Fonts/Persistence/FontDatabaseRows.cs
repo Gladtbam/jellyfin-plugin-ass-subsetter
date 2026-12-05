@@ -176,9 +176,15 @@ internal static class FontDatabaseRows
         public byte[] CompactValue { get; set; } = [];
     }
 
-    internal sealed class FontDeepEvidenceRow
+    internal sealed class DeepEvidenceCacheRow
     {
-        public long FileId { get; set; }
+        public string PhysicalIdentity { get; set; } = null!;
+
+        public long Size { get; set; }
+
+        public string ModifiedUtc { get; set; } = null!;
+
+        public byte[] Sha256 { get; set; } = [];
 
         public string EvidenceKey { get; set; } = null!;
 

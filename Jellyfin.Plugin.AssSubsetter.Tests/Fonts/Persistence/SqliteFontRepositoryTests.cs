@@ -390,13 +390,13 @@ public sealed partial class SqliteFontRepositoryTests
         string[] expectedTables =
         [
             "analysis_batch",
+            "deep_evidence_cache",
             "duplicate_group",
             "face_coverage",
             "face_name",
             "face_name_evidence",
             "face_table",
             "font_axis",
-            "font_deep_evidence",
             "font_face",
             "font_file",
             "font_named_instance",
@@ -444,7 +444,7 @@ public sealed partial class SqliteFontRepositoryTests
     [InlineData(5)]
     [InlineData(6)]
     [InlineData(7)]
-    [InlineData(9)]
+    [InlineData(10)]
     public async Task EnsureCreatedAsync_ShouldRejectUnsupportedSchemaWithoutChangingStoredData(int version)
     {
         await using var connection = new SqliteConnection("Data Source=:memory:");
@@ -892,6 +892,69 @@ public sealed partial class SqliteFontRepositoryTests
             await fixture.Repository.WriteInventoryAsync(generation, [CreateFile(path, path)], CancellationToken.None);
             return generation;
         }
+    }
+
+    [Fact]
+    public async Task PruneObsoleteGenerationsAsync_KeepsDeepEvidenceForContentAnyRemainingGenerationHolds()
+    {
+        await using var fixture = await SqliteRepositoryFixture.CreateAsync();
+        var oldGeneration = await fixture.Repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        // The rewritten file kept its path, size, and modification time, but not its content.
+        var rewritten = CreateFile("rewritten.ttf", "Rewritten") with { Sha256 = Enumerable.Repeat((byte)1, 32).ToArray() };
+        await fixture.Repository.WriteInventoryAsync(oldGeneration, [CreateFile("kept.ttf", "Kept"), CreateFile("building.ttf", "Building"), CreateFile("gone.ttf", "Gone"), rewritten], CancellationToken.None);
+        foreach (var file in await fixture.Repository.LoadInventoryAsync(oldGeneration, CancellationToken.None))
+        {
+            await fixture.Repository.SaveDeepEvidenceAsync(file.Id, "deep", file.Path, CancellationToken.None);
+        }
+
+        await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = oldGeneration, Status = AnalysisBatchStatus.Complete, StartedUtc = DateTimeOffset.UnixEpoch, CompletedUtc = DateTimeOffset.UnixEpoch, SummaryJson = "{\"faceScores\":[]}" }, CancellationToken.None);
+        var currentGeneration = await fixture.Repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        await fixture.Repository.WriteInventoryAsync(currentGeneration, [CreateFile("kept.ttf", "Kept"), CreateFile("rewritten.ttf", "Rewritten")], CancellationToken.None);
+        await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = currentGeneration, Status = AnalysisBatchStatus.Complete, StartedUtc = DateTimeOffset.UnixEpoch.AddDays(1), CompletedUtc = DateTimeOffset.UnixEpoch.AddDays(1), SummaryJson = "{\"faceScores\":[]}" }, CancellationToken.None);
+        var buildingGeneration = await fixture.Repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        await fixture.Repository.WriteInventoryAsync(buildingGeneration, [CreateFile("building.ttf", "Building")], CancellationToken.None);
+
+        Assert.Equal(1, await fixture.Repository.PruneAnalysisBatchesAsync(1, CancellationToken.None));
+        Assert.Equal(1, await fixture.Repository.PruneObsoleteGenerationsAsync(1, DateTimeOffset.UtcNow.AddDays(-1), null, CancellationToken.None));
+
+        Assert.Empty(await fixture.Repository.LoadInventoryAsync(oldGeneration, CancellationToken.None));
+        Assert.Equal("kept.ttf", await fixture.Repository.LoadReusableDeepEvidenceAsync(CreateFile("kept.ttf", "Kept"), "deep", CancellationToken.None));
+        Assert.Equal("building.ttf", await fixture.Repository.LoadReusableDeepEvidenceAsync(CreateFile("building.ttf", "Building"), "deep", CancellationToken.None));
+        Assert.Null(await fixture.Repository.LoadReusableDeepEvidenceAsync(CreateFile("gone.ttf", "Gone"), "deep", CancellationToken.None));
+        Assert.Null(await fixture.Repository.LoadReusableDeepEvidenceAsync(rewritten, "deep", CancellationToken.None));
+        await using var connection = await fixture.Database.OpenConnectionAsync(CancellationToken.None);
+        Assert.Equal(2L, await ExecuteScalarAsync<long>(connection, "SELECT COUNT(*) FROM deep_evidence_cache;"));
+    }
+
+    [Fact]
+    public async Task SaveDeepEvidenceAsync_KeepsOneEntryPerContentAndLoadsItOnlyForThatContentAndKey()
+    {
+        await using var fixture = await SqliteRepositoryFixture.CreateAsync();
+        var generation = await fixture.Repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var stored = CreateFile("font.ttf", "Font") with { Sha256 = Enumerable.Range(0, 32).Select(value => (byte)value).ToArray() };
+        await fixture.Repository.WriteInventoryAsync(generation, [stored], CancellationToken.None);
+        var fileId = Assert.Single(await fixture.Repository.LoadInventoryAsync(generation, CancellationToken.None)).Id;
+
+        await fixture.Repository.SaveDeepEvidenceAsync(fileId, "deep-old", "old", CancellationToken.None);
+        await fixture.Repository.SaveDeepEvidenceAsync(fileId, "deep-new", "new", CancellationToken.None);
+        await fixture.Repository.SaveDeepEvidenceAsync(fileId + 1, "deep-new", "missing file", CancellationToken.None);
+
+        Assert.Equal("new", await fixture.Repository.LoadReusableDeepEvidenceAsync(stored, "deep-new", CancellationToken.None));
+        Assert.Null(await fixture.Repository.LoadReusableDeepEvidenceAsync(stored, "deep-old", CancellationToken.None));
+        FontFileRecord[] changed =
+        [
+            stored with { PhysicalIdentity = "other.ttf" },
+            stored with { Size = stored.Size + 1 },
+            stored with { ModifiedUtc = stored.ModifiedUtc.AddSeconds(1) },
+            stored with { Sha256 = new byte[32] }
+        ];
+        foreach (var file in changed)
+        {
+            Assert.Null(await fixture.Repository.LoadReusableDeepEvidenceAsync(file, "deep-new", CancellationToken.None));
+        }
+
+        await using var connection = await fixture.Database.OpenConnectionAsync(CancellationToken.None);
+        Assert.Equal(1L, await ExecuteScalarAsync<long>(connection, "SELECT COUNT(*) FROM deep_evidence_cache;"));
     }
 
     [Fact]

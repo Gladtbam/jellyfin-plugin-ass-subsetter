@@ -89,7 +89,7 @@ public sealed class SqliteRenameCandidateTests
         Assert.Equal(fixture.Items[0].File.Sha256.ToArray(), loaded.Items[0].File.Sha256.ToArray());
         Assert.Equal(fixture.State.Rules, loaded.Context.State.Rules);
         Assert.Equal(fixture.State.GeneratedUtc, loaded.Context.State.GeneratedUtc);
-        Assert.Equal(8, SqliteSchema.CurrentVersion);
+        Assert.Equal(9, SqliteSchema.CurrentVersion);
     }
 
     [Fact]

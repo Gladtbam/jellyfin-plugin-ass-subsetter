@@ -61,9 +61,15 @@ internal sealed class FontDbContext : DbContext
         face_coverage.HasIndex(nameof(FaceCoverageRow.FaceId), nameof(FaceCoverageRow.CoverageKind)).IsUnique();
         face_coverage.HasOne<FontFaceRow>().WithMany().HasForeignKey(row => row.FaceId).OnDelete(DeleteBehavior.Cascade);
 
-        var font_deep_evidence = Configure<FontDeepEvidenceRow>(modelBuilder, "font_deep_evidence", nameof(FontDeepEvidenceRow.FileId));
-        font_deep_evidence.Property(row => row.FileId).ValueGeneratedNever();
-        font_deep_evidence.HasOne<FontFileRow>().WithMany().HasForeignKey(row => row.FileId).OnDelete(DeleteBehavior.Cascade);
+        // Keyed by file content rather than by a file row, so the evidence outlives the generations that observed it.
+        // One row per content: evidence from an older parser is replaced when the content is analyzed again.
+        Configure<DeepEvidenceCacheRow>(
+            modelBuilder,
+            "deep_evidence_cache",
+            nameof(DeepEvidenceCacheRow.PhysicalIdentity),
+            nameof(DeepEvidenceCacheRow.Size),
+            nameof(DeepEvidenceCacheRow.ModifiedUtc),
+            nameof(DeepEvidenceCacheRow.Sha256));
 
         var analysis_batch = Configure<AnalysisBatchRow>(modelBuilder, "analysis_batch", nameof(AnalysisBatchRow.Id));
         analysis_batch.HasOne<ScanGenerationRow>().WithMany().HasForeignKey(row => row.GenerationId).OnDelete(DeleteBehavior.Restrict);
@@ -159,7 +165,7 @@ internal sealed class FontDbContext : DbContext
         }
     }
 
-    private static EntityTypeBuilder<T> Configure<T>(ModelBuilder modelBuilder, string table, string key)
+    private static EntityTypeBuilder<T> Configure<T>(ModelBuilder modelBuilder, string table, params string[] key)
         where T : class
     {
         var entity = modelBuilder.Entity<T>();

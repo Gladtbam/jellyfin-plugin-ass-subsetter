@@ -17,7 +17,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
     private readonly List<OperationRequest> _operationRequests = [];
     private readonly List<MaintenanceBatch> _maintenanceBatches = [];
     private readonly List<PerformanceSample> _performanceSamples = [];
-    private readonly Dictionary<long, (string EvidenceKey, string Payload)> _deepEvidence = [];
+    private readonly Dictionary<(string PhysicalIdentity, long Size, DateTimeOffset ModifiedUtc, string Sha256), (string EvidenceKey, string Payload)> _deepEvidence = [];
     private long _nextGenerationId;
     private long _nextAnalysisBatchId;
     private long _nextOperationRequestId;
@@ -327,6 +327,12 @@ internal sealed class InMemoryFontRepository : IFontRepository
                 _generationCreatedUtc.Remove(id);
             }
 
+            var held = _generations.Values.SelectMany(files => files).Select(ContentKey).ToHashSet();
+            foreach (var content in _deepEvidence.Keys.Where(content => !held.Contains(content)).ToArray())
+            {
+                _deepEvidence.Remove(content);
+            }
+
             progress?.Report(100);
             return Task.FromResult(obsolete.Length);
         }
@@ -455,25 +461,15 @@ internal sealed class InMemoryFontRepository : IFontRepository
         }
     }
 
+    private static (string PhysicalIdentity, long Size, DateTimeOffset ModifiedUtc, string Sha256) ContentKey(FontFileRecord file)
+        => (file.PhysicalIdentity, file.Size, file.ModifiedUtc, Convert.ToHexString(file.Sha256.Span));
+
     public Task<string?> LoadReusableDeepEvidenceAsync(FontFileRecord file, string evidenceKey, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
-            foreach (var candidate in _generations.Values.SelectMany(files => files).OrderByDescending(candidate => candidate.Id))
-            {
-                if (candidate.PhysicalIdentity == file.PhysicalIdentity
-                    && candidate.Size == file.Size
-                    && candidate.ModifiedUtc == file.ModifiedUtc
-                    && candidate.Sha256.Span.SequenceEqual(file.Sha256.Span)
-                    && _deepEvidence.TryGetValue(candidate.Id, out var cached)
-                    && cached.EvidenceKey == evidenceKey)
-                {
-                    return Task.FromResult<string?>(cached.Payload);
-                }
-            }
-
-            return Task.FromResult<string?>(null);
+            return Task.FromResult(_deepEvidence.TryGetValue(ContentKey(file), out var cached) && cached.EvidenceKey == evidenceKey ? cached.Payload : null);
         }
     }
 
@@ -482,7 +478,12 @@ internal sealed class InMemoryFontRepository : IFontRepository
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
-            _deepEvidence[fileId] = (evidenceKey, payload);
+            // Test inventories may reuse a record in several generations; the newest one is the current file.
+            if (_generations.OrderByDescending(generation => generation.Key).SelectMany(generation => generation.Value).FirstOrDefault(file => file.Id == fileId) is { } file)
+            {
+                _deepEvidence[ContentKey(file)] = (evidenceKey, payload);
+            }
+
             return Task.CompletedTask;
         }
     }

@@ -63,7 +63,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
             cancellationToken);
     }
 
-    /// <summary>Deletes unused inventory generations one at a time to bound each SQLite transaction.</summary>
+    /// <summary>Deletes unused inventory generations one at a time to bound each SQLite transaction, then the deep evidence no remaining file holds.</summary>
     /// <param name="publishedGenerationRetentionCount">Number of recent published generations to keep; zero retains them all.</param>
     /// <param name="abandonedBeforeUtc">Building generations older than this instant are considered abandoned.</param>
     /// <param name="progress">Reports the share of candidate generations completed.</param>
@@ -131,6 +131,20 @@ public sealed partial class SqliteFontRepository : IFontRepository
                     progress?.Report(processed * 100d / candidates.Count);
                 }
 
+                // Evidence is kept while any remaining generation, published or not, holds the same content.
+                var collect = connection.CreateCommand();
+                await using (collect.ConfigureAwait(false))
+                {
+                    collect.CommandText = """
+                        DELETE FROM deep_evidence_cache
+                        WHERE NOT EXISTS (
+                            SELECT 1 FROM font_file f
+                            WHERE f.physical_identity = deep_evidence_cache.physical_identity AND f.size = deep_evidence_cache.size
+                              AND f.modified_utc = deep_evidence_cache.modified_utc AND f.sha256 = deep_evidence_cache.sha256);
+                        """;
+                    await collect.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                }
+
                 if (candidates.Count == 0)
                 {
                     progress?.Report(100);
@@ -157,8 +171,8 @@ public sealed partial class SqliteFontRepository : IFontRepository
         return LoadRuntimeFacesCoreAsync(generationId, cancellationToken);
     }
 
-    /// <summary>Stores complete deep evidence after the current physical file is verified.</summary>
-    /// <param name="fileId">The current persisted file identifier.</param>
+    /// <summary>Stores complete deep evidence for the content of a verified physical file, replacing any earlier evidence for that content.</summary>
+    /// <param name="fileId">The current persisted file identifier; nothing is stored when it no longer exists.</param>
     /// <param name="evidenceKey">The parser and native-environment compatibility key.</param>
     /// <param name="payload">The serialized evidence.</param>
     /// <param name="cancellationToken">Cancels persistence.</param>
@@ -169,7 +183,10 @@ public sealed partial class SqliteFontRepository : IFontRepository
             {
                 var command = connection.CreateCommand();
                 await using var commandScope = command.ConfigureAwait(false);
-                command.CommandText = "INSERT OR REPLACE INTO font_deep_evidence(file_id, evidence_key, payload_gzip) VALUES ($fileId, $evidenceKey, $payload);";
+                command.CommandText = """
+                    INSERT OR REPLACE INTO deep_evidence_cache(physical_identity, size, modified_utc, sha256, evidence_key, payload_gzip)
+                    SELECT physical_identity, size, modified_utc, sha256, $evidenceKey, $payload FROM font_file WHERE id = $fileId;
+                    """;
                 command.Parameters.AddWithValue("$fileId", fileId);
                 command.Parameters.AddWithValue("$evidenceKey", evidenceKey);
                 command.Parameters.AddWithValue("$payload", CompressDeepEvidence(payload));
