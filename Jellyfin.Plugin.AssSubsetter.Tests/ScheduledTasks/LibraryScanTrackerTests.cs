@@ -53,12 +53,13 @@ public sealed class LibraryScanTrackerTests : IDisposable
 
         var video = new Video { Id = itemId, Path = videoPath };
         _subtitles.Record(itemId, assPath);
+        var processed = SignalOn(video);
 
         await _tracker.StartAsync(TestContext.Current.CancellationToken);
 
         RaiseItemAddedSynchronously(new ItemChangeEventArgs { Item = video });
 
-        await Task.Delay(100, TestContext.Current.CancellationToken);
+        await processed.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
         _mockCacheService.Verify(
             s => s.GetOrGenerateSubtitleAsync(itemId, assPath, It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
@@ -142,17 +143,24 @@ public sealed class LibraryScanTrackerTests : IDisposable
     }
 
     [Fact]
-    public void ProcessItem_ShouldDoNothing_WhenAutoScanIsDisabled()
+    public async Task ProcessItem_ShouldDoNothing_WhenAutoScanIsDisabled()
     {
+        var token = TestContext.Current.CancellationToken;
+        var ignored = await CreateVideoAsync("ignored");
+        var sentinel = await CreateVideoAsync("sentinel");
+        var sentinelProcessed = SignalOn(sentinel);
+
+        await _tracker.StartAsync(token);
         _config.EnableAutoScanProcessing = false;
+        RaiseItemAddedSynchronously(new ItemChangeEventArgs { Item = ignored });
 
-        var video = new Video { Id = Guid.NewGuid(), Path = "dummy.mkv" };
+        // Enabled again only for the sentinel, which would be processed after the ignored item had it been queued.
+        _config.EnableAutoScanProcessing = true;
+        RaiseItemAddedSynchronously(new ItemChangeEventArgs { Item = sentinel });
+        await sentinelProcessed.WaitAsync(TimeSpan.FromSeconds(5), token);
 
-        RaiseItemAddedSynchronously(new ItemChangeEventArgs { Item = video });
-
-        Thread.Sleep(50);
         _mockCacheService.Verify(
-            s => s.GetOrGenerateSubtitleAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            s => s.GetOrGenerateSubtitleAsync(ignored.Id, It.IsAny<string>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 

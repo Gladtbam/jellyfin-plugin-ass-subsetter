@@ -113,20 +113,33 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
             // Ignore exceptions if the manager is already disposed during shutdown
         }
 
-        Task[] tasks;
         lock (_taskGate)
         {
             _stopping = true;
-            tasks =
+        }
+
+        // No prefetch can start once stopping is set, so this is every prefetch still running.
+        var tasks = RunningPrefetches();
+        await _stoppingCts.CancelAsync().ConfigureAwait(false);
+        await Task.WhenAll(tasks).WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Waits for the prefetches already started to finish, without cancelling them.</summary>
+    /// <returns>A task that completes when those prefetches have finished.</returns>
+    internal Task WaitForRunningPrefetchesAsync() => Task.WhenAll(RunningPrefetches());
+
+    // A prefetch is tracked before the event that starts it returns, and stays tracked until it finishes.
+    private Task[] RunningPrefetches()
+    {
+        lock (_taskGate)
+        {
+            return
             [
                 .. _prefetchTasks.Values
                     .Where(static lazy => lazy.IsValueCreated)
                     .Select(static lazy => lazy.Value)
             ];
         }
-
-        await _stoppingCts.CancelAsync().ConfigureAwait(false);
-        await Task.WhenAll(tasks).WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private void OnPlaybackProgress(object? sender, PlaybackProgressEventArgs e)

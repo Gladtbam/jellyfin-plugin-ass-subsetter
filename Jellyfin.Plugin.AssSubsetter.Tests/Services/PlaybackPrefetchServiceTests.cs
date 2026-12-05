@@ -92,11 +92,13 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
         await _service.StartAsync(TestContext.Current.CancellationToken);
 
         var episode = CreateEpisode(1, 1000);
+        // The next episode has a subtitle, so only the check under test can prevent the prefetch.
+        SetupNextEpisodeQuery(episode, CreateEpisodeWithSubtitle(indexNumber: 2));
         var args = CreateProgressEventArgs(episode, playbackPositionTicks: 950);
 
         // Act
         RaisePlaybackProgressSynchronously(args);
-        await Task.Delay(100, TestContext.Current.CancellationToken);
+        await WaitForPrefetchesAsync();
 
         // Assert
         _mockCacheService.Verify(
@@ -115,7 +117,7 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
 
         // Act
         RaisePlaybackProgressSynchronously(args);
-        await Task.Delay(100, TestContext.Current.CancellationToken);
+        await WaitForPrefetchesAsync();
 
         // Assert
         _mockCacheService.Verify(
@@ -131,12 +133,14 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
         await _service.StartAsync(TestContext.Current.CancellationToken);
 
         var episode = CreateEpisode(1, 1000);
+        // The next episode has a subtitle, so only the check under test can prevent the prefetch.
+        SetupNextEpisodeQuery(episode, CreateEpisodeWithSubtitle(indexNumber: 2));
         // 50% progress - below 90% threshold
         var args = CreateProgressEventArgs(episode, playbackPositionTicks: 500);
 
         // Act
         RaisePlaybackProgressSynchronously(args);
-        await Task.Delay(100, TestContext.Current.CancellationToken);
+        await WaitForPrefetchesAsync();
 
         // Assert
         _mockCacheService.Verify(
@@ -151,11 +155,13 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
         await _service.StartAsync(TestContext.Current.CancellationToken);
 
         var episode = CreateEpisode(1, 1000);
+        // The next episode has a subtitle, so only the check under test can prevent the prefetch.
+        SetupNextEpisodeQuery(episode, CreateEpisodeWithSubtitle(indexNumber: 2));
         var args = CreateProgressEventArgs(episode, playbackPositionTicks: null);
 
         // Act
         RaisePlaybackProgressSynchronously(args);
-        await Task.Delay(100, TestContext.Current.CancellationToken);
+        await WaitForPrefetchesAsync();
 
         // Assert
         _mockCacheService.Verify(
@@ -170,11 +176,13 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
         await _service.StartAsync(TestContext.Current.CancellationToken);
 
         var episode = CreateEpisode(1, runtimeTicks: null);
+        // The next episode has a subtitle, so only the check under test can prevent the prefetch.
+        SetupNextEpisodeQuery(episode, CreateEpisodeWithSubtitle(indexNumber: 2));
         var args = CreateProgressEventArgs(episode, playbackPositionTicks: 950);
 
         // Act
         RaisePlaybackProgressSynchronously(args);
-        await Task.Delay(100, TestContext.Current.CancellationToken);
+        await WaitForPrefetchesAsync();
 
         // Assert
         _mockCacheService.Verify(
@@ -199,7 +207,7 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
 
         // Act
         RaisePlaybackProgressSynchronously(args);
-        await Task.Delay(500, TestContext.Current.CancellationToken);
+        await WaitForPrefetchesAsync();
 
         // Assert
         _mockCacheService.Verify(
@@ -223,7 +231,7 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
 
         // Act
         RaisePlaybackProgressSynchronously(args);
-        await Task.Delay(500, TestContext.Current.CancellationToken);
+        await WaitForPrefetchesAsync();
 
         // Assert: should be called 3 times (once for each ASS subtitle)
         _mockCacheService.Verify(
@@ -250,9 +258,9 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
 
         // Act: fire progress twice for the same session+episode
         RaisePlaybackProgressSynchronously(args1);
-        await Task.Delay(500, TestContext.Current.CancellationToken);
+        await WaitForPrefetchesAsync();
         RaisePlaybackProgressSynchronously(args2);
-        await Task.Delay(500, TestContext.Current.CancellationToken);
+        await WaitForPrefetchesAsync();
 
         // Assert: should only be called once despite two progress events
         _mockCacheService.Verify(
@@ -278,7 +286,7 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
         // Act: first trigger
         var progressArgs = CreateProgressEventArgs(currentEpisode, playbackPositionTicks: 950, session: session);
         RaisePlaybackProgressSynchronously(progressArgs);
-        await Task.Delay(500, TestContext.Current.CancellationToken);
+        await WaitForPrefetchesAsync();
 
         // Stop playback (clears triggered state)
         var stopArgs = CreateStopEventArgs(currentEpisode, session: session);
@@ -286,7 +294,7 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
 
         // Re-trigger
         RaisePlaybackProgressSynchronously(progressArgs);
-        await Task.Delay(500, TestContext.Current.CancellationToken);
+        await WaitForPrefetchesAsync();
 
         // Assert: should be called twice total
         _mockCacheService.Verify(
@@ -311,7 +319,7 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
 
         // Act
         RaisePlaybackProgressSynchronously(args);
-        await Task.Delay(500, TestContext.Current.CancellationToken);
+        await WaitForPrefetchesAsync();
 
         // Assert
         _mockCacheService.Verify(
@@ -355,7 +363,7 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
 
         // Act
         RaisePlaybackProgressSynchronously(args);
-        await Task.Delay(500, TestContext.Current.CancellationToken);
+        await WaitForPrefetchesAsync();
 
         // Assert: should only be called once (normal sub only, not subsetted)
         _mockCacheService.Verify(
@@ -535,6 +543,10 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
     {
         _mockSessionManager.Raise(manager => manager.PlaybackStopped += null, this, args);
     }
+
+    // A prefetch is tracked before the event that starts it returns, so afterwards the cache has received every call the events so far cause.
+    private Task WaitForPrefetchesAsync()
+        => _service.WaitForRunningPrefetchesAsync().WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
     private Episode CreateEpisode(int? indexNumber, long? runtimeTicks = 1000)
     {
