@@ -1,5 +1,8 @@
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 
@@ -9,6 +12,12 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 /// <param name="RefreshRequired">Whether a moved path still requires catalog refresh.</param>
 public sealed record RenameManifest(OperationRequest Request, MaintenanceBatch Batch, bool RefreshRequired)
 {
+    private static readonly JsonSerializerOptions _payloadOptions = new(JsonSerializerDefaults.Web);
+
+    // Keyed by the request text instance, which every copy of a manifest shares, so a batch parses its authorization once
+    // rather than on every save.
+    private static readonly ConditionalWeakTable<string, StrongBox<long>> _sourceBatchIds = new();
+
     /// <summary>Gets the immutable rules used for this execution.</summary>
     public FontNamingRules Rules { get; init; } = new(FontNamingRules.DefaultFileNameTemplate, string.Empty, false);
 
@@ -17,4 +26,19 @@ public sealed record RenameManifest(OperationRequest Request, MaintenanceBatch B
 
     /// <summary>Gets the durable directory intent and result journal.</summary>
     public IReadOnlyList<RenameDirectoryRecord> Directories { get; init; } = [];
+
+    /// <summary>Returns this manifest with its batch summary derived from the request, rules and directory journal.</summary>
+    /// <returns>The manifest with a current batch summary.</returns>
+    internal RenameManifest WithSummary()
+    {
+        if (!_sourceBatchIds.TryGetValue(Request.RequestJson, out var sourceBatchId))
+        {
+            sourceBatchId = new(Request.Kind == FontOperationKind.NormalizeNames
+                ? FontOperationRequestPayloadCodec.ParseRenameExecution(Request.RequestJson).AnalysisBatchId
+                : JsonSerializer.Deserialize<FontOperationRequestPayload>(Request.RequestJson, _payloadOptions)!.BatchId);
+            _sourceBatchIds.AddOrUpdate(Request.RequestJson, sourceBatchId);
+        }
+
+        return this with { Batch = Batch with { SummaryJson = JsonSerializer.Serialize(new { SourceBatchId = sourceBatchId.Value, RefreshRequired, Rules, RuleFingerprint, Directories }) } };
+    }
 }

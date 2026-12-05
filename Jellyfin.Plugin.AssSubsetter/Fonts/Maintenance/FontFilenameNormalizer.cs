@@ -98,10 +98,11 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
             await _recoverQuarantine(cancellationToken).ConfigureAwait(false);
         }
 
+        await _manifests.CompactLegacySnapshotsAsync(cancellationToken).ConfigureAwait(false);
         var manifests = await _manifests.LoadAllAsync(cancellationToken).ConfigureAwait(false);
         foreach (var manifest in manifests)
         {
-            await _repository.ImportMaintenanceBatchAsync(WithSummary(manifest).Batch, manifest.Request.Kind == FontOperationKind.NormalizeNames ? FontOperationRequestPayloadCodec.ParseRenameExecution(manifest.Request.RequestJson).AnalysisBatchId : JsonSerializer.Deserialize<FontOperationRequestPayload>(manifest.Request.RequestJson, _jsonOptions)!.BatchId, manifest.Request.IdempotencyKey, manifest.Request.RequestJson, cancellationToken).ConfigureAwait(false);
+            await _repository.ImportMaintenanceBatchAsync(manifest.WithSummary().Batch, manifest.Request.Kind == FontOperationKind.NormalizeNames ? FontOperationRequestPayloadCodec.ParseRenameExecution(manifest.Request.RequestJson).AnalysisBatchId : JsonSerializer.Deserialize<FontOperationRequestPayload>(manifest.Request.RequestJson, _jsonOptions)!.BatchId, manifest.Request.IdempotencyKey, manifest.Request.RequestJson, cancellationToken).ConfigureAwait(false);
         }
 
         // Reserve every historical request identity before a refresh can allocate a new analysis request.
@@ -145,7 +146,7 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
         if (existing is not null)
         {
             // An interrupted SQLite write can leave the saved journal ahead of its database projection.
-            await _repository.UpdateMaintenanceBatchAsync(WithSummary(existing).Batch, cancellationToken).ConfigureAwait(false);
+            await _repository.UpdateMaintenanceBatchAsync(existing.WithSummary().Batch, cancellationToken).ConfigureAwait(false);
             return await RunAsync(existing, cancellationToken, progress).ConfigureAwait(false);
         }
 
@@ -195,7 +196,7 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
         manifest = await _directoryJournal.ReplayCleanupAsync(manifest).ConfigureAwait(false);
         if (manifest.Batch.Status == MaintenanceBatchStatus.Complete && !manifest.RefreshRequired)
         {
-            manifest = WithSummary(manifest);
+            manifest = manifest.WithSummary();
             await PersistAsync(manifest).ConfigureAwait(false);
             return manifest.Batch;
         }
@@ -386,7 +387,7 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
         var complete = manifest.Batch.RenameItems.All(item => item.Status == (rollback ? RenameItemStatus.RolledBack : RenameItemStatus.Renamed));
         var interrupted = manifest.Batch.RenameItems.Any(item => item.Status is RenameItemStatus.Moving or RenameItemStatus.Temporary or RenameItemStatus.RollingBack);
         manifest = manifest with { Batch = manifest.Batch with { Status = interrupted ? MaintenanceBatchStatus.Running : cancelled ? MaintenanceBatchStatus.Cancelled : complete ? MaintenanceBatchStatus.Complete : MaintenanceBatchStatus.Partial, CompletedUtc = interrupted ? null : DateTimeOffset.UtcNow } };
-        manifest = WithSummary(manifest);
+        manifest = manifest.WithSummary();
         await PersistAsync(manifest).ConfigureAwait(false);
         if (!cancelled && !interrupted)
         {
@@ -475,13 +476,10 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
 
     private async Task PersistAsync(RenameManifest manifest, IReadOnlyList<RenameItemRecord> changedItems)
     {
-        manifest = WithSummary(manifest);
+        manifest = manifest.WithSummary();
         await _manifests.SaveAsync(manifest, CancellationToken.None).ConfigureAwait(false);
         await _repository.UpdateMaintenanceBatchAsync(manifest.Batch with { RenameItems = changedItems }, CancellationToken.None).ConfigureAwait(false);
     }
-
-    private static RenameManifest WithSummary(RenameManifest manifest)
-        => manifest with { Batch = manifest.Batch with { SummaryJson = JsonSerializer.Serialize(new { SourceBatchId = manifest.Request.Kind == FontOperationKind.NormalizeNames ? FontOperationRequestPayloadCodec.ParseRenameExecution(manifest.Request.RequestJson).AnalysisBatchId : JsonSerializer.Deserialize<FontOperationRequestPayload>(manifest.Request.RequestJson, _jsonOptions)!.BatchId, manifest.RefreshRequired, manifest.Rules, manifest.RuleFingerprint, manifest.Directories }) } };
 
     private static RenameManifest WithItem(RenameManifest manifest, int index, RenameItemRecord item)
     {
