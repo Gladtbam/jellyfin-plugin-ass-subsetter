@@ -434,7 +434,7 @@ public sealed partial class SqliteFontRepositoryTests
         var pair = Assert.Single(detail.Pairs);
         Assert.Equal(retained.Faces[0].Id, pair.LeftFaceId);
         Assert.Equal(duplicate.Faces[0].Id, pair.RightFaceId);
-        Assert.Contains("1 other Faces share the file", pair.CollectionFaceImpact, StringComparison.Ordinal);
+        Assert.Contains(pair.CollectionFaceImpact, impact => impact.OtherFaceCount == 1);
         Assert.Contains(commands, sql => sql.Contains("\"font_relation\"", StringComparison.Ordinal)
             && sql.Contains("\"group_member\"", StringComparison.Ordinal));
         Assert.Contains(commands, sql => sql.Contains("\"font_file\"", StringComparison.Ordinal)

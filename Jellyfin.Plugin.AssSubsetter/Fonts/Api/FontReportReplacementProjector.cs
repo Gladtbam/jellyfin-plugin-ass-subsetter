@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 using static Jellyfin.Plugin.AssSubsetter.Fonts.Persistence.FontReportSnapshot;
@@ -39,7 +40,7 @@ internal static class FontReportReplacementProjector
                             file.Path,
                             file.Faces.Count,
                             wholeFile ? DuplicateGroupMemberDecision.QuarantineCandidate : DuplicateGroupMemberDecision.Retained,
-                            [.. members.Select(member => member.Reason).Where(reason => !string.IsNullOrWhiteSpace(reason)).Distinct()]);
+                            [.. members.Select(member => member.Reason).Where(reason => !string.IsNullOrWhiteSpace(reason)).Distinct().Select(RetentionReason.FromText)]);
                     })
                     .OrderBy(file => file.Decision).ThenBy(file => file.FileId)
             ];

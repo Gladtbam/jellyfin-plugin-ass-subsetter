@@ -280,13 +280,14 @@ public sealed class FontManagementQuery
             .. pairs.SelectMany(pair => pair.EvidenceKeys)
                 .Distinct(StringComparer.Ordinal)
         ];
-        string[] skipReasons =
+        RetentionReason[] skipReasons =
         [
             .. detail.Group.Members
                 .Where(member => member.Decision != DuplicateGroupMemberDecision.QuarantineCandidate)
                 .Select(member => member.Reason)
                 .Where(reason => !string.IsNullOrWhiteSpace(reason))
                 .Distinct(StringComparer.Ordinal)
+                .Select(RetentionReason.FromText)
         ];
         FontGroupDto groupDto = ToDto(detail.Group);
         FontGroupMemberDto[] members =
@@ -456,7 +457,7 @@ public sealed class FontManagementQuery
 
     internal static PerformanceSampleDto ToDto(PerformanceSample sample) => new(sample.GenerationId, sample.Phase, sample.Duration, sample.ItemCount, sample.ReusedCount, sample.RecordedUtc);
 
-    private static FontGroupDto ToDto(DuplicateGroupSummary group) => new(group.Id, group.AnalysisBatchId, group.RetainedFaceId, group.ReclaimableBytes, [.. group.Members.Select(member => new FontGroupMemberDto(member.FileId, member.FaceId, member.Decision, member.RetentionScore, member.Reason, ReadScore(member.ScoreJson)))]);
+    private static FontGroupDto ToDto(DuplicateGroupSummary group) => new(group.Id, group.AnalysisBatchId, group.RetainedFaceId, group.ReclaimableBytes, [.. group.Members.Select(member => new FontGroupMemberDto(member.FileId, member.FaceId, member.Decision, member.RetentionScore, RetentionReason.FromText(member.Reason), ReadScore(member.ScoreJson)))]);
 
     private static FontReportItemDto ReadReportEvidence(
         ReportRow row,
@@ -478,6 +479,7 @@ public sealed class FontManagementQuery
                         .Select(member => member.Reason)
                         .Where(reason => !string.IsNullOrWhiteSpace(reason))
                         .Distinct(StringComparer.Ordinal)
+                        .Select(RetentionReason.FromText)
                 ]
             };
         }
@@ -596,7 +598,7 @@ public sealed class FontManagementQuery
 
     private static PairEvidenceDto ToPairEvidence(FontRelationRecord relation, Dictionary<long, PairFace> faceFiles)
     {
-        string? collectionImpact = CollectionImpact(relation, faceFiles);
+        CollectionFaceImpactDto[] collectionImpact = CollectionImpact(relation, faceFiles);
         string[] fallbackTypes = [relation.RelationshipKind.ToString()];
         PairEvidenceDto Build(
             string[] keys,
@@ -681,17 +683,21 @@ public sealed class FontManagementQuery
             ? value.GetString()
             : null;
 
-    private static string? CollectionImpact(FontRelationRecord relation, Dictionary<long, PairFace> faceFiles)
+    private static CollectionFaceImpactDto[] CollectionImpact(FontRelationRecord relation, Dictionary<long, PairFace> faceFiles)
     {
         long[] pairFaces = [relation.LeftFaceId, relation.RightFaceId];
-        return string.Join("; ", pairFaces
-            .Where(faceFiles.ContainsKey)
-            .Select(faceId => faceFiles[faceId])
-            .Where(face => face.FileFaceCount > 1)
-            .DistinctBy(face => face.FileId)
-            .Select(face => FormattableString.Invariant($"File {face.FileId} contains {face.FileFaceCount} Faces; {face.FileFaceCount - pairFaces.Distinct().Count(faceId => faceFiles.TryGetValue(faceId, out var pairFace) && pairFace.FileId == face.FileId)} other Faces share the file"))) is { Length: > 0 } impact
-                ? impact
-                : null;
+        return
+        [
+            .. pairFaces
+                .Where(faceFiles.ContainsKey)
+                .Select(faceId => faceFiles[faceId])
+                .Where(face => face.FileFaceCount > 1)
+                .DistinctBy(face => face.FileId)
+                .Select(face => new CollectionFaceImpactDto(
+                    face.FileId,
+                    face.FileFaceCount,
+                    face.FileFaceCount - pairFaces.Distinct().Count(faceId => faceFiles.TryGetValue(faceId, out var pairFace) && pairFace.FileId == face.FileId)))
+        ];
     }
 
     private static FontReportScoreDto ToReportScore(FontFaceAnalysisRecord score)

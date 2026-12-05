@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Api;
@@ -32,7 +33,7 @@ public sealed record FontReportItemDto(
     string? Diagnostic,
     PairEvidenceDto? PairEvidence,
     IReadOnlyList<FontReportScoreDto> Scores,
-    IReadOnlyList<string> RetainedRationale)
+    IReadOnlyList<RetentionReason> RetainedRationale)
 {
     /// <summary>Gets the verified whole-file plan represented by this row, when present.</summary>
     public FontReportReplacementDto? Replacement { get; init; }

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 
 namespace Jellyfin.Plugin.AssSubsetter.Tests.Configuration;
 
@@ -21,6 +22,20 @@ public class ConfigPageTests
         "relationshipLabels",
         "actionLabels",
     ];
+
+    [Fact]
+    public void ConfigPage_ShouldTranslateEveryRetentionReasonCodeInBothLanguages()
+    {
+        string script = ReadResource("Jellyfin.Plugin.AssSubsetter.Configuration.configPage.js");
+        MatchCollection tables = Regex.Matches(script, @"retentionReasons:\s*\{(?<entries>.*?)\n\s*\}", RegexOptions.Singleline);
+
+        Assert.Equal(2, tables.Count);
+        Assert.All(tables, table =>
+        {
+            string[] keys = [.. Regex.Matches(table.Groups["entries"].Value, @"(?m)^\s*(?<key>[A-Za-z]+):").Select(match => match.Groups["key"].Value)];
+            Assert.Equal(RetentionReason.Codes.Order(StringComparer.Ordinal), keys.Order(StringComparer.Ordinal));
+        });
+    }
 
     [Fact]
     public void EmbeddedConfigPage_ShouldReferenceRegisteredExternalScript()
@@ -302,7 +317,7 @@ public class ConfigPageTests
         Assert.Contains("function renderGroupDetail(detail, target)", html, StringComparison.Ordinal);
         Assert.Contains("fontGroupFileGrid", html, StringComparison.Ordinal);
         Assert.Contains("fontGroupPairList", html, StringComparison.Ordinal);
-        Assert.Contains("localizeMemberReason(member.reason)", html, StringComparison.Ordinal);
+        Assert.Contains("localizeRetentionReason(member.reason)", html, StringComparison.Ordinal);
         Assert.DoesNotContain("id=\"FontAnalysisRows\"", html, StringComparison.Ordinal);
         Assert.DoesNotContain("id=\"FontGroupDetail\"", html, StringComparison.Ordinal);
         Assert.Contains("id=\"ReportSelectionStatus\"", html, StringComparison.Ordinal);

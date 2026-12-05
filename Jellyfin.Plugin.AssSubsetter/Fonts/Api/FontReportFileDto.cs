@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Api;
@@ -14,4 +15,4 @@ public sealed record FontReportFileDto(
     string Path,
     int FaceCount,
     DuplicateGroupMemberDecision Decision,
-    IReadOnlyList<string> Reasons);
+    IReadOnlyList<RetentionReason> Reasons);

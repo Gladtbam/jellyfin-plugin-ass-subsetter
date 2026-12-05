@@ -133,7 +133,7 @@ public sealed partial class SqliteFontRepositoryTests
         Assert.Equal(["Shared"], pair.SharedNames);
         Assert.Equal("Collection-Primary", pair.LeftFace?.PostScriptName);
         Assert.Equal("incomplete comparison", pair.LeftDiagnostic);
-        Assert.Contains("1 other Faces share the file", pair.CollectionFaceImpact, StringComparison.Ordinal);
+        Assert.Contains(pair.CollectionFaceImpact, impact => impact.OtherFaceCount == 1);
         var score = Assert.Single(row.Scores);
         Assert.Equal(56, score.RetentionScore);
         Assert.Equal(12, score.Components.Names);

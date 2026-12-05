@@ -57,7 +57,7 @@ public sealed class FontManagementQueryTests
         Assert.Equal(FontReportAction.ReportOnly, row.Action);
         Assert.Equal([65U], row.PairEvidence!.DifferingCodePoints);
         Assert.Equal(["SmallGlyphDifference"], row.PairEvidence.DifferenceTypes);
-        Assert.Contains("2 Faces", row.PairEvidence.CollectionFaceImpact, StringComparison.Ordinal);
+        Assert.Contains(row.PairEvidence.CollectionFaceImpact, impact => impact.FaceCount == 2);
         FontReportScoreDto score = Assert.Single(row.Scores);
         Assert.Equal(new RetentionScoreBreakdownDto(1, 2, 3, 4, 5), score.Components);
         Assert.Equal(FontVerificationStatus.Unknown, score.Verification["freetype"]);
@@ -288,7 +288,7 @@ public sealed class FontManagementQueryTests
 
         Assert.Null(row.Replacement);
         Assert.NotNull(row.PairEvidence);
-        Assert.Contains("2 Faces", row.PairEvidence.CollectionFaceImpact, StringComparison.Ordinal);
+        Assert.Contains(row.PairEvidence.CollectionFaceImpact, impact => impact.FaceCount == 2);
     }
     [Fact]
     public async Task GetReportsAsync_ShouldApplyAllAllowlistedFiltersAndBoundPagination()

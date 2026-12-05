@@ -158,11 +158,15 @@ var i18nStrings = {
         groupReclaimable: '可回收 {0}',
         groupPairLabel: 'Face #{0} 与 Face #{1}',
         groupNoPairs: '没有保存组内比对证据。',
-        reasonQuality: '按质量评分和稳定顺序保留。',
-        reasonDirectReplacement: '已由保留文件 #{0} 直接替代。',
-        reasonProtected: '所在目录受保护，必须保留。',
-        reasonLinked: '存在关联路径，不参与清理。',
-        reasonIncomplete: '分类证据不完整，必须保留。',
+        // Keyed by the backend's retention reason codes (RetentionReason.Codes); {0} is the replacement file.
+        retentionReasons: {
+            quality: '按质量评分和稳定顺序保留。',
+            protectedDirectory: '所在目录受保护，必须保留。',
+            linkedPath: '存在关联路径，不参与清理。',
+            incompleteEvidence: '分类证据不完整，必须保留。',
+            noMaintenanceLease: '文件正被使用，暂时无法维护，必须保留。',
+            directReplacement: '已由保留文件 #{0} 直接替代。'
+        },
         collectionImpactText: '文件 #{0} 包含 {1} 个 Face；同一文件中还有 {2} 个 Face。',
         constraintLabels: {
             'classification.incomplete': '分类证据不完整', 'coverage.intersection': '字符覆盖相交', 'coverage.superset': '字符覆盖为超集',
@@ -444,11 +448,15 @@ var i18nStrings = {
         groupReclaimable: 'Reclaimable {0}',
         groupPairLabel: 'Face #{0} and Face #{1}',
         groupNoPairs: 'No within-group comparison evidence was saved.',
-        reasonQuality: 'Retained by quality score and stable tie-breaks.',
-        reasonDirectReplacement: 'Directly replaced by retained file #{0}.',
-        reasonProtected: 'Directory is protected; file must be retained.',
-        reasonLinked: 'Linked paths prevent cleanup.',
-        reasonIncomplete: 'Classification evidence is incomplete; file must be retained.',
+        // Keyed by the backend's retention reason codes (RetentionReason.Codes); {0} is the replacement file.
+        retentionReasons: {
+            quality: 'Retained by quality score and stable tie-breaks.',
+            protectedDirectory: 'Directory is protected; file must be retained.',
+            linkedPath: 'Linked paths prevent cleanup.',
+            incompleteEvidence: 'Classification evidence is incomplete; file must be retained.',
+            noMaintenanceLease: 'File is in use and cannot be maintained now; file must be retained.',
+            directReplacement: 'Directly replaced by retained file #{0}.'
+        },
         collectionImpactText: 'File #{0} contains {1} Faces; {2} other Faces share that file.',
         constraintLabels: {
             'classification.incomplete': 'Incomplete classification', 'coverage.intersection': 'Overlapping coverage', 'coverage.superset': 'Coverage superset',
@@ -1188,25 +1196,18 @@ function decisionName(value) {
     return enumName(value, ['Retained', 'QuarantineCandidate']);
 }
 
-function localizeMemberReason(reason) {
+// Translates by the reason code; a report written by another version may carry text without a known code.
+function localizeRetentionReason(reason) {
     var strings = currentStrings();
-    var replacement = /^Directly replaced by retained file ([0-9]+)\.$/.exec(reason || '');
-    if (replacement) return formatText(strings.reasonDirectReplacement, replacement[1]);
-    var known = {
-        'Selected by quality and deterministic tie-breaks.': strings.reasonQuality,
-        'Retained because its directory is protected.': strings.reasonProtected,
-        'Retained because linked paths are not cleanup candidates.': strings.reasonLinked,
-        'Retained because complete classification evidence is unavailable.': strings.reasonIncomplete
-    };
-    return known[reason] || reason || strings.notAvailable;
+    if (!reason) return strings.notAvailable;
+    var label = reason.code ? strings.retentionReasons[reason.code] : null;
+    return label ? formatText(label, reason.replacementFileId) : (reason.text || strings.notAvailable);
 }
 
-function localizeCollectionImpact(value) {
-    if (!value) return '';
-    return String(value).replace(/File ([0-9]+) contains ([0-9]+) Faces; ([0-9]+) other Faces share the file/g,
-        function (match, fileId, faceCount, otherCount) {
-            return formatText(currentStrings().collectionImpactText, fileId, faceCount, otherCount);
-        });
+function localizeCollectionImpact(impacts) {
+    return (impacts || []).map(function (impact) {
+        return formatText(currentStrings().collectionImpactText, impact.fileId, impact.faceCount, impact.otherFaceCount);
+    }).join(' ');
 }
 
 function operationStatus(value) {
@@ -1465,7 +1466,7 @@ function renderReplacementReport(item) {
             (file.reasons || []).forEach(function (reason) {
                 var note = document.createElement('p');
                 note.className = 'fontGroupFileMeta';
-                note.textContent = localizeMemberReason(reason);
+                note.textContent = localizeRetentionReason(reason);
                 entry.appendChild(note);
             });
             parent.appendChild(entry);
@@ -1629,7 +1630,7 @@ function renderReportEvidence(details, item) {
         }).join(', '));
         appendDetail(comparison, formatText(strings.fileCanReplace, 1, 2), pair.leftCanReplaceRight ? strings.yesValue : strings.noValue);
         appendDetail(comparison, formatText(strings.fileCanReplace, 2, 1), pair.rightCanReplaceLeft ? strings.yesValue : strings.noValue);
-        if (pair.collectionFaceImpact) appendDetail(comparison, strings.collectionFaceImpact, localizeCollectionImpact(pair.collectionFaceImpact));
+        if (pair.collectionFaceImpact && pair.collectionFaceImpact.length) appendDetail(comparison, strings.collectionFaceImpact, localizeCollectionImpact(pair.collectionFaceImpact));
         content.appendChild(comparison);
         var faceGrid = document.createElement('div');
         faceGrid.className = 'fontScoreGrid';
@@ -1733,7 +1734,7 @@ function renderReportEvidence(details, item) {
         var rationaleList = document.createElement('ul');
         item.retainedRationale.forEach(function (reason) {
             var listItem = document.createElement('li');
-            listItem.textContent = reason;
+            listItem.textContent = localizeRetentionReason(reason);
             rationaleList.appendChild(listItem);
         });
         content.appendChild(rationaleList);
@@ -1821,7 +1822,7 @@ function renderGroupDetail(detail, target) {
             faceList.appendChild(item);
         });
         card.appendChild(faceList);
-        var reasons = Array.from(new Set(fileMembers.map(function (member) { return localizeMemberReason(member.reason); })));
+        var reasons = Array.from(new Set(fileMembers.map(function (member) { return localizeRetentionReason(member.reason); })));
         reasons.forEach(function (reason) {
             var note = document.createElement('p');
             note.className = 'fontGroupFileMeta';
@@ -1921,7 +1922,7 @@ function renderGroupDetail(detail, target) {
             var reasonList = document.createElement('ul');
             reasons.forEach(function (reason) {
                 var item = document.createElement('li');
-                item.textContent = localizeMemberReason(reason);
+                item.textContent = localizeRetentionReason(reason);
                 reasonList.appendChild(item);
             });
             technical.appendChild(reasonList);

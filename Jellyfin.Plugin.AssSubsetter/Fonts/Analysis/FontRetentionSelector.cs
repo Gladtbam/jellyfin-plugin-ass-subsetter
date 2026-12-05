@@ -199,7 +199,7 @@ public sealed class FontRetentionSelector
                 .Select(fileId => Decision(
                     files[fileId],
                     scores[fileId],
-                    HardConstraintReason(files[fileId]) ?? "Selected by quality and deterministic tie-breaks.",
+                    (HardConstraintReason(files[fileId]) ?? RetentionReason.Quality).Text,
                     runtimePreferred.Contains(fileId)))
                 .OrderBy(decision => decision.FileId)
         ];
@@ -209,7 +209,7 @@ public sealed class FontRetentionSelector
                 .Select(fileId => Decision(
                     files[fileId],
                     scores[fileId],
-                    $"Directly replaced by retained file {replacementReasons[fileId]}.",
+                    RetentionReason.DirectReplacement(replacementReasons[fileId]).Text,
                     false))
                 .OrderBy(decision => decision.FileId)
         ];
@@ -688,24 +688,24 @@ public sealed class FontRetentionSelector
             && file.Faces.All(face => face.IsClassifiable);
     }
 
-    private static string? HardConstraintReason(FontRetentionFile file)
+    private static RetentionReason? HardConstraintReason(FontRetentionFile file)
     {
         if (file.DirectoryPolicy.HasFlag(FontDirectoryPolicy.Protected))
         {
-            return "Retained because its directory is protected.";
+            return RetentionReason.ProtectedDirectory;
         }
 
         if (file.LinkKind != FontLinkKind.None)
         {
-            return "Retained because linked paths are not cleanup candidates.";
+            return RetentionReason.LinkedPath;
         }
 
         if (file.Health != FontFileHealth.Healthy || file.Faces.Any(face => !face.IsClassifiable))
         {
-            return "Retained because complete classification evidence is unavailable.";
+            return RetentionReason.IncompleteEvidence;
         }
 
-        return file.IsInUseWithoutLease ? "Retained because no maintenance lease is available." : null;
+        return file.IsInUseWithoutLease ? RetentionReason.NoMaintenanceLease : null;
     }
 
     private static bool CanReplaceFile(

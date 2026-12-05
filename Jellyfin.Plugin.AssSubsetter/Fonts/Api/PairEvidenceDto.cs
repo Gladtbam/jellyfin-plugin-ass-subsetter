@@ -13,9 +13,9 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Api;
 /// <param name="DifferingCodePoints">The persisted differing glyph code points.</param>
 /// <param name="LeftCanReplaceRight">Whether the left Face directly replaces the right Face.</param>
 /// <param name="RightCanReplaceLeft">Whether the right Face directly replaces the left Face.</param>
-/// <param name="CollectionFaceImpact">The safe TTC/OTC collection-Face impact, if recorded.</param>
+/// <param name="CollectionFaceImpact">The TTC/OTC collection files in the pair whose other Faces share the file.</param>
 /// <param name="DifferenceTypes">The structured persisted difference classifications.</param>
-public sealed record PairEvidenceDto(long LeftFaceId, long RightFaceId, FontRelationshipKind RelationshipKind, FontReplacementDirection ReplacementDirection, int EvidenceVersion, IReadOnlyList<string> EvidenceKeys, IReadOnlyList<uint> DifferingCodePoints, bool LeftCanReplaceRight, bool RightCanReplaceLeft, string? CollectionFaceImpact, IReadOnlyList<string> DifferenceTypes)
+public sealed record PairEvidenceDto(long LeftFaceId, long RightFaceId, FontRelationshipKind RelationshipKind, FontReplacementDirection ReplacementDirection, int EvidenceVersion, IReadOnlyList<string> EvidenceKeys, IReadOnlyList<uint> DifferingCodePoints, bool LeftCanReplaceRight, bool RightCanReplaceLeft, IReadOnlyList<CollectionFaceImpactDto> CollectionFaceImpact, IReadOnlyList<string> DifferenceTypes)
 {
     /// <summary>Gets the left Face and its exact physical file.</summary>
     public FontFaceComparisonDto? LeftFace { get; init; }

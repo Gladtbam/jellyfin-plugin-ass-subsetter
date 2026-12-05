@@ -262,9 +262,9 @@ test('report-only relationship renders directional glyph, score, rationale, and 
     const p = page({ reports: { items: [{
         analysisBatchId: 7, relationId: 9, relationshipKind: 7, action: 2,
         paths: ['<img src=x onerror=alert(1)>'], directories: ['/custom'], technologies: ['TrueType'], isUnclassifiable: false,
-        pairEvidence: { differingCodePoints: [65], differenceTypes: ['SmallGlyphDifference'], leftCanReplaceRight: false, rightCanReplaceLeft: false, collectionFaceImpact: 'File 1 contains 2 Faces; 1 other Face shares the file' },
+        pairEvidence: { differingCodePoints: [65], differenceTypes: ['SmallGlyphDifference'], leftCanReplaceRight: false, rightCanReplaceLeft: false, collectionFaceImpact: [{ fileId: 1, faceCount: 2, otherFaceCount: 1 }] },
         scores: [{ faceId: 10, retentionScore: 15, components: { content: 1, version: 2, technical: 3, names: 4, modified: 5 }, verification: { skia: 1, freetype: 0 } }],
-        retainedRationale: ['manual review']
+        retainedRationale: [{ code: null, replacementFileId: null, text: 'manual review' }, { code: 'directReplacement', replacementFileId: 9, text: 'Directly replaced by retained file 9.' }]
     }], totalCount: 1, page: 1 } });
     p.context.fontManagementState.analysisBatchId = 7;
 
@@ -275,7 +275,7 @@ test('report-only relationship renders directional glyph, score, rationale, and 
     disclosure.open = true;
     disclosure.fire('toggle');
     const rendered = allText(row);
-    for (const detail of ['65 (U+0041)', 'No', '2 Faces', '15', '1', '2', '3', '4', '5', 'manual review', p.hostile]) {
+    for (const detail of ['65 (U+0041)', 'No', '2 Faces', '15', '1', '2', '3', '4', '5', 'manual review', 'Directly replaced by retained file #9.', p.hostile]) {
         assert.ok(rendered.includes(detail), `Missing report evidence: ${detail}`);
     }
 });
@@ -293,9 +293,9 @@ test('report evidence only displays supported verification fields', () => {
 
 test('group detail renders pair evidence and retained score breakdown', async () => {
     const p = page({ 'analysis-batches/7/groups/5': {
-        hardConstraints: ['unique-face-protection'], skipReasons: ['retained for quality'],
-        pairs: [{ differingCodePoints: [65], differenceTypes: ['SmallGlyphDifference'], leftCanReplaceRight: false, rightCanReplaceLeft: true, collectionFaceImpact: 'File 1 contains 2 Faces' }],
-        group: { members: [{ faceId: 10, retentionScore: 15, score: { content: 1, version: 2, technical: 3, names: 4, modified: 5 }, reason: 'retained for quality' }] }
+        hardConstraints: ['unique-face-protection'], skipReasons: [{ code: null, replacementFileId: null, text: 'retained for quality' }],
+        pairs: [{ differingCodePoints: [65], differenceTypes: ['SmallGlyphDifference'], leftCanReplaceRight: false, rightCanReplaceLeft: true, collectionFaceImpact: [{ fileId: 1, faceCount: 2, otherFaceCount: 0 }] }],
+        group: { members: [{ faceId: 10, retentionScore: 15, score: { content: 1, version: 2, technical: 3, names: 4, modified: 5 }, reason: { code: null, replacementFileId: null, text: 'retained for quality' } }] }
     } });
 
     const target = new Element();
@@ -397,8 +397,8 @@ test('replacement report selects whole files and loads group evidence inside the
         reports: { items: [{
             analysisBatchId: 7, action: 1, relationshipKind: 1,
             replacement: { groupId: 5, reclaimableBytes: 2048, relationshipKinds: [1], files: [
-                { fileId: 1, path: 'keep.ttf', faceCount: 2, decision: 0, reasons: ['retained'] },
-                { fileId: 2, path: '<img src=x onerror=alert(1)>', faceCount: 2, decision: 1, reasons: ['replaced'] }
+                { fileId: 1, path: 'keep.ttf', faceCount: 2, decision: 0, reasons: [{ code: 'quality', replacementFileId: null, text: 'Selected by quality and deterministic tie-breaks.' }] },
+                { fileId: 2, path: '<img src=x onerror=alert(1)>', faceCount: 2, decision: 1, reasons: [{ code: 'directReplacement', replacementFileId: 1, text: 'Directly replaced by retained file 1.' }] }
             ] }
         }], totalCount: 1, page: 1 },
         'analysis-batches/7/groups/5': { group: { id: 5, members: [] }, pairs: [], hardConstraints: [], skipReasons: [] }
