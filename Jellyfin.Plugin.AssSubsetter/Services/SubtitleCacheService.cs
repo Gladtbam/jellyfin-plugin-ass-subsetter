@@ -136,7 +136,7 @@ public class SubtitleCacheService : IHostedService, IDisposable
     }
 
     /// <summary>
-    ///     Gets an existing subset subtitle file or generates one on-demand (JIT).
+    ///     Gets an existing subset subtitle file or generates one on-demand (JIT) for a playback request.
     /// </summary>
     /// <param name="itemId">The media item identifier.</param>
     /// <param name="originalAssPath">The physical path of the original ASS file.</param>
@@ -144,11 +144,27 @@ public class SubtitleCacheService : IHostedService, IDisposable
     /// <param name="videoHeight">The video frame height.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The result containing path and content type.</returns>
-    public virtual async Task<SubtitleResult> GetOrGenerateSubtitleAsync(Guid itemId, string originalAssPath, int videoWidth = 0, int videoHeight = 0, CancellationToken cancellationToken = default)
+    public virtual Task<SubtitleResult> GetOrGenerateSubtitleAsync(Guid itemId, string originalAssPath, int videoWidth = 0, int videoHeight = 0, CancellationToken cancellationToken = default)
+        => GetOrGenerateAsync(itemId, originalAssPath, videoWidth, videoHeight, forPlayback: true, cancellationToken);
+
+    /// <summary>
+    ///     Prepares the subset subtitle ahead of playback, for automatic scanning and next-episode prefetch. A SUP conversion
+    ///     queues behind those requested by playback and waits for queue space instead of being dropped.
+    /// </summary>
+    /// <param name="itemId">The media item identifier.</param>
+    /// <param name="originalAssPath">The physical path of the original ASS file.</param>
+    /// <param name="videoWidth">The video frame width.</param>
+    /// <param name="videoHeight">The video frame height.</param>
+    /// <param name="cancellationToken">The cancellation token, which also ends a wait for queue space.</param>
+    /// <returns>The result containing path and content type.</returns>
+    public virtual Task<SubtitleResult> PrepareSubtitleAsync(Guid itemId, string originalAssPath, int videoWidth = 0, int videoHeight = 0, CancellationToken cancellationToken = default)
+        => GetOrGenerateAsync(itemId, originalAssPath, videoWidth, videoHeight, forPlayback: false, cancellationToken);
+
+    private async Task<SubtitleResult> GetOrGenerateAsync(Guid itemId, string originalAssPath, int videoWidth, int videoHeight, bool forPlayback, CancellationToken cancellationToken)
     {
         try
         {
-            return await GetOrGenerateSubtitleCoreAsync(itemId, originalAssPath, videoWidth, videoHeight, cancellationToken).ConfigureAwait(false);
+            return await GetOrGenerateSubtitleCoreAsync(itemId, originalAssPath, videoWidth, videoHeight, forPlayback, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -157,7 +173,7 @@ public class SubtitleCacheService : IHostedService, IDisposable
         }
     }
 
-    private async Task<SubtitleResult> GetOrGenerateSubtitleCoreAsync(Guid itemId, string originalAssPath, int videoWidth, int videoHeight, CancellationToken cancellationToken)
+    private async Task<SubtitleResult> GetOrGenerateSubtitleCoreAsync(Guid itemId, string originalAssPath, int videoWidth, int videoHeight, bool forPlayback, CancellationToken cancellationToken)
     {
         var format = Config.SubtitleMode switch
         {
@@ -182,12 +198,18 @@ public class SubtitleCacheService : IHostedService, IDisposable
                 return string.IsNullOrEmpty(supPath) ? CreateFallback(originalAssPath) : new SubtitleResult(supPath, format.ContentType, true);
             }
 
-            var scheduled = _scheduler.TryEnqueue(
-                cachePath,
-                async token => { await GetOrGenerateSupAsync(itemId, originalAssPath, request.Width, request.Height, token).ConfigureAwait(false); });
-            if (!scheduled)
+            Func<CancellationToken, Task> convert = async token => { await GetOrGenerateSupAsync(itemId, originalAssPath, request.Width, request.Height, token).ConfigureAwait(false); };
+            if (forPlayback)
             {
-                _logger.LogWarning("[AssSubsetter] SUP conversion queue is full or stopping; conversion for item {ItemId} was not scheduled.", itemId);
+                if (!_scheduler.TryEnqueue(cachePath, convert))
+                {
+                    _logger.LogWarning("[AssSubsetter] SUP conversion queue is full or stopping; conversion for item {ItemId} was not scheduled.", itemId);
+                }
+            }
+            else
+            {
+                // Background work waits for queue space; only stopping refuses it, which needs no warning.
+                await _scheduler.EnqueueAsync(cachePath, convert, cancellationToken).ConfigureAwait(false);
             }
 
             return new SubtitleResult(originalAssPath, "text/x-ssa", false);

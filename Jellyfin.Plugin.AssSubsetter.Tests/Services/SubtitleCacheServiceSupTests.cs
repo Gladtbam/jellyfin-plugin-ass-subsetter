@@ -518,6 +518,68 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
         await lifetime.StopAsync(TestContext.Current.CancellationToken);
     }
 
+    [Fact]
+    public async Task PrepareSubtitleAsync_ShouldWaitForQueueSpaceInsteadOfDroppingSup()
+    {
+        // Two workers plus 32 queued conversions fill the scheduler; the rest of an auto-scan burst must still convert.
+        const int ItemCount = 36;
+        var token = TestContext.Current.CancellationToken;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var service = new Mock<SubtitleCacheService>(
+            (Func<PluginConfiguration>)(() => _config), null!, null!, _customCachePath, NullLogger<SubtitleCacheService>.Instance)
+        {
+            CallBase = true
+        };
+        using var lifetime = service.Object;
+        service.Protected().Setup<Task<string>>(
+            "GetOrGenerateSupAsync",
+            ItExpr.IsAny<Guid>(),
+            ItExpr.IsAny<string>(),
+            ItExpr.IsAny<int>(),
+            ItExpr.IsAny<int>(),
+            ItExpr.IsAny<CancellationToken>())
+            .Returns(async (Guid id, string path, int width, int height, CancellationToken cancellationToken) =>
+            {
+                Interlocked.Increment(ref calls);
+                await release.Task.WaitAsync(cancellationToken);
+                return string.Empty;
+            });
+        var sources = new string[ItemCount];
+        for (var index = 0; index < ItemCount; index++)
+        {
+            sources[index] = Path.Join(_tempDataPath, $"burst_{index}.ass");
+            await File.WriteAllTextAsync(sources[index], "source " + index, token);
+        }
+
+        var scan = Task.Run(
+            async () =>
+            {
+                foreach (var source in sources)
+                {
+                    await lifetime.PrepareSubtitleAsync(Guid.NewGuid(), source, 1920, 1080, token);
+                }
+            },
+            token);
+
+        // Hold the workers until the burst is either finished (dropping the overflow) or waiting for queue space.
+        await WaitUntilAsync(() => scan.IsCompleted || lifetime.ActiveBackgroundConversionCount > 34);
+        release.TrySetResult();
+        await scan.WaitAsync(TimeSpan.FromSeconds(5), token);
+        await WaitUntilIdleAsync(lifetime);
+        Assert.Equal(ItemCount, Volatile.Read(ref calls));
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        while (!condition())
+        {
+            await Task.Delay(1, timeout.Token);
+        }
+    }
+
     // A finished conversion releases its key just after it returns; wait for that before triggering it again.
     private static async Task WaitUntilIdleAsync(SubtitleCacheService service)
     {

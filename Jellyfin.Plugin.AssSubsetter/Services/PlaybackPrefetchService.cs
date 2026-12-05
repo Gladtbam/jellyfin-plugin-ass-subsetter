@@ -294,7 +294,7 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
                     _logger.LogInformation("[AssSubsetter] Prefetch processing: {AssPath}", assPath);
                 }
 
-                await _cacheService.GetOrGenerateSubtitleAsync(nextEpisode.Id, assPath, nextEpisode.Width, nextEpisode.Height, cancellationToken).ConfigureAwait(false);
+                await _cacheService.PrepareSubtitleAsync(nextEpisode.Id, assPath, nextEpisode.Width, nextEpisode.Height, cancellationToken).ConfigureAwait(false);
             }
             catch (IOException ex)
             {

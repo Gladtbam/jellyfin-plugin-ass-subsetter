@@ -7,12 +7,14 @@ using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.AssSubsetter.Services;
 
-/// <summary>Owns a bounded queue and fixed workers for deduplicated background jobs.</summary>
+/// <summary>Owns bounded queues and fixed workers for deduplicated background jobs, running playback jobs before background preparation.</summary>
 internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
 {
     private readonly Lock _gate = new();
-    private readonly HashSet<string> _keys = new(StringComparer.Ordinal);
-    private readonly Channel<Job> _queue;
+    private readonly Dictionary<string, Job> _jobs = new(StringComparer.Ordinal);
+    private readonly Channel<Job> _playback;
+    private readonly Channel<Job> _background;
+    private readonly SemaphoreSlim _queued = new(0);
     private readonly CancellationTokenSource _shutdown = new();
     private readonly Task[] _workers;
     private readonly ILogger _logger;
@@ -24,11 +26,8 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
         ArgumentOutOfRangeException.ThrowIfLessThan(concurrency, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(pendingCapacity, 1);
         _logger = logger;
-        _queue = Channel.CreateBounded<Job>(new BoundedChannelOptions(pendingCapacity)
-        {
-            FullMode = BoundedChannelFullMode.Wait,
-            AllowSynchronousContinuations = false
-        });
+        _playback = CreateQueue(pendingCapacity);
+        _background = CreateQueue(pendingCapacity);
         _workers = new Task[concurrency];
         for (var index = 0; index < concurrency; index++)
         {
@@ -36,22 +35,25 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
         }
     }
 
-    /// <summary>Gets the number of accepted jobs, including queued jobs.</summary>
+    /// <summary>Gets the number of accepted jobs, including queued jobs and jobs waiting for queue space.</summary>
     internal int Count
     {
         get
         {
             lock (_gate)
             {
-                return _keys.Count;
+                return _jobs.Count;
             }
         }
     }
 
-    /// <summary>Returns true for accepted or already tracked keys; false when full or stopping.</summary>
+    /// <summary>
+    ///     Queues a playback job ahead of background jobs. A background job for the same key that has not started yet is
+    ///     moved ahead too.
+    /// </summary>
     /// <param name="key">Identity deduplicated across queued and running jobs.</param>
     /// <param name="execute">Work receiving the scheduler shutdown token.</param>
-    /// <returns>True if accepted or already tracked; false if full or stopping.</returns>
+    /// <returns>True if accepted or already tracked; false if the playback queue is full or the scheduler is stopping.</returns>
     internal bool TryEnqueue(string key, Func<CancellationToken, Task> execute)
     {
         ArgumentNullException.ThrowIfNull(key);
@@ -63,19 +65,87 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
                 return false;
             }
 
-            if (_keys.Contains(key))
+            if (_jobs.TryGetValue(key, out var tracked))
+            {
+                if (!tracked.InPlaybackQueue && !tracked.Started && _playback.Writer.TryWrite(tracked))
+                {
+                    tracked.InPlaybackQueue = true;
+                    _queued.Release();
+                }
+
+                return true;
+            }
+
+            var job = new Job(key, execute) { InPlaybackQueue = true };
+            if (!_playback.Writer.TryWrite(job))
+            {
+                return false;
+            }
+
+            _jobs.Add(key, job);
+            _queued.Release();
+            return true;
+        }
+    }
+
+    /// <summary>Queues a background job, waiting for space instead of dropping it while the background queue is full.</summary>
+    /// <param name="key">Identity deduplicated across queued and running jobs.</param>
+    /// <param name="execute">Work receiving the scheduler shutdown token.</param>
+    /// <param name="cancellationToken">Cancels the wait for queue space.</param>
+    /// <returns>True if accepted or already tracked; false if the scheduler is stopping.</returns>
+    internal async Task<bool> EnqueueAsync(string key, Func<CancellationToken, Task> execute, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentNullException.ThrowIfNull(execute);
+        Job job;
+        lock (_gate)
+        {
+            if (_stopTask is not null)
+            {
+                return false;
+            }
+
+            if (_jobs.ContainsKey(key))
             {
                 return true;
             }
 
-            _keys.Add(key);
-            if (_queue.Writer.TryWrite(new Job(key, execute)))
+            job = new Job(key, execute);
+            _jobs.Add(key, job);
+        }
+
+        try
+        {
+            await _background.Writer.WriteAsync(job, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or ChannelClosedException)
+        {
+            lock (_gate)
             {
-                return true;
+                // A playback request may have queued the job while it waited here; it then still runs and stays tracked.
+                if (!job.InPlaybackQueue && _jobs.TryGetValue(key, out var tracked) && ReferenceEquals(tracked, job))
+                {
+                    _jobs.Remove(key);
+                }
             }
 
-            _keys.Remove(key);
+            if (exception is OperationCanceledException)
+            {
+                throw;
+            }
+
             return false;
+        }
+
+        lock (_gate)
+        {
+            if (_stopTask is not null)
+            {
+                return false;
+            }
+
+            _queued.Release();
+            return true;
         }
     }
 
@@ -89,15 +159,22 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
         }
     }
 
-    /// <summary>Closes the job queue, signals cancellation, and waits for the workers to exit.</summary>
+    /// <summary>Closes the job queues, signals cancellation, and waits for the workers to exit.</summary>
     /// <returns>A value task representing shutdown of the scheduler.</returns>
     public ValueTask DisposeAsync() => new(StopAsync());
+
+    private static Channel<Job> CreateQueue(int capacity) => Channel.CreateBounded<Job>(new BoundedChannelOptions(capacity)
+    {
+        FullMode = BoundedChannelFullMode.Wait,
+        AllowSynchronousContinuations = false
+    });
 
     private async Task StopCoreAsync()
     {
         // Publish _stopTask before cancellation callbacks or worker completion can re-enter.
         await Task.Yield();
-        _queue.Writer.TryComplete();
+        _playback.Writer.TryComplete();
+        _background.Writer.TryComplete();
         try
         {
             await _shutdown.CancelAsync().ConfigureAwait(false);
@@ -105,15 +182,17 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
         finally
         {
             await Task.WhenAll(_workers).ConfigureAwait(false);
-            while (_queue.Reader.TryRead(out _))
+            while (_playback.Reader.TryRead(out _) || _background.Reader.TryRead(out _))
             {
             }
 
             lock (_gate)
             {
-                _keys.Clear();
+                _jobs.Clear();
             }
 
+            // Nothing releases the signal once stopping is published, and every worker has exited.
+            _queued.Dispose();
             _shutdown.Dispose();
         }
     }
@@ -122,27 +201,27 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
     {
         try
         {
-            await foreach (var job in _queue.Reader.ReadAllAsync(_shutdown.Token).ConfigureAwait(false))
+            while (true)
             {
-                try
+                // Each signal follows one queued entry, so one of the queues holds a job; playback jobs go first.
+                await _queued.WaitAsync(_shutdown.Token).ConfigureAwait(false);
+                if (!_playback.Reader.TryRead(out var job) && !_background.Reader.TryRead(out job))
                 {
-                    _shutdown.Token.ThrowIfCancellationRequested();
-                    await job.Execute(_shutdown.Token).ConfigureAwait(false);
+                    continue;
                 }
-                catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+
+                lock (_gate)
                 {
-                }
-                catch (Exception exception)
-                {
-                    _logger.LogError(exception, "Background job {Key} failed.", job.Key);
-                }
-                finally
-                {
-                    lock (_gate)
+                    // A promoted job is queued twice; only its first entry runs.
+                    if (job.Started)
                     {
-                        _keys.Remove(job.Key);
+                        continue;
                     }
+
+                    job.Started = true;
                 }
+
+                await RunAsync(job).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
@@ -150,5 +229,42 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
         }
     }
 
-    private sealed record Job(string Key, Func<CancellationToken, Task> Execute);
+    private async Task RunAsync(Job job)
+    {
+        try
+        {
+            _shutdown.Token.ThrowIfCancellationRequested();
+            await job.Execute(_shutdown.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
+            _logger.LogError(exception, "Background job {Key} failed.", job.Key);
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                if (_jobs.TryGetValue(job.Key, out var tracked) && ReferenceEquals(tracked, job))
+                {
+                    _jobs.Remove(job.Key);
+                }
+            }
+        }
+    }
+
+    private sealed class Job(string key, Func<CancellationToken, Task> execute)
+    {
+        public string Key { get; } = key;
+
+        public Func<CancellationToken, Task> Execute { get; } = execute;
+
+        /// <summary>Gets or sets a value indicating whether the job has an entry in the playback queue. Guarded by the scheduler gate.</summary>
+        public bool InPlaybackQueue { get; set; }
+
+        /// <summary>Gets or sets a value indicating whether a worker has taken the job. Guarded by the scheduler gate.</summary>
+        public bool Started { get; set; }
+    }
 }

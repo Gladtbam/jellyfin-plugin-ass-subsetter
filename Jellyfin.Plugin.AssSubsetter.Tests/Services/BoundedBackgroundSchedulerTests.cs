@@ -97,6 +97,146 @@ public sealed class BoundedBackgroundSchedulerTests
         await completed.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
     }
 
+    [Fact]
+    public async Task PlaybackJob_RunsBeforeQueuedBackgroundJobs()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var scheduler = new BoundedBackgroundScheduler(NullLogger.Instance, concurrency: 1);
+        var (blocker, started, release) = Blocker();
+        var order = new List<string>();
+        Func<CancellationToken, Task> Record(string name) => _ =>
+        {
+            lock (order)
+            {
+                order.Add(name);
+            }
+
+            return Task.CompletedTask;
+        };
+
+        Assert.True(await scheduler.EnqueueAsync("blocker", blocker, token));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        Assert.True(await scheduler.EnqueueAsync("background-1", Record("background-1"), token));
+        Assert.True(await scheduler.EnqueueAsync("background-2", Record("background-2"), token));
+        Assert.True(scheduler.TryEnqueue("playback", Record("playback")));
+        release.TrySetResult();
+
+        await WaitUntilAsync(() => scheduler.Count == 0);
+        Assert.Equal(["playback", "background-1", "background-2"], order);
+    }
+
+    [Fact]
+    public async Task BackgroundJob_WaitsForSpaceInsteadOfBeingDropped()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var scheduler = new BoundedBackgroundScheduler(NullLogger.Instance, concurrency: 1, pendingCapacity: 1);
+        var (blocker, started, release) = Blocker();
+        var ran = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.True(await scheduler.EnqueueAsync("blocker", blocker, token));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        Assert.True(await scheduler.EnqueueAsync("queued", _ => Task.CompletedTask, token));
+
+        var waiting = scheduler.EnqueueAsync("waiting", _ =>
+        {
+            ran.TrySetResult();
+            return Task.CompletedTask;
+        }, token);
+
+        // The background queue is full, so the third job waits for space while playback still has its own queue.
+        Assert.False(waiting.IsCompleted);
+        Assert.True(scheduler.TryEnqueue("playback", _ => Task.CompletedTask));
+        release.TrySetResult();
+        Assert.True(await waiting.WaitAsync(TimeSpan.FromSeconds(5), token));
+        await ran.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+    }
+
+    [Fact]
+    public async Task PlaybackRequest_PromotesWaitingBackgroundJobAndRunsItOnce()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var scheduler = new BoundedBackgroundScheduler(NullLogger.Instance, concurrency: 1);
+        var (blocker, started, release) = Blocker();
+        var order = new List<string>();
+        Func<CancellationToken, Task> Record(string name) => _ =>
+        {
+            lock (order)
+            {
+                order.Add(name);
+            }
+
+            return Task.CompletedTask;
+        };
+
+        Assert.True(await scheduler.EnqueueAsync("blocker", blocker, token));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        Assert.True(await scheduler.EnqueueAsync("other", Record("other"), token));
+        Assert.True(await scheduler.EnqueueAsync("watched", Record("watched"), token));
+        Assert.True(scheduler.TryEnqueue("watched", _ => throw new InvalidOperationException("duplicate executed")));
+        release.TrySetResult();
+
+        // The background queue is first in, first out, so the sentinel runs after the promoted job's second entry.
+        Assert.True(await scheduler.EnqueueAsync("sentinel", Record("sentinel"), token));
+        await WaitUntilAsync(() => scheduler.Count == 0);
+        Assert.Equal(["watched", "other", "sentinel"], order);
+    }
+
+    [Fact]
+    public async Task Stop_RefusesBackgroundJobWaitingForSpace()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var scheduler = new BoundedBackgroundScheduler(NullLogger.Instance, concurrency: 1, pendingCapacity: 1);
+        var (blocker, started, _) = Blocker();
+        Assert.True(await scheduler.EnqueueAsync("blocker", blocker, token));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        Assert.True(await scheduler.EnqueueAsync("queued", _ => throw new InvalidOperationException("queued job executed"), token));
+        var waiting = scheduler.EnqueueAsync("waiting", _ => throw new InvalidOperationException("waiting job executed"), token);
+        Assert.False(waiting.IsCompleted);
+
+        await scheduler.StopAsync();
+
+        Assert.False(await waiting.WaitAsync(TimeSpan.FromSeconds(5), token));
+        Assert.Equal(0, scheduler.Count);
+        Assert.False(await scheduler.EnqueueAsync("after-stop", _ => Task.CompletedTask, token));
+    }
+
+    [Fact]
+    public async Task CancelledWaitForSpace_ReleasesItsKey()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var scheduler = new BoundedBackgroundScheduler(NullLogger.Instance, concurrency: 1, pendingCapacity: 1);
+        var (blocker, started, release) = Blocker();
+        Assert.True(await scheduler.EnqueueAsync("blocker", blocker, token));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        Assert.True(await scheduler.EnqueueAsync("queued", _ => Task.CompletedTask, token));
+        using var cancel = new CancellationTokenSource();
+        var waiting = scheduler.EnqueueAsync("waiting", _ => Task.CompletedTask, cancel.Token);
+
+        await cancel.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting.WaitAsync(TimeSpan.FromSeconds(5), token));
+        Assert.Equal(2, scheduler.Count);
+        release.TrySetResult();
+        var ran = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.True(await scheduler.EnqueueAsync("waiting", _ =>
+        {
+            ran.TrySetResult();
+            return Task.CompletedTask;
+        }, token));
+        await ran.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+    }
+
+    // A job that holds its worker until released or the scheduler stops.
+    private static (Func<CancellationToken, Task> Job, TaskCompletionSource Started, TaskCompletionSource Release) Blocker()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        return (async token =>
+        {
+            started.TrySetResult();
+            await release.Task.WaitAsync(token);
+        }, started, release);
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
