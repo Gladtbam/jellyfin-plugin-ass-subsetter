@@ -515,10 +515,11 @@ public sealed class SqliteRenameCandidateTests
 
         public Task SaveAsync() => Repository.SaveRenameCandidatesAsync(new(State, Items), Requirements, null, CancellationToken.None);
 
+        // Disposing the database clears only its own pool, and Windows cannot delete a file a pooled
+        // connection still holds, so raw SQL goes through the catalog's own connections.
         public async Task ExecuteAsync(string sql)
         {
-            await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = _paths.DatabasePath }.ToString());
-            await connection.OpenAsync();
+            await using var connection = await Database.OpenConnectionAsync(CancellationToken.None);
             await using var command = connection.CreateCommand();
             command.CommandText = sql;
             await command.ExecuteNonQueryAsync();
