@@ -26,7 +26,6 @@ public sealed class FontRelationshipClassifier
     /// <param name="left">Evidence for the left candidate.</param>
     /// <param name="right">Evidence for the right candidate.</param>
     /// <returns>The relationship, evidence keys, and safe direct replacement directions.</returns>
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Preserves the instance contract used by the injected duplicate analyzer and existing callers.")]
     public FontRelationshipResult Classify(FontFaceEvidence left, FontFaceEvidence right)
     {
         ArgumentNullException.ThrowIfNull(left);

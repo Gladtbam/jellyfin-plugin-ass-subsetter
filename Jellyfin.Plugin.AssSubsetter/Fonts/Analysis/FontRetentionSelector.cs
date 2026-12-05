@@ -61,7 +61,6 @@ public sealed class FontRetentionSelector
     /// <param name="relations">Terminal direct Face relationships from one immutable analysis batch.</param>
     /// <param name="policySnapshot">The physical-file safety and quality snapshot for the same generation.</param>
     /// <returns>A deterministic file-level retention plan and its direct groups.</returns>
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Preserves the instance contract used by the injected duplicate analyzer and existing callers.")]
     public RetentionPlan Select(IReadOnlyList<FontRelationRecord> relations, DirectoryPolicySnapshot policySnapshot)
     {
         ArgumentNullException.ThrowIfNull(relations);

@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Columns;
@@ -17,7 +16,6 @@ namespace Jellyfin.Plugin.AssSubsetter.Benchmarks;
 [MemoryDiagnoser]
 [MedianColumn]
 [Orderer(SummaryOrderPolicy.Default, MethodOrderPolicy.Alphabetical)]
-[SuppressMessage("Design", "CA1515:Consider making public types internal", Justification = "BenchmarkDotNet discovers benchmarks on public types.")]
 public class SubsettingOverheadBenchmarks
 {
     private byte[] _fontBytes = null!;
@@ -68,7 +66,6 @@ public class SubsettingOverheadBenchmarks
 }
 
 /// <summary>Observes a resolved face while making resolver benchmark allocation explicit.</summary>
-[SuppressMessage("Design", "CA1515:Consider making public types internal", Justification = "The public benchmark method returns this measurement type.")]
 public sealed class ResolverMeasurement
 {
     /// <summary>Initializes a resolver measurement result.</summary>

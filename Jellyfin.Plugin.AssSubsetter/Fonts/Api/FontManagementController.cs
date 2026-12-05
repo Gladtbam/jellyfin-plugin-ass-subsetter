@@ -269,8 +269,8 @@ public sealed class FontManagementController : ControllerBase
     /// <summary>Validates templates without saving settings, scanning or changing fonts.</summary>
     /// <param name="rules">The proposed filename and folder expressions.</param>
     /// <returns>Positioned errors and the canonical default expression.</returns>
+    /// <remarks>Stays an instance method: ASP.NET Core does not route static actions.</remarks>
     [HttpPost("rename/templates/validate")]
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "ASP.NET Core discovers this route through a public instance action.")]
     public FontNamingValidationDto ValidateNamingRules([FromBody] FontNamingRules rules)
         => new(FontNamingTemplate.ValidateRules(rules), FontNamingRules.DefaultFileNameTemplate, FontNamingRules.CurrentFormatVersion, FontNamingFieldCatalog.Fields);
 

@@ -189,7 +189,6 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
         return await RunAsync(created, cancellationToken, progress).ConfigureAwait(false);
     }
 
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "After acquisition succeeds, an await using scope owns the lease for each rename or rollback attempt.")]
     private async Task<MaintenanceBatch> RunAsync(RenameManifest manifest, CancellationToken cancellationToken, IProgress<double>? progress = null)
     {
         var rollback = manifest.Batch.Kind == FontOperationKind.RollbackNames;

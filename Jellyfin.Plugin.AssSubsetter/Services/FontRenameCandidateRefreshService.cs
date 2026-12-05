@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
@@ -82,7 +81,6 @@ public sealed class FontRenameCandidateRefreshService : BackgroundService
     /// <summary>Waits for catalog recovery, recovers interrupted candidate work, and queues refreshes for the current naming rules as needed.</summary>
     /// <param name="stoppingToken">Cancels startup waits, configuration signal waits, or queue operations.</param>
     /// <returns>The refresh worker task, which exits on shutdown or when catalog recovery fails.</returns>
-    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "A scheduling failure is retried by the hosted refresh loop without stopping Jellyfin.")]
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (_readiness is not null && !await _readiness.WaitAsync(stoppingToken).ConfigureAwait(false))

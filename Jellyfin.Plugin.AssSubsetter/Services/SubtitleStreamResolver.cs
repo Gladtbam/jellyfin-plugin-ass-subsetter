@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -70,7 +69,6 @@ public sealed class SubtitleStreamResolver
         ];
     }
 
-    [SuppressMessage("Security", "CA3003:Review code for file path injection vulnerabilities", Justification = "The path comes from a media stream stored in Jellyfin's media source model.")]
     private static string? ExternalAssPath(MediaStream? stream)
     {
         var path = stream?.Path;

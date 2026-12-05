@@ -75,7 +75,6 @@ public sealed class FontOperationRequestScheduler : BackgroundService, IFontOper
     /// <summary>Waits for catalog recovery, then dispatches pending operations as their Jellyfin tasks become available and maintenance is idle.</summary>
     /// <param name="stoppingToken">Cancels waits for recovery or queue signals and is passed to pending operations.</param>
     /// <returns>The scheduling task, which exits on shutdown or when catalog recovery fails.</returns>
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "A scheduling failure is logged and retried so the hosted worker continues draining its durable queue.")]
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (_readiness is not null && !await _readiness.WaitAsync(stoppingToken).ConfigureAwait(false))

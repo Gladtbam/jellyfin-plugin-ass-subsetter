@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -28,7 +27,6 @@ public class AssDocumentParser
     /// <param name="reader">The caller-owned reader positioned at the start of the ASS text.</param>
     /// <param name="cancellationToken">Cancels parsing between lines.</param>
     /// <returns>The codepoints used by each font.</returns>
-    [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Preserves the instance API used by consumers that receive this parser through dependency injection.")]
     internal Dictionary<FontDescriptor, HashSet<uint>> ExtractUsedCharacters(TextReader reader, CancellationToken cancellationToken)
     {
         var usedChars = new Dictionary<FontDescriptor, HashSet<uint>>();

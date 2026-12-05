@@ -89,7 +89,6 @@ public sealed class FontDatabase : IAsyncDisposable
         }
     }
 
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "The DbContext owns the connection on success. If construction fails, the catch block disposes the connection.")]
     internal async Task<FontDbContext> OpenContextAsync(CancellationToken cancellationToken)
     {
         var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);

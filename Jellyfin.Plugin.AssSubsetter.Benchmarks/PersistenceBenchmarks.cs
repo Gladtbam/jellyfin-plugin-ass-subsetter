@@ -1,4 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
 using BenchmarkDotNet.Attributes;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
@@ -8,7 +7,6 @@ namespace Jellyfin.Plugin.AssSubsetter.Benchmarks;
 
 [MemoryDiagnoser]
 [BenchmarkCategory("Persistence")]
-[SuppressMessage("Design", "CA1515:Consider making public types internal", Justification = "BenchmarkDotNet discovers benchmarks on public types.")]
 public class PersistenceReadBenchmarks
 {
     private PersistenceFixture _fixture = null!;
@@ -47,7 +45,6 @@ public class PersistenceReadBenchmarks
 
 [MemoryDiagnoser]
 [BenchmarkCategory("Persistence")]
-[SuppressMessage("Design", "CA1515:Consider making public types internal", Justification = "BenchmarkDotNet discovers benchmarks on public types.")]
 public class PersistenceWriteBenchmarks
 {
     private PersistenceFixture _fixture = null!;
@@ -61,7 +58,6 @@ public class PersistenceWriteBenchmarks
     public void Setup() => _files = PersistenceFixture.CreateFiles(FileCount);
 
     [IterationSetup]
-    [SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "The benchmark engine calls IterationCleanup to dispose each successfully initialized fixture.")]
     public void Reset() => _fixture = PersistenceFixture.CreateAsync(PrepareAsync).GetAwaiter().GetResult();
 
     private async Task PrepareAsync(PersistenceFixture fixture)
@@ -85,7 +81,6 @@ public class PersistenceWriteBenchmarks
 
 [MemoryDiagnoser]
 [BenchmarkCategory("Persistence")]
-[SuppressMessage("Design", "CA1515:Consider making public types internal", Justification = "BenchmarkDotNet discovers benchmarks on public types.")]
 public class PersistencePublicationBenchmarks
 {
     private PersistenceFixture _fixture = null!;
@@ -99,7 +94,6 @@ public class PersistencePublicationBenchmarks
     public void Setup() => _files = PersistenceFixture.CreateFiles(FileCount);
 
     [IterationSetup]
-    [SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "The benchmark engine calls IterationCleanup to dispose each successfully initialized fixture.")]
     public void Reset() => _fixture = PersistenceFixture.CreateAsync(PrepareAsync).GetAwaiter().GetResult();
 
     private async Task PrepareAsync(PersistenceFixture fixture)

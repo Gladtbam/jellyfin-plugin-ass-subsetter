@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Diagnostics.CodeAnalysis;
 using Jellyfin.Plugin.AssSubsetter.Core;
 using Jellyfin.Plugin.AssSubsetter.Models;
 using Jellyfin.Plugin.AssSubsetter.Native;
@@ -10,7 +9,6 @@ namespace Jellyfin.Plugin.AssSubsetter.Tests.Integration;
 public class MksMuxerIntegrationTests
 {
     [Fact]
-    [SuppressMessage("Security", "CA3006:Review code for process command injection vulnerabilities", Justification = "The opt-in test invokes ffprobe located beside the verified Jellyfin FFmpeg executable.")]
     public async Task MuxAsync_WithJellyfinFfmpeg_ShouldContainAssAndFontAttachment()
     {
         var ffmpeg = FfmpegLocator.FindPath();

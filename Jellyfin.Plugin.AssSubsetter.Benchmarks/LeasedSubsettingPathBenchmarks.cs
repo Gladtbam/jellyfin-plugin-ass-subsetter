@@ -1,4 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using BenchmarkDotNet.Attributes;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
@@ -17,7 +16,6 @@ namespace Jellyfin.Plugin.AssSubsetter.Benchmarks;
 
 /// <summary>Compares direct file/native subsetting with the production memory-index and file-lease path.</summary>
 [MemoryDiagnoser]
-[SuppressMessage("Design", "CA1515:Consider making public types internal", Justification = "BenchmarkDotNet discovers benchmarks on public types.")]
 public class LeasedSubsettingPathBenchmarks : IAsyncDisposable
 {
     private string _root = null!;

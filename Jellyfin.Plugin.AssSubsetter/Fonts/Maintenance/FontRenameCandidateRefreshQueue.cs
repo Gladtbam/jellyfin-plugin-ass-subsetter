@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
@@ -7,7 +8,7 @@ using Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 
 /// <summary>Persists candidate refreshes independently of analysis publication.</summary>
-#pragma warning disable CA1711 // Durable operation queue, not a collection.
+[SuppressMessage("Naming", "CA1711:Identifiers should not have incorrect suffix", Justification = "A durable operation queue, not a collection.")]
 public sealed class FontRenameCandidateRefreshQueue
 {
     private readonly IFontRenameRepository _repository;

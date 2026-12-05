@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -59,7 +58,6 @@ public partial class AssToSupConverter : IDisposable
     /// <param name="videoHeight">Video frame height in pixels.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>True if conversion succeeded.</returns>
-    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Failed native rendering returns control to the original subtitle pipeline.")]
     public async Task<bool> ConvertAsync(
         string inputAssPath,
         string outputSupPath,

@@ -1202,9 +1202,7 @@ public sealed partial class SqliteFontRepositoryTests
         {
             var root = Path.Join(Path.GetTempPath(), "ass-subsetter-tests", pathSegment ?? Guid.NewGuid().ToString("N"), Guid.NewGuid().ToString("N"));
             var paths = new FontStoragePaths(root, Path.Join(root, "catalog.db"), Path.Join(root, "quarantine"), Path.Join(root, "manifests"));
-#pragma warning disable CA2000 // The returned fixture owns the database; the catch block disposes it if setup fails.
             var database = new FontDatabase(paths);
-#pragma warning restore CA2000
             try
             {
                 var repository = new SqliteFontRepository(database);

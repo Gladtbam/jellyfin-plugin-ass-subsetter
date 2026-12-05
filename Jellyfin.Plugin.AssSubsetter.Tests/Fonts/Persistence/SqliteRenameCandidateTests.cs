@@ -466,9 +466,7 @@ public sealed class SqliteRenameCandidateTests
         {
             var root = Path.Combine(Path.GetTempPath(), "ass-rename-candidates-tests", Guid.NewGuid().ToString("N"));
             var paths = new FontStoragePaths(root, Path.Combine(root, "catalog.db"), Path.Combine(root, "quarantine"), Path.Combine(root, "manifests"));
-#pragma warning disable CA2000 // The returned fixture owns the database; the catch block disposes it if setup fails.
             var database = new FontDatabase(paths);
-#pragma warning restore CA2000
             try
             {
                 var repository = new SqliteFontRepository(database);

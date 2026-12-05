@@ -526,21 +526,6 @@ dotnet_diagnostic.IDISP007.severity = suggestion
 # disable warning IDISP008: Don't assign member with injected and created disposables
 dotnet_diagnostic.IDISP008.severity = suggestion
 
-[tests/**.{cs,vb}]
-# disable warning SA0001: XML comment analysis is disabled due to project configuration
-dotnet_diagnostic.SA0001.severity = none
-
-# disable warning CA1707: Identifiers should not contain underscores
+[Jellyfin.Plugin.AssSubsetter.Tests/**.{cs,vb}]
+# disable warning CA1707: Identifiers should not contain underscores (test names use them)
 dotnet_diagnostic.CA1707.severity = none
-
-# disable warning CA2007: Consider calling ConfigureAwait on the awaited task
-dotnet_diagnostic.CA2007.severity = none
-
-# disable warning CA2234: Pass system uri objects instead of strings
-dotnet_diagnostic.CA2234.severity = suggestion
-
-# disable warning xUnit1028: Test methods must have a supported return type.
-dotnet_diagnostic.xUnit1028.severity = none
-
-# CA1826: Do not use Enumerable methods on indexable collections
-dotnet_diagnostic.CA1826.severity = suggestion

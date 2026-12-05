@@ -876,7 +876,6 @@ public sealed class FontQuarantineManager
         }
     }
 
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope", Justification = "The finally block awaits release of the acquired lease after file mutation and recovery handling.")]
     private async Task<QuarantineManifestItem> QuarantineItemAsync(
         long batchId,
         QuarantineManifestItem item,

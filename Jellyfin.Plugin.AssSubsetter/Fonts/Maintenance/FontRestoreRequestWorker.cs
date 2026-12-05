@@ -45,7 +45,6 @@ public sealed class FontRestoreRequestWorker : BackgroundService, IFontRestoreRe
     /// <summary>Waits for catalog recovery, drains persisted restore requests, and listens for new requests.</summary>
     /// <param name="stoppingToken">Cancels waits for recovery or new requests and is passed to restore operations.</param>
     /// <returns>The restore worker task, which exits on shutdown or when catalog recovery fails.</returns>
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "A restore failure is logged and the hosted worker continues monitoring its durable queue.")]
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (_readiness is not null && !await _readiness.WaitAsync(stoppingToken).ConfigureAwait(false))

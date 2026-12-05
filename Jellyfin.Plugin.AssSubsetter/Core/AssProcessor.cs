@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -72,7 +71,6 @@ public partial class AssProcessor
     /// <param name="outputCachePath">The path where the subsetted ASS file should be saved.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>True if generation is successful; otherwise, false.</returns>
-    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Returns failure to the caller so subtitle delivery can fall back after native subsetting or output errors.")]
     public async Task<bool> GenerateSubsetFontAsync(string inputAssPath, string outputCachePath, CancellationToken cancellationToken = default)
     {
         var artifact = await GenerateSubsetArtifactAsync(inputAssPath, cancellationToken).ConfigureAwait(false);
@@ -130,7 +128,6 @@ public partial class AssProcessor
     /// <param name="inputAssPath">The physical path of the original ASS file.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The generated artifact, or <see langword="null" /> on failure.</returns>
-    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "Returns no artifact when font loading or native subsetting fails so callers can preserve the original subtitle.")]
     public virtual async Task<SubsetArtifact?> GenerateSubsetArtifactAsync(string inputAssPath, CancellationToken cancellationToken = default)
     {
         try

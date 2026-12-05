@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -45,7 +44,6 @@ public class MksMuxer
     /// <param name="outputPath">Final cache output path.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns><see langword="true" /> when a non-empty MKS was atomically promoted.</returns>
-    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "A failed FFmpeg process or muxing operation must leave the caller free to serve the original subtitle.")]
     public virtual async Task<bool> MuxAsync(SubsetArtifact artifact, string outputPath, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(artifact);

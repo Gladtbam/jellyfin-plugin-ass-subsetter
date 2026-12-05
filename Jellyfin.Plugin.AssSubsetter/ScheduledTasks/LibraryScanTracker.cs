@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Concurrent;
-using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
@@ -146,7 +145,6 @@ public class LibraryScanTracker : IHostedService, IDisposable
         }
     }
 
-    [SuppressMessage("Design", "CA1031:Do not catch general exception types", Justification = "A failure processing one subtitle or library item must leave the background queue available for subsequent items.")]
     private async Task ConsumeQueueAsync(CancellationToken cancellationToken)
     {
         await foreach (var itemId in _processQueue.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
