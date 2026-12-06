@@ -263,6 +263,76 @@ public sealed class FontFaceInspectorTests
         Assert.Equal((ushort)4, inspected.UnicodeMappings[0x23]);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Inspect_ShouldLeaveOutOnlyTheCharacterOverlappingFormat4SegmentsMapToTwoGlyphs(bool agree)
+    {
+        // U+0022 ends the first segment as glyph 3 and starts the second as glyph 3 or 2.
+        var cmap = Format4Cmap(((3, 1), [(0x20, 0x22, 1), (0x22, 0x23, agree ? (ushort)3 : (ushort)2)]));
+        var face = OpenTypeFontReader.Read(GeneratedAnalysisFont.Create(cmap)).Faces[0];
+
+        var inspected = FontFaceInspector.Inspect(face);
+
+        Assert.True(inspected.IsClassifiable, inspected.Error);
+        Assert.Equal(1, inspected.ValidCmapCount);
+        Assert.Equal(agree, inspected.IsMappingComplete);
+        Assert.Equal(agree ? [new UnicodeRange(0x20, 0x23)] : [new UnicodeRange(0x20, 0x21), new UnicodeRange(0x23, 0x23)], inspected.UnicodeCoverage);
+        Assert.Equal(
+            agree ? [(0x20u, (ushort)1), (0x21u, (ushort)2), (0x22u, (ushort)3), (0x23u, (ushort)4)] : [(0x20u, (ushort)1), (0x21u, (ushort)2), (0x23u, (ushort)3)],
+            inspected.UnicodeMappings.OrderBy(pair => pair.Key).Select(pair => (pair.Key, pair.Value)));
+
+        // Mappings that leave a character out cannot stand for the cmap when fonts are compared.
+        Assert.Equal(agree, FontFingerprintBuilder.BuildFace(face).IsSemanticEvidenceComplete);
+    }
+
+    [Fact]
+    public void Inspect_ShouldLeaveOutTheCharactersTwoUnicodeSubtablesMapToDifferentGlyphs()
+    {
+        var cmap = Format4Cmap(((0, 3), [(0x20, 0x23, 1)]), ((3, 1), [(0x20, 0x21, 1), (0x22, 0x22, 4), (0x23, 0x23, 3)]));
+
+        var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(GeneratedAnalysisFont.Create(cmap)).Faces[0]);
+
+        Assert.True(inspected.IsClassifiable, inspected.Error);
+        Assert.Equal(2, inspected.ValidCmapCount);
+        Assert.False(inspected.IsMappingComplete);
+        Assert.Equal([new UnicodeRange(0x20, 0x21)], inspected.UnicodeCoverage);
+        Assert.Equal([0x20u, 0x21u], inspected.UnicodeMappings.Keys.Order());
+    }
+
+    [Fact]
+    public void Inspect_ShouldNotLeaveOutCharactersForTheContradictionsOfASubtableItExcludes()
+    {
+        // The first subtable maps U+0021 to two glyphs, then fails on a glyph array reference past its end.
+        var cmap = Format4Cmap(((0, 3), [(0x20, 0x21, 1), (0x21, 0x21, 3), (0x30, 0x30, 1)]), ((3, 1), [(0x20, 0x21, 1)]));
+        var firstSubtable = 4 + (2 * 8);
+        BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(firstSubtable + 16 + (6 * 4) + (2 * 2)), 0xFFF0);
+
+        var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(GeneratedAnalysisFont.Create(cmap)).Faces[0]);
+
+        Assert.True(inspected.IsClassifiable, inspected.Error);
+        Assert.Equal(1, inspected.ValidCmapCount);
+        Assert.False(inspected.IsMappingComplete);
+        Assert.Equal([new UnicodeRange(0x20, 0x21)], inspected.UnicodeCoverage);
+        Assert.Equal((ushort)2, inspected.UnicodeMappings[0x21]);
+    }
+
+    [Theory]
+    [InlineData(4, 0xD7FEu, 0xD801u, 0xD7FEu, 0xD7FFu)]
+    [InlineData(12, 0xDFFEu, 0xE001u, 0xE000u, 0xE001u)]
+    public void Inspect_ShouldLeaveSurrogatesOutOfTheCoverage(int format, uint start, uint end, uint coveredStart, uint coveredEnd)
+    {
+        var builder = TestFontBuilder.Sfnt().WithName("Surrogate Example");
+        var font = (format == 4 ? builder.WithCmapFormat4((ushort)start, (ushort)end) : builder.WithCmapFormat12(start, end)).Build();
+
+        var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(font).Faces[0]);
+
+        Assert.True(inspected.IsClassifiable, inspected.Error);
+        Assert.False(inspected.IsMappingComplete);
+        Assert.Equal([new UnicodeRange(coveredStart, coveredEnd)], inspected.UnicodeCoverage);
+        Assert.Equal([coveredStart, coveredEnd], inspected.UnicodeMappings.Keys.Order());
+    }
+
     [Fact]
     public void InspectForInventory_ShouldStoreTheSameEvidenceAsAFullInspection()
     {
@@ -279,7 +349,8 @@ public sealed class FontFaceInspectorTests
             TestFontBuilder.Sfnt().WithName("Format 4").WithCmapFormat4(0x20, 0x7e).Build(),
             TestFontBuilder.Sfnt().WithName("Symbol").WithCmapFormat4(0xF020, 0xF07E).Build(),
             TestFontBuilder.Sfnt().WithName("Format 12").WithCmapFormat12(0x41, 0x1F600).Build(),
-            TestFontBuilder.Sfnt().WithName("Variation").WithCmapFormat12And14(0x41, 0x42, 0xfe0f).Build()
+            TestFontBuilder.Sfnt().WithName("Variation").WithCmapFormat12And14(0x41, 0x42, 0xfe0f).Build(),
+            GeneratedAnalysisFont.Create(Format4Cmap(((3, 1), [(0x20, 0x22, 1), (0x22, 0x23, 2)])))
         ];
         foreach (var font in fonts)
         {
@@ -387,6 +458,41 @@ public sealed class FontFaceInspectorTests
             Assert.Equal(parsed.NameRecords, inventory.NameRecords);
             Assert.Equal(parsed.UnicodeCoverage, inventory.UnicodeCoverage);
         }
+    }
+
+    // A cmap whose encoding records each point to a format 4 subtable mapping its segments, in the order given, by delta
+    // alone: a segment maps its first character to FirstGlyph and each following one to the next glyph.
+    private static byte[] Format4Cmap(params ((ushort Platform, ushort Encoding) Record, (ushort Start, ushort End, ushort FirstGlyph)[] Segments)[] subtables)
+    {
+        var lengths = subtables.Select(subtable => 16 + (8 * (subtable.Segments.Length + 1))).ToArray();
+        var cmap = new byte[4 + (8 * subtables.Length) + lengths.Sum()];
+        BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(2), (ushort)subtables.Length);
+        var offset = 4 + (8 * subtables.Length);
+        for (var index = 0; index < subtables.Length; index++)
+        {
+            ((var platform, var encoding), var segments) = subtables[index];
+            var record = cmap.AsSpan(4 + (8 * index));
+            BinaryPrimitives.WriteUInt16BigEndian(record, platform);
+            BinaryPrimitives.WriteUInt16BigEndian(record[2..], encoding);
+            BinaryPrimitives.WriteUInt32BigEndian(record[4..], (uint)offset);
+            var subtable = cmap.AsSpan(offset, lengths[index]);
+            var count = segments.Length + 1;
+            BinaryPrimitives.WriteUInt16BigEndian(subtable, 4);
+            BinaryPrimitives.WriteUInt16BigEndian(subtable[2..], (ushort)lengths[index]);
+            BinaryPrimitives.WriteUInt16BigEndian(subtable[6..], (ushort)(count * 2));
+            for (var segment = 0; segment < count; segment++)
+            {
+                // The closing segment maps U+FFFF to glyph 0, as the format requires.
+                (var start, var end, var firstGlyph) = segment < segments.Length ? segments[segment] : ((ushort)0xFFFF, (ushort)0xFFFF, (ushort)0);
+                BinaryPrimitives.WriteUInt16BigEndian(subtable[(14 + (2 * segment))..], end);
+                BinaryPrimitives.WriteUInt16BigEndian(subtable[(16 + (2 * count) + (2 * segment))..], start);
+                BinaryPrimitives.WriteUInt16BigEndian(subtable[(16 + (4 * count) + (2 * segment))..], unchecked((ushort)(firstGlyph - start)));
+            }
+
+            offset += lengths[index];
+        }
+
+        return cmap;
     }
 
     private static byte[] DefaultFont()

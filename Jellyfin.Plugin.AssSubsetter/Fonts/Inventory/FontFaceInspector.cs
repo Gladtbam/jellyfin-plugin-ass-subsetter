@@ -26,7 +26,7 @@ public static class FontFaceInspector
     public const string Cff2Technology = "OpenType CFF2";
 
     /// <summary>The <see cref="InspectionVersion"/> on every platform but macOS, which adds one to it.</summary>
-    internal const int BaseInspectionVersion = 4;
+    internal const int BaseInspectionVersion = 5;
 
     /// <summary>
     /// Gets the version of the evidence this inspector extracts. Inventory records written by an earlier version are
@@ -38,7 +38,9 @@ public static class FontFaceInspector
     /// instances that lookup now resolves instance names and weights to. Version 3 refused a cmap format 4 subtable
     /// whose length runs past the end of the cmap table, which FreeType and HarfBuzz cut to fit. On macOS, version 4
     /// also refused every collection Face past the first, which Skia could not open there by its index; macOS is one
-    /// version ahead, so those files are inspected again there while Windows and Linux keep what they inspected.
+    /// version ahead, so those files were inspected again there while Windows and Linux kept what they inspected.
+    /// Version 4, 5 on macOS, refused a Face whose Unicode cmap maps a character to two glyphs or maps a surrogate,
+    /// where it now leaves those characters out of the coverage.
     /// </remarks>
     public static int InspectionVersion { get; } = OperatingSystem.IsMacOS() ? BaseInspectionVersion + 1 : BaseInspectionVersion;
 
@@ -236,6 +238,8 @@ public static class FontFaceInspector
         var variationMappingCount = 0;
         var ordinary = new GlyphMap(inventoryOnly);
         GlyphMap? reusableSubtableMappings = null;
+        var excluded = new ScalarSet();
+        var subtableExcluded = new ScalarSet();
         var complete = true;
         var validCount = 0;
         var sawUnicodeRecord = false;
@@ -282,16 +286,17 @@ public static class FontFaceInspector
             var subtableRanges = new List<UnicodeRange>();
             var subtableMappings = inventoryOnly ? (reusableSubtableMappings ??= new GlyphMap(compact: true)) : new GlyphMap(compact: false);
             subtableMappings.Clear();
+            subtableExcluded.Clear();
             try
             {
                 switch (format)
                 {
                     case 4:
-                        ReadFormat4(data[subtableOffset..], subtableRanges, subtableMappings);
+                        ReadFormat4(data[subtableOffset..], subtableRanges, subtableMappings, subtableExcluded);
                         validCount++;
                         break;
                     case 12:
-                        ReadFormat12(data[subtableOffset..], subtableRanges, subtableMappings);
+                        ReadFormat12(data[subtableOffset..], subtableRanges, subtableMappings, subtableExcluded);
                         validCount++;
                         break;
                     case 14:
@@ -318,9 +323,10 @@ public static class FontFaceInspector
             }
 
             ranges.AddRange(subtableRanges);
+            excluded.UnionWith(subtableExcluded);
             foreach (var pair in subtableMappings.Pairs)
             {
-                AddMapping(ordinary, pair.Key, pair.Value);
+                AddMapping(ordinary, excluded, pair.Key, pair.Value);
             }
         }
 
@@ -329,7 +335,29 @@ public static class FontFaceInspector
             validCount++;
         }
 
+        // A character the Unicode subtables map to two glyphs, within one subtable or across them, is drawn with
+        // whichever glyph a reader's search reaches first, so it is no evidence for either; a surrogate is no character
+        // at all. Both are left out rather than costing the Face its other characters, and the mappings no longer
+        // describe the whole cmap.
         var coverage = MergeRanges(ranges);
+        if (!excluded.IsEmpty)
+        {
+            complete = false;
+            coverage = WithoutRanges(coverage, excluded.Ranges());
+
+            // Only the full inspection returns its mappings; the inventory's compact map has done its checking.
+            if (ordinary.Dictionary is { } returned)
+            {
+                foreach (var range in excluded.Ranges())
+                {
+                    for (var scalar = range.Start; scalar <= range.End; scalar++)
+                    {
+                        returned.Remove(scalar);
+                    }
+                }
+            }
+        }
+
         if (coverage.Count == 0)
         {
             failure ??= sawUnicodeRecord
@@ -349,6 +377,7 @@ public static class FontFaceInspector
     private static bool ReadSymbolCoverage(ReadOnlySpan<byte> data, List<UnicodeRange> ranges, GlyphMap ordinary)
     {
         var raw = new GlyphMap(compact: false);
+        var excluded = new ScalarSet();
         try
         {
             if (data.Length < 2 || BinaryPrimitives.ReadUInt16BigEndian(data[..2]) != 4)
@@ -356,14 +385,15 @@ public static class FontFaceInspector
                 return false;
             }
 
-            ReadFormat4(data, [], raw);
+            ReadFormat4(data, [], raw, excluded);
         }
         catch (InvalidDataException)
         {
             return false;
         }
 
-        if (raw.Count == 0)
+        // libass addresses the whole subtable from its first character, which a contradictory one leaves unproven.
+        if (raw.Count == 0 || !excluded.IsEmpty)
         {
             return false;
         }
@@ -422,16 +452,17 @@ public static class FontFaceInspector
             }
 
             var mappings = new GlyphMap(compact: false);
+            var excluded = new ScalarSet();
             try
             {
-                ReadFormat4(cmap[(int)subtableOffset..], [], mappings);
+                ReadFormat4(cmap[(int)subtableOffset..], [], mappings, excluded);
             }
             catch (InvalidDataException)
             {
                 return null;
             }
 
-            return mappings.Count == 0 ? null : LibassSymbolOffset(mappings.Dictionary!.Keys.Min());
+            return mappings.Count == 0 || !excluded.IsEmpty ? null : LibassSymbolOffset(mappings.Dictionary!.Keys.Min());
         }
 
         return null;
@@ -449,7 +480,7 @@ public static class FontFaceInspector
         _ => firstCharacter - 0x20
     };
 
-    private static void ReadFormat12(ReadOnlySpan<byte> data, List<UnicodeRange> ranges, GlyphMap mappings)
+    private static void ReadFormat12(ReadOnlySpan<byte> data, List<UnicodeRange> ranges, GlyphMap mappings, ScalarSet excluded)
     {
         EnsureRange(data.Length, 0, 16, "cmap format 12 header");
         var rawLength = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(4, 4));
@@ -488,12 +519,12 @@ public static class FontFaceInspector
             ranges.Add(new UnicodeRange(start, end));
             for (var scalar = start; scalar <= end; scalar++)
             {
-                AddMapping(mappings, scalar, checked((ushort)(startGlyph + scalar - start)));
+                AddMapping(mappings, excluded, scalar, checked((ushort)(startGlyph + scalar - start)));
             }
         }
     }
 
-    private static void ReadFormat4(ReadOnlySpan<byte> data, List<UnicodeRange> ranges, GlyphMap mappings)
+    private static void ReadFormat4(ReadOnlySpan<byte> data, List<UnicodeRange> ranges, GlyphMap mappings, ScalarSet excluded)
     {
         EnsureRange(data.Length, 0, 16, "cmap format 4 header");
 
@@ -514,7 +545,7 @@ public static class FontFaceInspector
         try
         {
             Array.Clear(covered, 0, 0x10000);
-            ReadFormat4Segments(data, length, segmentCount, endCodes, startCodes, deltas, rangeOffsets, covered, mappings);
+            ReadFormat4Segments(data, length, segmentCount, endCodes, startCodes, deltas, rangeOffsets, covered, mappings, excluded);
             AddBooleanRanges(covered.AsSpan(0, 0x10000), ranges);
         }
         finally
@@ -524,7 +555,7 @@ public static class FontFaceInspector
     }
 
     private static void ReadFormat4Segments(
-        ReadOnlySpan<byte> data, int length, int segmentCount, int endCodes, int startCodes, int deltas, int rangeOffsets, bool[] covered, GlyphMap mappings)
+        ReadOnlySpan<byte> data, int length, int segmentCount, int endCodes, int startCodes, int deltas, int rangeOffsets, bool[] covered, GlyphMap mappings, ScalarSet excluded)
     {
         for (var segment = 0; segment < segmentCount; segment++)
         {
@@ -563,17 +594,20 @@ public static class FontFaceInspector
                 covered[codePoint] = glyph != 0;
                 if (glyph != 0)
                 {
-                    AddMapping(mappings, (uint)codePoint, checked((ushort)glyph));
+                    AddMapping(mappings, excluded, (uint)codePoint, checked((ushort)glyph));
                 }
             }
         }
     }
 
-    private static void AddMapping(GlyphMap mappings, uint scalar, ushort glyph)
+    // A surrogate, or a scalar already mapped to another glyph, goes into excluded; the first glyph stays mapped so a
+    // third mapping is compared with it too.
+    private static void AddMapping(GlyphMap mappings, ScalarSet excluded, uint scalar, ushort glyph)
     {
         if (scalar is >= 0xd800 and <= 0xdfff || (mappings.TryGetValue(scalar, out var previous) && previous != glyph))
         {
-            throw new InvalidDataException("Unicode cmap mappings are invalid or inconsistent across subtables.");
+            excluded.Add(scalar);
+            return;
         }
 
         mappings.Set(scalar, glyph);
@@ -683,6 +717,47 @@ public static class FontFaceInspector
 
             var previous = result[^1];
             result[^1] = previous with { End = Math.Max(previous.End, range.End) };
+        }
+
+        return result;
+    }
+
+    // Both lists are sorted and disjoint, as MergeRanges and ScalarSet.Ranges return them.
+    private static List<UnicodeRange> WithoutRanges(List<UnicodeRange> coverage, IEnumerable<UnicodeRange> removed)
+    {
+        var result = new List<UnicodeRange>(coverage.Count);
+        using var cut = removed.GetEnumerator();
+        var hasCut = cut.MoveNext();
+        foreach (var range in coverage)
+        {
+            var start = range.Start;
+            while (hasCut && cut.Current.End < start)
+            {
+                hasCut = cut.MoveNext();
+            }
+
+            while (hasCut && cut.Current.Start <= range.End)
+            {
+                if (cut.Current.Start > start)
+                {
+                    result.Add(new UnicodeRange(start, cut.Current.Start - 1));
+                }
+
+                if (cut.Current.End >= range.End)
+                {
+                    // The cut may reach into the next range, so it is kept for that one.
+                    start = range.End + 1;
+                    break;
+                }
+
+                start = cut.Current.End + 1;
+                hasCut = cut.MoveNext();
+            }
+
+            if (start <= range.End)
+            {
+                result.Add(new UnicodeRange(start, range.End));
+            }
         }
 
         return result;
@@ -848,6 +923,7 @@ public static class FontFaceInspector
         private readonly List<int>? _pageOrder;
         private readonly ulong[]? _listed;
         private int _usedPages;
+        private int _compactCount;
 
         public GlyphMap(bool compact)
         {
@@ -865,7 +941,7 @@ public static class FontFaceInspector
 
         public Dictionary<uint, ushort>? Dictionary { get; }
 
-        public int Count { get; private set; }
+        public int Count => Dictionary?.Count ?? _compactCount;
 
         public IEnumerable<KeyValuePair<uint, ushort>> Pairs
         {
@@ -912,9 +988,8 @@ public static class FontFaceInspector
 
                 Array.Clear(_listed!);
                 _usedPages = 0;
+                _compactCount = 0;
             }
-
-            Count = 0;
         }
 
         public bool TryGetValue(uint scalar, out ushort glyph)
@@ -942,7 +1017,6 @@ public static class FontFaceInspector
             if (Dictionary is not null)
             {
                 Dictionary[scalar] = glyph;
-                Count = Dictionary.Count;
                 return;
             }
 
@@ -975,12 +1049,95 @@ public static class FontFaceInspector
             ref var slot = ref page[scalar & (PageSize - 1)];
             if (slot == 0)
             {
-                Count++;
+                _compactCount++;
             }
 
             slot = glyph;
         }
 
         private ushort[]? Page(int pageIndex) => _planes![pageIndex >> PlaneBits]?[pageIndex & ((1 << PlaneBits) - 1)];
+    }
+
+    /// <summary>
+    /// A set of Unicode scalars, one bit each, allocated when the first is added: a well-formed cmap adds none, and a
+    /// contradictory one can add every scalar a format 12 group spans.
+    /// </summary>
+    private sealed class ScalarSet
+    {
+        private const int WordCount = 0x110000 / 64;
+
+        private ulong[]? _bits;
+
+        public bool IsEmpty { get; private set; } = true;
+
+        public void Add(uint scalar)
+        {
+            (_bits ??= new ulong[WordCount])[scalar >> 6] |= 1UL << (int)(scalar & 63);
+            IsEmpty = false;
+        }
+
+        public void UnionWith(ScalarSet other)
+        {
+            if (other.IsEmpty)
+            {
+                return;
+            }
+
+            var bits = _bits ??= new ulong[WordCount];
+            for (var index = 0; index < WordCount; index++)
+            {
+                bits[index] |= other._bits![index];
+            }
+
+            IsEmpty = false;
+        }
+
+        public void Clear()
+        {
+            if (!IsEmpty)
+            {
+                Array.Clear(_bits!);
+                IsEmpty = true;
+            }
+        }
+
+        // The runs of consecutive scalars, in order.
+        public IEnumerable<UnicodeRange> Ranges()
+        {
+            if (_bits is null)
+            {
+                yield break;
+            }
+
+            uint? start = null;
+            for (var index = 0; index < WordCount; index++)
+            {
+                var word = _bits[index];
+                if (word == (start is null ? 0UL : ulong.MaxValue))
+                {
+                    continue;
+                }
+
+                for (var bit = 0; bit < 64; bit++)
+                {
+                    var scalar = (uint)((index * 64) + bit);
+                    var set = (word & (1UL << bit)) != 0;
+                    if (set && start is null)
+                    {
+                        start = scalar;
+                    }
+                    else if (!set && start is { } first)
+                    {
+                        yield return new UnicodeRange(first, scalar - 1);
+                        start = null;
+                    }
+                }
+            }
+
+            if (start is { } last)
+            {
+                yield return new UnicodeRange(last, 0x10FFFF);
+            }
+        }
     }
 }
