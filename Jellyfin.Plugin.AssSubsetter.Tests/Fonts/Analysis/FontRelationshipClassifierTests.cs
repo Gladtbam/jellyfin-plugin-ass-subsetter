@@ -247,14 +247,16 @@ public sealed class FontRelationshipClassifierTests
         {
             Identity = Identity("FIRST-BOLD", "FIRST", "BOLD") with
             {
-                AllNames = new HashSet<string> { "FIRST", "BOLD", "FIRST BOLD", "FIRST-BOLD" }
+                AllNames = new HashSet<string> { "FIRST", "BOLD", "FIRST BOLD", "FIRST-BOLD" },
+                LookupNames = new HashSet<string> { "FIRST", "BOLD", "FIRST BOLD", "FIRST-BOLD" }
             }
         };
         var second = SemanticVariant(Face(marker: "second") with
         {
             Identity = Identity("SECOND-BOLD", "SECOND", "BOLD") with
             {
-                AllNames = new HashSet<string> { "SECOND", "BOLD", "SECOND BOLD", "SECOND-BOLD" }
+                AllNames = new HashSet<string> { "SECOND", "BOLD", "SECOND BOLD", "SECOND-BOLD" },
+                LookupNames = new HashSet<string> { "SECOND", "BOLD", "SECOND BOLD", "SECOND-BOLD" }
             }
         }, FontSemanticGroup.OutlinesAndMetrics, "second-outline", "second");
 
@@ -270,13 +272,49 @@ public sealed class FontRelationshipClassifierTests
         };
         var boldItalic = SemanticVariant(Face(marker: "italic") with
         {
-            Identity = Identity("APARAJITA-BOLDITALIC", "APARAJITA", "BOLD ITALIC") with
-            {
-                AllNames = new HashSet<string>
-                {
-                    "APARAJITA", "APARAJITA BOLD", "APARAJITA BOLD ITALIC", "APARAJITA-BOLDITALIC"
-                }
-            }
+            Identity = WithLookupAlias(Identity("APARAJITA-BOLDITALIC", "APARAJITA", "BOLD ITALIC"), "APARAJITA BOLD")
+        }, FontSemanticGroup.OutlinesAndMetrics, "italic-outline", "italic");
+
+        Assert.Equal(FontRelationshipKind.CrossNameConflict, _classifier.Classify(bold, boldItalic).Kind);
+    }
+
+    [Theory]
+    [InlineData(3, "FontMonger:Alps Extended Bold Italic", FontRelationshipKind.Independent)] // As in AlpsExtBold.otf.
+    [InlineData(4, "Alps Extended Bold Italic", FontRelationshipKind.CrossNameConflict)]
+    public void Classify_ShouldReportOnlySharedNamesRuntimeLookupFindsAFaceBy(ushort nameId, string sharedName, FontRelationshipKind expected)
+    {
+        // Runtime lookup never reads Name ID 3, so a unique ID copied from the Bold Italic cannot send a request to the
+        // wrong Face; a full name the Bold also carries, here in German, can.
+        var bold = Face() with
+        {
+            Identity = LookupIdentity(700, 0,
+                Name(1, "Alps Extended"), Name(2, "Bold"), Name(4, "Alps Extended Bold"), Name(6, "AlpsExtendedBold"),
+                Name(nameId, sharedName, 0x0407))
+        };
+        var boldItalic = SemanticVariant(Face(marker: "italic") with
+        {
+            Identity = LookupIdentity(700, 1,
+                Name(1, "Alps Extended"), Name(2, "Bold Italic"), Name(3, "FontMonger:Alps Extended Bold Italic"),
+                Name(4, "Alps Extended Bold Italic"), Name(6, "AlpsExtendedBoldItalic"))
+        }, FontSemanticGroup.OutlinesAndMetrics, "italic-outline", "italic");
+
+        Assert.Equal(expected, _classifier.Classify(bold, boldItalic).Kind);
+        Assert.Equal(expected, _classifier.Classify(boldItalic, bold).Kind);
+    }
+
+    [Fact]
+    public void Classify_ShouldCompareEveryIdentityNameOfEvidenceWithoutLookupRoles()
+    {
+        // Without lookup roles nothing tells which names lookup uses, so a shared unique ID still conflicts.
+        var bold = Face() with
+        {
+            Identity = ResolvedIdentity(700, 0,
+                (1, "Alps Extended"), (2, "Bold"), (3, "FontMonger:Alps Extended Bold Italic"), (4, "Alps Extended Bold"), (6, "AlpsExtendedBold"))
+        };
+        var boldItalic = SemanticVariant(Face(marker: "italic") with
+        {
+            Identity = ResolvedIdentity(700, 1,
+                (1, "Alps Extended"), (2, "Bold Italic"), (3, "FontMonger:Alps Extended Bold Italic"), (4, "Alps Extended Bold Italic"), (6, "AlpsExtendedBoldItalic"))
         }, FontSemanticGroup.OutlinesAndMetrics, "italic-outline", "italic");
 
         Assert.Equal(FontRelationshipKind.CrossNameConflict, _classifier.Classify(bold, boldItalic).Kind);
@@ -536,6 +574,41 @@ public sealed class FontRelationshipClassifierTests
             AllNames = new HashSet<string>(identity.AllNames) { alias },
             LookupNames = new HashSet<string>(identity.LookupNames) { alias }
         };
+
+    /// <summary>Resolves an identity with the lookup roles the analysis records for a published Face.</summary>
+    private static FontIdentityEvidence LookupIdentity(int weight, int slant, params OpenTypeNameRecord[] names)
+    {
+        string[] lookup = [.. names.Where(name => name.NameId is 1 or 4 or 6 or 16).Select(name => name.Value).Distinct(StringComparer.Ordinal)];
+        var family = names.First(name => name.NameId == 1).Value;
+        var style = names.First(name => name.NameId == 2).Value;
+        var identity = FontIdentityResolver.Resolve(new InspectedFontFace
+        {
+            FamilyName = family,
+            StyleName = style,
+            Technology = "TrueType",
+            Weight = weight,
+            Width = 5,
+            Slant = slant,
+            Names = lookup,
+            NameRecords = names
+        });
+        return FontIdentityResolver.WithLookupNames(identity, new FontFaceRecord
+        {
+            FaceIndex = 0,
+            StrictFingerprint = new byte[] { 1 },
+            FamilyName = family,
+            StyleName = style,
+            Names = lookup,
+            NameRecords = names,
+            Weight = weight,
+            Width = 5,
+            IsItalic = slant != 0,
+            Technology = "TrueType"
+        });
+    }
+
+    private static OpenTypeNameRecord Name(ushort nameId, string value, ushort language = 0x0409)
+        => new(3, 1, language, nameId, value);
 
     private static FontIdentityEvidence ResolvedIdentity(int weight, int slant, params (ushort Id, string Value)[] names)
     {

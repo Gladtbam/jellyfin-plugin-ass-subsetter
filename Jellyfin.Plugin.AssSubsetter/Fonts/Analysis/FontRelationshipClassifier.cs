@@ -494,13 +494,21 @@ public sealed class FontRelationshipClassifier
 
     private static bool HasConflictingNameReference(FontIdentityEvidence left, FontIdentityEvidence right)
     {
-        return left.AllNames.Intersect(right.AllNames, StringComparer.Ordinal).Any(name =>
+        return RuntimeLookupNames(left).Intersect(RuntimeLookupNames(right), StringComparer.Ordinal).Any(name =>
             name.Length > 0
             && !((SameValue(name, left.FamilyName) || left.FamilyNames.Contains(name))
                 && (SameValue(name, right.FamilyName) || right.FamilyNames.Contains(name)))
             && !((SameValue(name, left.SubfamilyName) || left.SubfamilyNames.Contains(name))
                 && (SameValue(name, right.SubfamilyName) || right.SubfamilyNames.Contains(name))));
     }
+
+    /// <summary>
+    /// The names runtime lookup finds a Face by. Only those can send a request to the wrong Face: Name ID 3, the unique
+    /// identifier, is not one, and AlpsExtBold.otf carries the Bold Italic's by mistake. An identity without lookup
+    /// roles falls back to every identity name.
+    /// </summary>
+    private static IReadOnlySet<string> RuntimeLookupNames(FontIdentityEvidence identity)
+        => identity.HasLookupNames ? identity.LookupNames : identity.AllNames;
 
     private static bool SameValue(string? left, string? right)
         => left is not null && right is not null && string.Equals(left, right, StringComparison.Ordinal);

@@ -71,7 +71,9 @@ public sealed class HarfBuzzSubsetNativeTests
         Assert.Equal(kerning, kern.Length > 0);
         if (kerning)
         {
-            // The table is copied unchanged, so the glyph IDs it names must survive.
+            // The table is copied byte for byte, so the glyph IDs it names must survive. Analysis relies on the copy
+            // too: a subset misses exactly the pairs out of order that the original misses.
+            Assert.Equal(KernPair(1, 2, -50), kern.ToArray());
             Assert.True(HarfBuzzSubsetNative.HasKerningPair(kern, new HashSet<uint> { 1, 2 }));
         }
     }

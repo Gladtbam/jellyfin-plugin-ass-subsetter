@@ -209,7 +209,7 @@ public sealed class OpenTypeLayoutValidatorTests
     }
 
     [Fact]
-    public void ValidateKerning_ShouldCheckPairOrderAndBoundsAndLeaveStateMachinesUnknown()
+    public void ValidateKerning_ShouldCheckBoundsAcceptPairsOutOfOrderAndLeaveStateMachinesUnknown()
     {
         var sorted = Bytes(0, 1, 0, 26, 1, 2, 12, 1, 0, 1, 2, 0xFFCE, 1, 3, 0xFFD8);
         var unsorted = Bytes(0, 1, 0, 26, 1, 2, 12, 1, 0, 1, 3, 0xFFCE, 1, 2, 0xFFD8);
@@ -217,7 +217,7 @@ public sealed class OpenTypeLayoutValidatorTests
         var appleStateMachine = Bytes(1, 0, 0, 1, 0, 12, 0x0001, 0, 0, 0);
 
         Assert.Equal(FontVerificationStatus.Passed, OpenTypeLayoutValidator.ValidateKerning(sorted, Glyphs, cancellationToken: TestContext.Current.CancellationToken));
-        Assert.Equal(FontVerificationStatus.Failed, OpenTypeLayoutValidator.ValidateKerning(unsorted, Glyphs, cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal(FontVerificationStatus.Passed, OpenTypeLayoutValidator.ValidateKerning(unsorted, Glyphs, cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal(FontVerificationStatus.Failed, OpenTypeLayoutValidator.ValidateKerning(truncated, Glyphs, cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal(FontVerificationStatus.Unknown, OpenTypeLayoutValidator.ValidateKerning(appleStateMachine, Glyphs, cancellationToken: TestContext.Current.CancellationToken));
     }

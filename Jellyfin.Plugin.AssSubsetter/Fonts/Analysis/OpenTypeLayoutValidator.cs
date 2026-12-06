@@ -2148,29 +2148,11 @@ internal sealed class OpenTypeLayoutValidator
                     return false;
                 }
 
+                // Pairs out of order are accepted, as in Dutch 801 BT. HarfBuzz binary-searches the pairs and may miss
+                // those, but it keeps the table and finds the rest. A subset copies a kern table it keeps byte for byte
+                // with the original glyph IDs, so libass misses the very same pairs in the subset as in the original.
                 int pairs = Read16(body);
-                if ((long)body + 8 + (pairs * 6L) > end)
-                {
-                    return false;
-                }
-
-                var previous = -1L;
-                for (var index = 0; index < pairs; index++)
-                {
-                    var record = body + 8 + (index * 6);
-                    var key = ((long)Read16(record) << 16) | Read16(record + 2);
-
-                    // HarfBuzz binary-searches the pairs, so unsorted pairs silently lose kerning; a repeated pair
-                    // (seen in shipping fonts) does not.
-                    if (!Step() || key < previous)
-                    {
-                        return false;
-                    }
-
-                    previous = key;
-                }
-
-                return true;
+                return (long)body + 8 + (pairs * 6L) <= end;
             }
 
             case 2:

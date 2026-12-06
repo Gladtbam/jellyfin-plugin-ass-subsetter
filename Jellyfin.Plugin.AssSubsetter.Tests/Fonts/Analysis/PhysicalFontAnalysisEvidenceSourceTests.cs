@@ -264,6 +264,55 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
         }
     }
 
+    [Fact]
+    public async Task LoadFiles_ShouldVerifyAFaceWhoseKernPairsAreOutOfOrderAndTellItApartByItsLayout()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.Join(Path.GetTempPath(), "ass-kern-order-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            // As in Dutch 801 Bold Italic BT, one face lists a pair after one it should precede.
+            static byte[] WithKerning(bool inOrder)
+            {
+                var kern = new byte[30];
+                (ushort Left, ushort Right)[] pairs = inOrder ? [(1, 2), (1, 3)] : [(1, 3), (1, 2)];
+                BinaryPrimitives.WriteUInt16BigEndian(kern.AsSpan(2), 1);
+                BinaryPrimitives.WriteUInt16BigEndian(kern.AsSpan(6), 26);
+                BinaryPrimitives.WriteUInt16BigEndian(kern.AsSpan(8), 0x0001);
+                BinaryPrimitives.WriteUInt16BigEndian(kern.AsSpan(10), 2);
+                for (var index = 0; index < pairs.Length; index++)
+                {
+                    BinaryPrimitives.WriteUInt16BigEndian(kern.AsSpan(18 + (index * 6)), pairs[index].Left);
+                    BinaryPrimitives.WriteUInt16BigEndian(kern.AsSpan(20 + (index * 6)), pairs[index].Right);
+                    BinaryPrimitives.WriteInt16BigEndian(kern.AsSpan(22 + (index * 6)), -50);
+                }
+
+                return GeneratedAnalysisFont.Create(modify: tables => tables["kern"] = kern);
+            }
+
+            var left = await WriteDataAsync(root, "left.ttf", WithKerning(inOrder: true));
+            var right = await WriteDataAsync(root, "right.ttf", WithKerning(inOrder: false));
+            var repository = new InMemoryFontRepository();
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+            await repository.WriteInventoryAsync(generation, [left with { GenerationId = generation }, right with { GenerationId = generation }], token);
+
+            var result = await SourceWithPassingExternalNativeChecks(repository).LoadFilesAsync(generation, [left.Id, right.Id], token);
+
+            Assert.All(result.Faces, face => Assert.True(face.IsFunctionallyVerified, face.ClassificationError));
+            Assert.All(result.Files, file => Assert.Equal(FontVerificationStatus.Passed, file.Faces[0].Quality.Verification["layout"]));
+
+            // HarfBuzz may miss the pair out of order, so the faces still differ in layout.
+            var relationship = new FontRelationshipClassifier().Classify(result.Faces[0], result.Faces[1]);
+            Assert.Equal(FontRelationshipKind.LayoutOnlyDifference, relationship.Kind);
+            Assert.False(relationship.LeftCanReplaceRight || relationship.RightCanReplaceLeft);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
