@@ -32,6 +32,9 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
     private readonly IFontFilenameNormalizationExecutor _normalizer;
     private readonly FontCatalogReadiness _readiness;
     private readonly IPhysicalFileIdentityProvider _identity;
+    private readonly FontAnalysisRunJournal _analysisRuns;
+    private readonly IHostApplicationLifetime? _lifetime;
+    private CancellationTokenRegistration _stoppingRegistration;
 
     /// <summary>Initializes a new instance of the <see cref="FontRuntimeSnapshotStartupService"/> class with both durable maintenance journals.</summary>
     /// <param name="fontLibrary">The owner of the published immutable runtime snapshot.</param>
@@ -44,7 +47,9 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
     /// <param name="applicationHost">Indicates when Jellyfin has completed its core startup tasks.</param>
     /// <param name="normalizer">Recovers durable rename and quarantine state before new maintenance work is allowed.</param>
     /// <param name="readiness">Reports the result of catalog recovery to other font consumers.</param>
+    /// <param name="analysisRuns">Tells an analysis that a shutdown interrupted from one the previous process died in.</param>
     /// <param name="identity">Reads physical file identities; the platform provider when omitted.</param>
+    /// <param name="lifetime">Signals a clean Jellyfin shutdown to <paramref name="analysisRuns"/>; outside a host, nothing does.</param>
     public FontRuntimeSnapshotStartupService(
         RuntimeFontLibrary fontLibrary,
         ILogger<FontRuntimeSnapshotStartupService> logger,
@@ -56,7 +61,9 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
         IServerApplicationHost applicationHost,
         IFontFilenameNormalizationExecutor normalizer,
         FontCatalogReadiness readiness,
-        IPhysicalFileIdentityProvider? identity = null)
+        FontAnalysisRunJournal analysisRuns,
+        IPhysicalFileIdentityProvider? identity = null,
+        IHostApplicationLifetime? lifetime = null)
     {
         _fontLibrary = fontLibrary ?? throw new ArgumentNullException(nameof(fontLibrary));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -73,6 +80,15 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
         _applicationHost = applicationHost;
         _normalizer = normalizer;
         _readiness = readiness;
+        _analysisRuns = analysisRuns ?? throw new ArgumentNullException(nameof(analysisRuns));
+        _lifetime = lifetime;
+    }
+
+    /// <summary>Stops listening for the shutdown signal and releases the background task.</summary>
+    public override void Dispose()
+    {
+        _stoppingRegistration.Dispose();
+        base.Dispose();
     }
 
     /// <summary>
@@ -84,6 +100,13 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var recovered = false;
+        if (_lifetime is not null)
+        {
+            // Raised before any hosted service or task is stopped, so an analysis that the shutdown cuts short is not
+            // mistaken for one that crashed the process.
+            _stoppingRegistration = _lifetime.ApplicationStopping.Register(_analysisRuns.MarkStopping);
+        }
+
         try
         {
             // Jellyfin runs core startup tasks after the generic host has started.
@@ -120,7 +143,8 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
     ///     Fails requests left running by the previous process, so their batches close and their rename reservations are
     ///     released. Recovery has already brought their files to a durable state; the requests themselves are not run again.
     ///     Because an interrupted request never queued the analysis that follows moved fonts, one analysis is queued unless
-    ///     one is already waiting.
+    ///     one is already waiting, or unless analyses keep ending with the process dying: then queueing another one would
+    ///     crash Jellyfin again on every start.
     /// </summary>
     private async Task CloseInterruptedRequestsAsync(CancellationToken cancellationToken)
     {
@@ -136,12 +160,23 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
             return;
         }
 
+        var analysis = _analysisRuns.Recover();
+        if (analysis is not null)
+        {
+            await ReportInterruptedAnalysisAsync(analysis, cancellationToken).ConfigureAwait(false);
+        }
+
         if (closed == 0)
         {
             return;
         }
 
         _logger.LogWarning("[AssSubsetter] Closed {Count} font maintenance request(s) that were interrupted by the previous shutdown.", closed);
+        if (analysis?.StopsAutomaticAnalysis == true)
+        {
+            return;
+        }
+
         try
         {
             var refresh = await new FontOperationRequestStore(_operations, TimeProvider.System)
@@ -156,6 +191,58 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
         {
             // The next scheduled analysis catches up instead.
             _logger.LogWarning(exception, "[AssSubsetter] Could not queue a font analysis after closing interrupted requests.");
+        }
+    }
+
+    /// <summary>The error recorded on an analysis request when the process died while it ran.</summary>
+    /// <param name="stage">The last stage the analysis entered.</param>
+    /// <returns>The request error.</returns>
+    internal static string AbnormalExitError(string stage)
+        => "interrupted: Jellyfin exited without shutting down while this analysis was in its " + stage
+            + " stage. The server log of that run shows the cause.";
+
+    /// <summary>Logs how the previous process left its analysis and, when it died, records that on the request.</summary>
+    private async Task ReportInterruptedAnalysisAsync(FontAnalysisInterruption analysis, CancellationToken cancellationToken)
+    {
+        if (!analysis.Abnormal)
+        {
+            _logger.LogInformation(
+                "[AssSubsetter] Jellyfin stopped while font analysis request {RequestId} was in its {Stage} stage.",
+                analysis.RequestId,
+                analysis.Stage);
+            return;
+        }
+
+        if (analysis.StopsAutomaticAnalysis)
+        {
+            _logger.LogError(
+                "[AssSubsetter] Jellyfin exited without shutting down while font analysis request {RequestId} was in its {Stage} stage; {Count} analyses in a row have ended this way. Startup no longer queues a font analysis after interrupted requests, so a crashing analysis cannot restart Jellyfin in a loop. Find the crash at the end of the previous server log and fix its cause, then run the font maintenance task or queue an analysis by hand; an analysis that runs to its end turns automatic catch-up back on.",
+                analysis.RequestId,
+                analysis.Stage,
+                analysis.ConsecutiveAbnormalExits);
+        }
+        else
+        {
+            _logger.LogWarning(
+                "[AssSubsetter] Jellyfin exited without shutting down while font analysis request {RequestId} was in its {Stage} stage ({Count} of {Limit} in a row). If the next analysis ends this way too, startup stops queueing font analyses.",
+                analysis.RequestId,
+                analysis.Stage,
+                analysis.ConsecutiveAbnormalExits,
+                FontAnalysisRunJournal.AbnormalExitLimit);
+        }
+
+        try
+        {
+            var request = await _operations.GetOperationRequestAsync(analysis.RequestId, cancellationToken).ConfigureAwait(false);
+            if (request is { Status: OperationRequestStatus.Failed } && string.Equals(request.Error, InterruptedRequestError, StringComparison.Ordinal))
+            {
+                await _operations.UpdateOperationAsync(request with { Error = AbnormalExitError(analysis.Stage) }, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            // The request keeps the generic interrupted error; the log above has the details.
+            _logger.LogWarning(exception, "[AssSubsetter] Could not record the abnormal exit on font analysis request {RequestId}.", analysis.RequestId);
         }
     }
 

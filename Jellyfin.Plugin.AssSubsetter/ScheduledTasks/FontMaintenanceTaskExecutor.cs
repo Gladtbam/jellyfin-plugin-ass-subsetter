@@ -36,6 +36,7 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
     private readonly Func<long, CancellationToken, Task<FontRenameCandidateState>>? _rebuildCandidates;
     private readonly Func<FontRenameCandidateReadRequirements>? _candidateRequirements;
     private readonly Func<CancellationToken, Task<OperationRequest?>>? _ensureCandidates;
+    private readonly FontAnalysisRunJournal? _analysisRuns;
     private bool _taskActive;
     private bool _disposed;
 
@@ -52,6 +53,7 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
     /// <param name="refreshService">Signals candidate refresh.</param>
     /// <param name="logger">The task logger.</param>
     /// <param name="readiness">The shared startup recovery result.</param>
+    /// <param name="analysisRuns">Records the running analysis so startup can tell when one took the process down.</param>
     public FontMaintenanceTaskExecutor(
         IFontMaintenanceExecutionRepository repository,
         FontOperationRequestStore requestStore,
@@ -64,7 +66,8 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
         FontRenameCandidateRefreshQueue candidateQueue,
         FontRenameCandidateRefreshService refreshService,
         ILogger<FontMaintenanceTaskExecutor> logger,
-        FontCatalogReadiness readiness)
+        FontCatalogReadiness readiness,
+        FontAnalysisRunJournal analysisRuns)
     {
         ArgumentNullException.ThrowIfNull(quarantineManager);
         ArgumentNullException.ThrowIfNull(candidateService);
@@ -83,6 +86,7 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
         _rebuildCandidates = candidateService.RebuildCurrentAsync;
         _candidateRequirements = candidateService.ReadRequirements;
         _ensureCandidates = candidateQueue.EnsureCurrentAsync;
+        _analysisRuns = analysisRuns ?? throw new ArgumentNullException(nameof(analysisRuns));
         _signalPendingRequests = () =>
         {
             requestDispatcher.Signal();
@@ -108,7 +112,8 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
         Func<long, CancellationToken, Task<FontRenameCandidateState>>? rebuildCandidates = null,
         Func<FontRenameCandidateReadRequirements>? candidateRequirements = null,
         Func<CancellationToken, Task<OperationRequest?>>? ensureCandidates = null,
-        ILogger<FontMaintenanceTaskExecutor>? logger = null)
+        ILogger<FontMaintenanceTaskExecutor>? logger = null,
+        FontAnalysisRunJournal? analysisRuns = null)
     {
         _repository = repository ?? throw new ArgumentNullException(nameof(repository));
         _logger = logger ?? NullLogger<FontMaintenanceTaskExecutor>.Instance;
@@ -119,6 +124,7 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
         _rebuildCandidates = rebuildCandidates;
         _candidateRequirements = candidateRequirements;
         _ensureCandidates = ensureCandidates;
+        _analysisRuns = analysisRuns;
         _quarantine = quarantine ?? throw new ArgumentNullException(nameof(quarantine));
         _restore = restore ?? throw new ArgumentNullException(nameof(restore));
         _purge = purge ?? throw new ArgumentNullException(nameof(purge));
@@ -202,9 +208,37 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
             : await RunClaimedAsync(request, () => AnalyzeClaimedAsync(request, progress, cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    ///     Runs a claimed analysis and records it in the run journal, so the next start knows when this process died in the
+    ///     middle of it instead of returning.
+    /// </summary>
     private async Task<FontTaskExecutionResult> AnalyzeClaimedAsync(OperationRequest request, IProgress<double> progress, CancellationToken cancellationToken)
     {
-        var (batchId, batchStatus, scan) = await _workflow.RunForMaintenanceAsync(request.Id, request.Kind == FontOperationKind.RebuildDerivedData, progress, cancellationToken).ConfigureAwait(false);
+        _analysisRuns?.Begin(request);
+        var finished = true;
+        try
+        {
+            return await AnalyzeAndCompleteAsync(request, progress, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            finished = false;
+            throw;
+        }
+        finally
+        {
+            _analysisRuns?.End(request.Id, finished);
+        }
+    }
+
+    private async Task<FontTaskExecutionResult> AnalyzeAndCompleteAsync(OperationRequest request, IProgress<double> progress, CancellationToken cancellationToken)
+    {
+        var (batchId, batchStatus, scan) = await _workflow.RunForMaintenanceAsync(
+            request.Id,
+            request.Kind == FontOperationKind.RebuildDerivedData,
+            progress,
+            cancellationToken,
+            _analysisRuns is null ? null : stage => _analysisRuns.SetStage(request.Id, stage)).ConfigureAwait(false);
         var generationId = scan.GenerationId;
         var status = batchStatus == AnalysisBatchStatus.Complete
             ? OperationRequestStatus.Complete

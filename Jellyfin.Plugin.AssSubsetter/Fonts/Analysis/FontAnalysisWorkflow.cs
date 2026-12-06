@@ -92,28 +92,38 @@ public sealed class FontAnalysisWorkflow
     /// <returns>The analyzed or reused batch and scan.</returns>
     public async Task<FontAnalysisWorkflowResult> RunAsync(long operationRequestId, bool forceRebuild, IProgress<double> progress, CancellationToken cancellationToken)
     {
-        var (_, _, scan, report) = await RunCoreAsync(operationRequestId, forceRebuild, progress, loadReusedReport: true, cancellationToken).ConfigureAwait(false);
+        var (_, _, scan, report) = await RunCoreAsync(operationRequestId, forceRebuild, progress, loadReusedReport: true, stageEntered: null, cancellationToken).ConfigureAwait(false);
         return new FontAnalysisWorkflowResult(report!, scan);
     }
 
     internal async Task<(long BatchId, AnalysisBatchStatus Status, FontInventoryScanResult Scan)> RunForMaintenanceAsync(
-        long operationRequestId, bool forceRebuild, IProgress<double> progress, CancellationToken cancellationToken)
+        long operationRequestId, bool forceRebuild, IProgress<double> progress, CancellationToken cancellationToken, Action<string>? stageEntered = null)
     {
-        var (batchId, status, scan, _) = await RunCoreAsync(operationRequestId, forceRebuild, progress, loadReusedReport: false, cancellationToken).ConfigureAwait(false);
+        var (batchId, status, scan, _) = await RunCoreAsync(operationRequestId, forceRebuild, progress, loadReusedReport: false, stageEntered, cancellationToken).ConfigureAwait(false);
         return (batchId, status, scan);
     }
 
     private async Task<(long BatchId, AnalysisBatchStatus Status, FontInventoryScanResult Scan, AnalysisBatch? Report)> RunCoreAsync(
-        long operationRequestId, bool forceRebuild, IProgress<double> progress, bool loadReusedReport, CancellationToken cancellationToken)
+        long operationRequestId, bool forceRebuild, IProgress<double> progress, bool loadReusedReport, Action<string>? stageEntered, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(progress);
         var stopwatch = Stopwatch.StartNew();
-        LogStage(operationRequestId, "inventory-scan", stopwatch);
+        void LogStage(string stage)
+        {
+            // Recorded before the stage runs, so a crash inside it names the stage.
+            stageEntered?.Invoke(stage);
+            if (_logger.IsEnabled(LogLevel.Information))
+            {
+                _logger.LogInformation("[AssSubsetter] Font analysis stage. RequestId: {RequestId}; Stage: {Stage}; ElapsedMs: {ElapsedMs}.", operationRequestId, stage, stopwatch.ElapsedMilliseconds);
+            }
+        }
+
+        LogStage("inventory-scan");
         var scan = await _refresh(new ScaledProgress(progress, 0, 60), forceRebuild, cancellationToken).ConfigureAwait(false);
         var generationId = scan.GenerationId;
         if (!scan.HasChanges)
         {
-            LogStage(operationRequestId, "validate-reused-inputs", stopwatch);
+            LogStage("validate-reused-inputs");
             await _validate(scan, new ScaledProgress(progress, 60, 95), cancellationToken).ConfigureAwait(false);
             var current = await _repository.GetPublishedAnalysisForReuseAsync(validateFaceScores: false, cancellationToken).ConfigureAwait(false);
             const string MissingReusedAnalysis = "The reused analysis is no longer available.";
@@ -140,7 +150,7 @@ public sealed class FontAnalysisWorkflow
 
             if (_repairCandidates is not null)
             {
-                LogStage(operationRequestId, "repair-rename-candidates", stopwatch);
+                LogStage("repair-rename-candidates");
                 await _repairCandidates(operationRequestId, cancellationToken).ConfigureAwait(false);
             }
 
@@ -155,18 +165,18 @@ public sealed class FontAnalysisWorkflow
 
         cancellationToken.ThrowIfCancellationRequested();
         progress.Report(60);
-        LogStage(operationRequestId, "duplicate-analysis", stopwatch);
+        LogStage("duplicate-analysis");
         var batch = await _analyze(generationId, new ScaledProgress(progress, 60, 85), cancellationToken).ConfigureAwait(false);
         if (batch.Status == AnalysisBatchStatus.Complete)
         {
             progress.Report(85);
-            LogStage(operationRequestId, "prepare-rename-candidates", stopwatch);
+            LogStage("prepare-rename-candidates");
             var prepared = _prepare is null ? null : await _prepare(batch, cancellationToken).ConfigureAwait(false);
             progress.Report(90);
-            LogStage(operationRequestId, "validate-publication-inputs", stopwatch);
+            LogStage("validate-publication-inputs");
             await _validate(scan, new ScaledProgress(progress, 90, 97), cancellationToken).ConfigureAwait(false);
             progress.Report(97);
-            LogStage(operationRequestId, "publish-analysis", stopwatch);
+            LogStage("publish-analysis");
             batch = await _publish(batch, prepared, cancellationToken).ConfigureAwait(false);
             progress.Report(99);
             if (_logger.IsEnabled(LogLevel.Information))
@@ -176,14 +186,6 @@ public sealed class FontAnalysisWorkflow
         }
 
         return (batch.Id, batch.Status, scan, batch);
-    }
-
-    private void LogStage(long requestId, string stage, Stopwatch stopwatch)
-    {
-        if (_logger.IsEnabled(LogLevel.Information))
-        {
-            _logger.LogInformation("[AssSubsetter] Font analysis stage. RequestId: {RequestId}; Stage: {Stage}; ElapsedMs: {ElapsedMs}.", requestId, stage, stopwatch.ElapsedMilliseconds);
-        }
     }
 
     private sealed class ScaledProgress(IProgress<double> target, double minimum, double maximum) : IProgress<double>

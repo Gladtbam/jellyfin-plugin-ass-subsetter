@@ -158,6 +158,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<IHostedService>(provider => provider.GetRequiredService<FontRenameCandidateRefreshService>());
 
         serviceCollection.AddSingleton<FontAnalysisWorkflow>();
+        serviceCollection.AddSingleton<FontAnalysisRunJournal>();
         serviceCollection.AddSingleton<IFontMaintenanceTaskExecutor, FontMaintenanceTaskExecutor>();
         serviceCollection.AddSingleton(provider => new FontOperationRequestScheduler(
             provider.GetRequiredService<IFontRepository>(),
