@@ -180,6 +180,52 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
         }
     }
 
+    [Fact]
+    public async Task LoadFiles_ShouldCheckAFaceWhoseFormat4CmapRunsPastItsLengthAsTheCopyItsSubsetsComeFrom()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.Join(Path.GetTempPath(), "ass-short-format4-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            // The same glyphs, once through a subtable declaring a length four bytes short of its glyph IDs.
+            (ushort, ushort)[] mappings = [(0x20, 1), (0x4E2D, 2), (0xFFE5, 3)];
+            var shortLength = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create(CmapTables.Format4ThroughGlyphArray((3, 1), 4, mappings)));
+            var whole = await WriteDataAsync(root, "right.ttf", GeneratedAnalysisFont.Create(CmapTables.Format4ThroughGlyphArray((3, 1), 0, mappings)));
+            var repository = new InMemoryFontRepository();
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+            await repository.WriteInventoryAsync(generation, [shortLength with { GenerationId = generation }, whole with { GenerationId = generation }], token);
+
+            var checkedFonts = new List<(byte[] Data, int FaceIndex)>();
+            var source = new PhysicalFontAnalysisEvidenceSource(
+                repository,
+                File.ReadAllBytesAsync,
+                (data, faceIndex, _) =>
+                {
+                    checkedFonts.Add((data, faceIndex));
+                    return FontVerificationStatus.Passed;
+                },
+                (_, _) => FontVerificationStatus.Passed);
+
+            var result = await source.LoadFilesAsync(generation, [shortLength.Id, whole.Id], token);
+
+            // Every check reads a cmap that HarfBuzz and Skia's platform font engines read as FreeType does.
+            Assert.Equal(2, checkedFonts.Count);
+            Assert.All(checkedFonts, font => Assert.Null(Format4Length.Repair(font.Data, font.FaceIndex)));
+            Assert.All(result.Faces, face => Assert.True(face.IsDeepEvidenceComplete, face.ClassificationError));
+            Assert.Equal([0x20U, 0x4E2DU, 0xFFE5U], result.Faces[0].CharacterFingerprints.Keys.Order());
+            Assert.All(result.Faces[1].CharacterFingerprints, pair => Assert.Equal(pair.Value.ToArray(), result.Faces[0].CharacterFingerprints[pair.Key].ToArray()));
+            var quality = result.Files[0].Faces[0].Quality;
+            Assert.Equal(FontVerificationStatus.Passed, quality.Verification["harfbuzz"]);
+            Assert.Equal(FontVerificationStatus.Passed, quality.Verification["checksums"]);
+            Assert.Equal(quality.Signals, result.Files[1].Faces[0].Quality.Signals);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

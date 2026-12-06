@@ -426,10 +426,12 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
                     continue;
                 }
 
-                // A Face drawn through a legacy cmap is checked as the Unicode copy its subsets are made from: Skia,
-                // FreeType, HarfBuzz and libass find characters through a Unicode cmap, and libass without iconv only so.
-                var unicodeFont = LegacyCmap.ToUnicodeFont(sourceFace);
-                var (checkedData, checkedFace) = unicodeFont is null ? (data, sourceFace) : (unicodeFont, OpenTypeFontReader.Read(unicodeFont).Faces[0]);
+                // A Face is checked as the copy its subsets are made from, when there is one. A Face drawn through a
+                // legacy cmap has a Unicode copy: Skia, FreeType, HarfBuzz and libass find characters through a Unicode
+                // cmap, and libass without iconv only so. A Face whose format 4 cmap looks glyph IDs up past its declared
+                // length has a copy that declares the length it uses, which HarfBuzz reads as FreeType reads the Face.
+                var copy = LegacyCmap.ToUnicodeFont(sourceFace) ?? Format4Length.Repair(sourceFace);
+                var (checkedData, checkedFace) = copy is null ? (data, sourceFace) : (copy, OpenTypeFontReader.Read(copy).Faces[0]);
                 var includeFingerprints = glyphIndexes?.Contains(record.FaceIndex) != false;
                 var mapping = ValidateMappings(
                     checkedData,

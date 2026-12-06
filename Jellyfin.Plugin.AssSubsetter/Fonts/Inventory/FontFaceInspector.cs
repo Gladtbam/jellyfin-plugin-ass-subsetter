@@ -26,7 +26,7 @@ public static class FontFaceInspector
     public const string Cff2Technology = "OpenType CFF2";
 
     /// <summary>The <see cref="InspectionVersion"/> on every platform but macOS, which adds one to it.</summary>
-    internal const int BaseInspectionVersion = 6;
+    internal const int BaseInspectionVersion = 7;
 
     /// <summary>
     /// Gets the version of the evidence this inspector extracts. Inventory records written by an earlier version are
@@ -41,7 +41,9 @@ public static class FontFaceInspector
     /// version ahead, so those files were inspected again there while Windows and Linux kept what they inspected.
     /// Version 4, 5 on macOS, refused a Face whose Unicode cmap maps a character to two glyphs or maps a surrogate,
     /// where it now leaves those characters out of the coverage. Version 5, 6 on macOS, refused a Face that maps
-    /// characters only through a Windows legacy CJK cmap, which it now reads by the cmap's code page.
+    /// characters only through a Windows legacy CJK cmap, which it now reads by the cmap's code page. Version 6, 7 on
+    /// macOS, refused a cmap format 4 subtable that looks glyph IDs up past its declared length, within the cmap table,
+    /// where FreeType reads them.
     /// </remarks>
     public static int InspectionVersion { get; } = OperatingSystem.IsMacOS() ? BaseInspectionVersion + 1 : BaseInspectionVersion;
 
@@ -560,7 +562,7 @@ public static class FontFaceInspector
         try
         {
             Array.Clear(covered, 0, 0x10000);
-            ReadFormat4Segments(data, length, segmentCount, endCodes, startCodes, deltas, rangeOffsets, covered, mappings, excluded);
+            ReadFormat4Segments(data, segmentCount, endCodes, startCodes, deltas, rangeOffsets, covered, mappings, excluded);
             AddBooleanRanges(covered.AsSpan(0, 0x10000), ranges);
         }
         finally
@@ -570,8 +572,13 @@ public static class FontFaceInspector
     }
 
     private static void ReadFormat4Segments(
-        ReadOnlySpan<byte> data, int length, int segmentCount, int endCodes, int startCodes, int deltas, int rangeOffsets, bool[] covered, GlyphMap mappings, ScalarSet excluded)
+        ReadOnlySpan<byte> data, int segmentCount, int endCodes, int startCodes, int deltas, int rangeOffsets, bool[] covered, GlyphMap mappings, ScalarSet excluded)
     {
+        // FreeType looks glyph IDs up as far as the end of the cmap table, past a length some DynaLab fonts declare four
+        // bytes short; HarfBuzz 8.3 only as far as the declared length, so such a Face is subset from a copy whose
+        // subtables declare the length they use (see Format4Length). A length declares at most 64 KiB, and no copy makes
+        // HarfBuzz find a glyph ID beyond that.
+        var glyphIdLimit = Math.Min(data.Length, ushort.MaxValue);
         for (var segment = 0; segment < segmentCount; segment++)
         {
             var end = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(endCodes + (segment * 2), 2));
@@ -594,9 +601,9 @@ public static class FontFaceInspector
                 {
                     var rangeWord = rangeOffsets + (segment * 2);
                     var glyphOffset = checked(rangeWord + rangeOffset + ((codePoint - start) * 2));
-                    if (glyphOffset > length - 2)
+                    if (glyphOffset > glyphIdLimit - 2)
                     {
-                        throw new InvalidDataException("The cmap format 4 glyph array reference lies outside the declared subtable length.");
+                        throw new InvalidDataException("The cmap format 4 glyph array reference lies outside the cmap table or past 64 KiB of its subtable.");
                     }
 
                     glyph = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(glyphOffset, 2));

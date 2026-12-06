@@ -68,6 +68,28 @@ public sealed class LegacyCmapTests
         AssertMappings(legacy.Mappings, (0x4E2D, expectedGlyph));
     }
 
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public void Read_ShouldLookGlyphIdsUpPastTheDeclaredLengthAsFarAsTheCmapTableAsFreeTypeDoes(int trimmed, bool readable)
+    {
+        // As in 華康圓體破音: Big5 F9D6, U+7881, is the last code, and its glyph ID lies past the declared length.
+        var cmap = CmapTables.Format4ThroughGlyphArray((3, 4), 4, [(0xA4A4, 2), (0xF9D6, 3)]);
+
+        var legacy = LegacyCmap.Read(cmap[..^trimmed]);
+
+        if (readable)
+        {
+            Assert.NotNull(legacy);
+            AssertMappings(legacy.Mappings, (0x4E2D, 2), (0x7881, 3));
+        }
+        else
+        {
+            // FreeType drops the subtable, and the font has no other.
+            Assert.Null(legacy);
+        }
+    }
+
     [Fact]
     public void Read_ShouldRefuseAFirstSubtableOfAFormatItCannotRead()
     {

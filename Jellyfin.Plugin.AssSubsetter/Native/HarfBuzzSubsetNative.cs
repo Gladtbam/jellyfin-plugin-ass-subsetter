@@ -185,6 +185,12 @@ public static partial class HarfBuzzSubsetNative
             faceIndex = 0;
             options = options with { KeepHinting = true };
         }
+        else if (faceIndex <= int.MaxValue && Format4Length.Repair(fontData, (int)faceIndex) is { } lengthened)
+        {
+            // HarfBuzz 8.3 would not find the glyph IDs a format 4 subtable looks up past its declared length.
+            fontData = lengthened;
+            faceIndex = 0;
+        }
 
         var pin = GCHandle.Alloc(fontData, GCHandleType.Pinned);
         var blob = nint.Zero;

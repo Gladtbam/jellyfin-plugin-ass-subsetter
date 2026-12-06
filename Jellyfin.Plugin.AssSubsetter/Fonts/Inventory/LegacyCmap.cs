@@ -122,13 +122,13 @@ internal static class LegacyCmap
     /// <param name="font">The whole font file.</param>
     /// <param name="faceIndex">The Face's index in the file.</param>
     /// <returns>The SFNT bytes, or <see langword="null"/> when the Face is not one to convert or cannot be parsed.</returns>
-    internal static byte[]? ToUnicodeFont(byte[] font, int faceIndex) => FindFace(font, faceIndex) is { } face ? ToUnicodeFont(face) : null;
+    internal static byte[]? ToUnicodeFont(byte[] font, int faceIndex) => OpenTypeFontReader.FindFace(font, faceIndex) is { } face ? ToUnicodeFont(face) : null;
 
     /// <summary>Whether one Face of a font file maps characters only through a legacy cmap, as renderers read it.</summary>
     /// <param name="font">The whole font file.</param>
     /// <param name="faceIndex">The Face's index in the file.</param>
     /// <returns>Whether <see cref="ToUnicodeFont(byte[], int)"/> converts the Face.</returns>
-    internal static bool MapsThroughLegacyCmap(byte[] font, int faceIndex) => FindFace(font, faceIndex) is { } face && ReadFace(face) is not null;
+    internal static bool MapsThroughLegacyCmap(byte[] font, int faceIndex) => OpenTypeFontReader.FindFace(font, faceIndex) is { } face && ReadFace(face) is not null;
 
     /// <summary>
     /// Writes a cmap table with one Windows Unicode subtable: format 4 when the mappings are all in the BMP and fit its
@@ -155,19 +155,6 @@ internal static class LegacyCmap
     /// <summary>The Windows code page of a Windows cmap encoding, as FreeType, GDI and libass use it.</summary>
     private static LegacyCmapMappings? ReadFace(OpenTypeFace face)
         => face.Tables.TryGetValue(_cmapTag, out var cmap) && Read(cmap.Data.Span) is { Mappings.Count: > 0 } legacy ? legacy : null;
-
-    private static OpenTypeFace? FindFace(byte[] font, int faceIndex)
-    {
-        ArgumentNullException.ThrowIfNull(font);
-        try
-        {
-            return OpenTypeFontReader.Read(font).Faces.FirstOrDefault(face => face.FaceIndex == faceIndex);
-        }
-        catch (InvalidDataException)
-        {
-            return null;
-        }
-    }
 
     private static int? CodePage(ushort encodingId) => encodingId switch
     {
@@ -313,7 +300,10 @@ internal static class LegacyCmap
         }
     }
 
-    /// <summary>Reads a segment mapping subtable as FreeType does, cutting a length that runs past the table to fit.</summary>
+    /// <summary>
+    /// Reads a segment mapping subtable as FreeType does: a length that runs past the table is cut to fit, and glyph IDs
+    /// are looked up as far as the end of the cmap table, past a length some DynaLab fonts declare four bytes short.
+    /// </summary>
     private static void ReadFormat4(ReadOnlySpan<byte> data, Dictionary<int, ushort> codes, HashSet<int> ambiguous)
     {
         EnsureRange(data.Length, 0, 16, "cmap format 4 header");
@@ -350,9 +340,9 @@ internal static class LegacyCmap
                 else
                 {
                     var glyphOffset = rangeOffsets + (segment * 2) + rangeOffset + ((code - start) * 2);
-                    if (glyphOffset > length - 2)
+                    if (glyphOffset > data.Length - 2)
                     {
-                        throw new InvalidDataException("A cmap format 4 glyph reference lies outside the subtable.");
+                        throw new InvalidDataException("A cmap format 4 glyph reference lies outside the cmap table.");
                     }
 
                     glyph = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(glyphOffset, 2));

@@ -239,6 +239,26 @@ public sealed class HarfBuzzSubsetNativeTests
     }
 
     [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 0)]
+    [InlineData(false, 0xFFFE - 44)]
+    public void SubsetFont_ShouldKeepCharactersWhoseGlyphIdsLiePastTheirFormat4SubtablesDeclaredLength(bool inCollection, int padding)
+    {
+        // As U+FFE4 and U+FFE5 in DCAiG-W5: FreeType finds their glyph IDs past a length declared four bytes short, and
+        // HarfBuzz 8.3 alone would not.
+        var font = GeneratedAnalysisFont.Create(CmapTables.Format4ThroughGlyphArray((3, 1), 4, [(0x4E2D, 1), (0xFFE5, 3)], padding));
+        font = inCollection ? TestFontBuilder.Collection(GeneratedAnalysisFont.Create(), font) : font;
+
+        var subset = HarfBuzzSubsetNative.SubsetFont(font, inCollection ? 1U : 0U, [0x4E2D, 0xFFE5], NullLogger.Instance);
+
+        Assert.NotNull(subset);
+        var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(subset).Faces[0]);
+        Assert.Equal([0x4E2DU, 0xFFE5U], inspected.UnicodeMappings.Keys.Order());
+        Assert.Equal(510, Advance(subset, inspected.UnicodeMappings[0x4E2D]));
+        Assert.Equal(530, Advance(subset, inspected.UnicodeMappings[0xFFE5]));
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void SubsetFont_ShouldKeepTheHintingProgramsOnlyOfAFaceWithOnlyALegacyCmap(bool legacy)

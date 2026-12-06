@@ -39,6 +39,45 @@ internal static class CmapTables
         return cmap;
     }
 
+    // A cmap with one record pointing to a format 4 subtable that maps each character, in the order given, through its
+    // own segment's entry in the glyph ID array. The array starts padding bytes after the segment arrays and ends the
+    // table, and the subtable declares a length shortBy bytes short of it, as some DynaLab fonts do by four.
+    internal static byte[] Format4ThroughGlyphArray((ushort Platform, ushort Encoding) record, int shortBy, (ushort Code, ushort Glyph)[] mappings, int padding = 0)
+    {
+        var count = mappings.Length + 1;
+        var rangeOffsets = 16 + (6 * count);
+        var glyphIds = rangeOffsets + (2 * count) + padding;
+        var length = glyphIds + (2 * mappings.Length);
+        var cmap = new byte[12 + length];
+        BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(2), 1);
+        BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(4), record.Platform);
+        BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(6), record.Encoding);
+        BinaryPrimitives.WriteUInt32BigEndian(cmap.AsSpan(8), 12);
+        var subtable = cmap.AsSpan(12);
+        BinaryPrimitives.WriteUInt16BigEndian(subtable, 4);
+        BinaryPrimitives.WriteUInt16BigEndian(subtable[2..], checked((ushort)(length - shortBy)));
+        BinaryPrimitives.WriteUInt16BigEndian(subtable[6..], (ushort)(count * 2));
+        for (var segment = 0; segment < count; segment++)
+        {
+            // The closing segment maps U+FFFF to glyph 0 by delta, as the format requires.
+            var code = segment < mappings.Length ? mappings[segment].Code : (ushort)0xFFFF;
+            BinaryPrimitives.WriteUInt16BigEndian(subtable[(14 + (2 * segment))..], code);
+            BinaryPrimitives.WriteUInt16BigEndian(subtable[(16 + (2 * count) + (2 * segment))..], code);
+            if (segment < mappings.Length)
+            {
+                var rangeWord = rangeOffsets + (2 * segment);
+                BinaryPrimitives.WriteUInt16BigEndian(subtable[rangeWord..], (ushort)(glyphIds + (2 * segment) - rangeWord));
+                BinaryPrimitives.WriteUInt16BigEndian(subtable[(glyphIds + (2 * segment))..], mappings[segment].Glyph);
+            }
+            else
+            {
+                BinaryPrimitives.WriteUInt16BigEndian(subtable[(16 + (4 * count) + (2 * segment))..], 1);
+            }
+        }
+
+        return cmap;
+    }
+
     // A cmap with one Windows Big5 (3,4) record pointing to a format 2 subtable: single bytes are mapped through
     // sub-header 0, and each lead byte of a two-byte code has a sub-header of its own. Every sub-header covers all 256
     // low bytes through a glyph array of its own.

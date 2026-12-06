@@ -24,8 +24,8 @@ internal static class FontQualityVerifier
     /// <param name="verifyFreeType">Replaces the FreeType check.</param>
     /// <param name="verifyLibass">Replaces the libass check.</param>
     /// <param name="source">
-    /// The Face as its file holds it, when <paramref name="face"/> is a standalone copy of it with a Unicode cmap in place
-    /// of a legacy one: the checksums are those of the file's own tables.
+    /// The Face as its file holds it, when <paramref name="face"/> is a standalone copy of it with a rewritten cmap: the
+    /// checksums are those of the file's own tables.
     /// </param>
     /// <param name="cancellationToken">Cancels the layout check.</param>
     /// <returns>The status of each check by name.</returns>

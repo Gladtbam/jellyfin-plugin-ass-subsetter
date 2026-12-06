@@ -232,21 +232,40 @@ public sealed class FontFaceInspectorTests
         Assert.Contains("cmap format 4", inspected.Error, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void Inspect_ShouldIdentifyFormat4ReferenceBeyondDeclaredSubtableLength()
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public void Inspect_ShouldLookFormat4GlyphIdsUpPastTheDeclaredLengthAsFarAsTheCmapTableAsFreeTypeDoes(int trimmed, bool readable)
     {
-        var source = TestFontBuilder.Sfnt().WithName("Short Subtable").WithCmapFormat4(0x20, 0x20).Build();
-        var sourceCmap = OpenTypeFontReader.Read(source).Faces[0].Tables[OpenTypeTag.FromString("cmap")];
-        var cmap = new byte[sourceCmap.Length + 4];
-        sourceCmap.Data.Span.CopyTo(cmap);
-        BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(40, 2), 4);
-        BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(44, 2), 1);
-        var font = TestFontBuilder.Sfnt().WithName("Short Subtable").WithTable("cmap", cmap).Build();
+        // The subtable declares a length four bytes short of its glyph IDs; FreeType refuses one that runs past the table.
+        var cmap = CmapTables.Format4ThroughGlyphArray((3, 1), 4, [(0x20, 1), (0x21, 3)]);
 
-        var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(font).Faces[0]);
+        var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(GeneratedAnalysisFont.Create(cmap[..^trimmed])).Faces[0]);
 
-        Assert.False(inspected.IsClassifiable);
-        Assert.Contains("cmap format 4", inspected.Error, StringComparison.Ordinal);
+        Assert.Equal(readable, inspected.IsClassifiable);
+        if (readable)
+        {
+            Assert.True(inspected.IsMappingComplete);
+            Assert.Equal([(0x20u, (ushort)1), (0x21u, (ushort)3)], inspected.UnicodeMappings.OrderBy(pair => pair.Key).Select(pair => (pair.Key, pair.Value)));
+        }
+        else
+        {
+            Assert.Contains("cmap format 4 glyph array", inspected.Error, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData(0xFFFC, true)]
+    [InlineData(0xFFFE, false)]
+    public void Inspect_ShouldLookNoFormat4GlyphIdUpPast64KiBOfItsSubtable(int glyphIdOffset, bool readable)
+    {
+        // No length a copy could declare would make HarfBuzz find a glyph ID past 64 KiB.
+        var cmap = CmapTables.Format4ThroughGlyphArray((3, 1), 4, [(0x20, 2)], padding: glyphIdOffset - 32);
+
+        var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(GeneratedAnalysisFont.Create(cmap)).Faces[0]);
+
+        Assert.Equal(readable, inspected.IsClassifiable);
+        Assert.Equal(readable ? [0x20u] : [], inspected.UnicodeMappings.Keys);
     }
 
     [Theory]

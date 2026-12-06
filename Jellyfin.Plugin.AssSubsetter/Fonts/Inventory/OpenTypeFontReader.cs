@@ -62,6 +62,24 @@ public static class OpenTypeFontReader
         return new OpenTypeContainer(true, faces);
     }
 
+    /// <summary>Parses one Face of a font file.</summary>
+    /// <param name="font">The whole font file.</param>
+    /// <param name="faceIndex">The Face's index in the file.</param>
+    /// <returns>The Face, or <see langword="null"/> when the file cannot be parsed or has no Face at that index.</returns>
+    internal static OpenTypeFace? FindFace(byte[] font, int faceIndex)
+    {
+        ArgumentNullException.ThrowIfNull(font);
+        try
+        {
+            var faces = Read(font).Faces;
+            return faceIndex >= 0 && faceIndex < faces.Count ? faces[faceIndex] : null;
+        }
+        catch (InvalidDataException)
+        {
+            return null;
+        }
+    }
+
     private static OpenTypeFace ReadFace(ReadOnlyMemory<byte> data, int directoryOffset, int faceIndex)
     {
         EnsureRange(data.Length, directoryOffset, 12, "SFNT offset table");
