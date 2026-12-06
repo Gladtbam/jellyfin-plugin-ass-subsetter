@@ -429,7 +429,7 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
                 var includeFingerprints = glyphIndexes?.Contains(record.FaceIndex) != false;
                 var mapping = ValidateMappings(
                     data,
-                    record.FaceIndex,
+                    sourceFace,
                     inspected,
                     includeFingerprints,
                     cancellationToken,
@@ -546,7 +546,7 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
 
     private static MappingEvidence? ValidateMappings(
         byte[] data,
-        int faceIndex,
+        OpenTypeFace face,
         InspectedFontFace inspected,
         bool includeFingerprints,
         CancellationToken cancellationToken,
@@ -555,8 +555,7 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
         var variations = new Dictionary<ulong, ReadOnlyMemory<byte>>();
         var variationGlyphs = new Dictionary<ulong, ushort>();
         error = null;
-        using var nativeData = SKData.CreateCopy(data);
-        using var typeface = SKTypeface.FromData(nativeData, faceIndex);
+        using var typeface = SkiaFaceLoader.Open(data, face);
         if (typeface is null)
         {
             error = "Skia could not open this Face.";

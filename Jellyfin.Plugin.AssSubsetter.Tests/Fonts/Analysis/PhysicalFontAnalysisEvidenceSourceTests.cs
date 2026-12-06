@@ -993,6 +993,55 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
         }
     }
 
+    [Fact]
+    public async Task CollectionFacePastTheFirst_ShouldYieldTheEvidenceOfTheSameFaceOnItsOwn()
+    {
+        // Skia's macOS backend opens no collection index above 0 by itself, yet the glyph fingerprints come from Skia.
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.Join(Path.GetTempPath(), "ass-collection-evidence-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            byte[] alone;
+            using (var stream = SKTypeface.Default.OpenStream())
+            using (var native = SKData.Create(stream))
+            {
+                alone = native.ToArray();
+            }
+
+            var collection = TestFontBuilder.Collection(GeneratedAnalysisFont.Create(), alone);
+            var pair = await WriteDataAsync(root, "left.ttc", collection);
+            var single = await WriteDataAsync(root, "right.ttf", alone);
+            var repository = new InMemoryFontRepository();
+            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], token);
+            await repository.WriteInventoryAsync(generation, [pair with { GenerationId = generation }, single with { GenerationId = generation }], token);
+
+            var deep = await SourceWithPassingExternalNativeChecks(repository).LoadFilesAsync(generation, [pair.Id, single.Id], token);
+
+            var fromCollection = Assert.Single(deep.Faces, face => face.FileId == pair.Id && face.FaceIndex == 1);
+            var onItsOwn = Assert.Single(deep.Faces, face => face.FileId == single.Id);
+            var verification = Assert.Single(Assert.Single(deep.Files, file => file.FileId == pair.Id).Faces, face => face.FaceId == fromCollection.FaceId).Quality.Verification;
+            var aloneVerification = Assert.Single(Assert.Single(deep.Files, file => file.FileId == single.Id).Faces).Quality.Verification;
+            Assert.Equal(FontVerificationStatus.Passed, verification["skia"]);
+
+            // The default font need not pass every check (on macOS HarfBuzz drops its Macintosh-only family names), but
+            // the Face must be judged the same in the collection as on its own.
+            Assert.Equal(aloneVerification.OrderBy(entry => entry.Key, StringComparer.Ordinal), verification.OrderBy(entry => entry.Key, StringComparer.Ordinal));
+            Assert.Equal((onItsOwn.IsLoadVerified, onItsOwn.IsFunctionallyVerified, onItsOwn.IsDeepEvidenceComplete, onItsOwn.ClassificationError), (fromCollection.IsLoadVerified, fromCollection.IsFunctionallyVerified, fromCollection.IsDeepEvidenceComplete, fromCollection.ClassificationError));
+            Assert.Equal(onItsOwn.StrictFingerprint.ToArray(), fromCollection.StrictFingerprint.ToArray());
+            Assert.Equal(onItsOwn.UnicodeCoverage, fromCollection.UnicodeCoverage);
+            Assert.NotEmpty(fromCollection.GlyphMap.ToArray());
+            Assert.Equal(onItsOwn.GlyphMap.ToArray(), fromCollection.GlyphMap.ToArray());
+            Assert.NotEmpty(fromCollection.CharacterFingerprints);
+            Assert.Equal(onItsOwn.CharacterFingerprints.Keys.Order(), fromCollection.CharacterFingerprints.Keys.Order());
+            Assert.All(onItsOwn.CharacterFingerprints, entry => Assert.Equal(entry.Value.ToArray(), fromCollection.CharacterFingerprints[entry.Key].ToArray()));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static async Task<FontDeepAnalysisEvidence> CompleteCacheFixtureAsync(FontFileRecord file)
     {
         var repository = new InMemoryFontRepository();
@@ -1054,11 +1103,10 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     {
         var path = Path.Combine(root, name);
         await File.WriteAllBytesAsync(path, data, TestContext.Current.CancellationToken);
-        var face = OpenTypeFontReader.Read(data).Faces[0];
-        var inspected = FontFaceInspector.Inspect(face);
+        var fileId = name.StartsWith("left.", StringComparison.Ordinal) ? 1 : 2;
         return new FontFileRecord
         {
-            Id = name == "left.ttf" ? 1 : 2,
+            Id = fileId,
             Path = path,
             NormalizedPath = path.ToUpperInvariant(),
             PhysicalIdentity = name,
@@ -1066,20 +1114,25 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             ModifiedUtc = File.GetLastWriteTimeUtc(path),
             Sha256 = SHA256.HashData(data),
             Health = FontFileHealth.Healthy,
-            Faces = [new FontFaceRecord
+            Faces = [.. OpenTypeFontReader.Read(data).Faces.Select(face =>
             {
-                Id = name == "left.ttf" ? 1 : 2,
-                FaceIndex = 0,
-                StrictFingerprint = FontFingerprintBuilder.BuildFace(face).StrictFingerprint,
-                FamilyName = inspected.FamilyName,
-                StyleName = inspected.StyleName,
-                Names = inspected.Names,
-                NameRecords = inspected.NameRecords,
-                Technology = inspected.Technology,
-                UnitsPerEm = inspected.UnitsPerEm,
-                Weight = inspected.Weight,
-                Width = inspected.Width
-            }]
+                var inspected = FontFaceInspector.Inspect(face);
+                return new FontFaceRecord
+                {
+                    // The first Face keeps the file's identifier, as the single-Face fixtures expect.
+                    Id = face.FaceIndex == 0 ? fileId : (fileId * 100) + face.FaceIndex,
+                    FaceIndex = face.FaceIndex,
+                    StrictFingerprint = FontFingerprintBuilder.BuildFace(face).StrictFingerprint,
+                    FamilyName = inspected.FamilyName,
+                    StyleName = inspected.StyleName,
+                    Names = inspected.Names,
+                    NameRecords = inspected.NameRecords,
+                    Technology = inspected.Technology,
+                    UnitsPerEm = inspected.UnitsPerEm,
+                    Weight = inspected.Weight,
+                    Width = inspected.Width
+                };
+            })]
         };
     }
 

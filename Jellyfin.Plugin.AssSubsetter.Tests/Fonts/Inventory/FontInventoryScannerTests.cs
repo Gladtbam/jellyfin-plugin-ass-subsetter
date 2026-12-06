@@ -553,6 +553,44 @@ public sealed class FontInventoryScannerTests : IDisposable
     }
 
     [Fact]
+    public async Task RefreshAsync_ShouldReinspectCollectionsTheBaseVersionRefusedOnlyOnMacOS()
+    {
+        // On macOS the base version refused every collection Face past the first, because Skia could not open it there.
+        var token = TestContext.Current.CancellationToken;
+        Directory.CreateDirectory(_root);
+        var collection = Fixtures.TestFontBuilder.Collection(Fixtures.GeneratedAnalysisFont.Create(), DefaultFontBytes());
+        await File.WriteAllBytesAsync(Path.Join(_root, "pair.ttc"), collection, token);
+        var repository = new InMemoryFontRepository();
+        using var scanner = CreateScanner(repository);
+        var first = await scanner.StageAsync(cancellationToken: token);
+        var older = await repository.BeginGenerationAsync(first.Input with { InspectionVersion = FontFaceInspector.BaseInspectionVersion }, [], token);
+        var refused = (await repository.LoadInventoryAsync(first.GenerationId, token)).Select(file => file with
+        {
+            GenerationId = older,
+            Health = FontFileHealth.Unclassifiable,
+            Error = "1 of 2 Faces could not be classified. Face 1: Skia could not open the parsed physical Face.",
+            Faces = [file.Faces[0]]
+        });
+        await repository.WriteInventoryAsync(older, [.. refused], token);
+        await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = older, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" }, token);
+
+        await StageAndPublishAsync(scanner, repository);
+
+        var record = Assert.Single(repository.PublishedFiles);
+        if (OperatingSystem.IsMacOS())
+        {
+            Assert.Equal(FontFileHealth.Healthy, record.Health);
+            Assert.Equal([0, 1], record.Faces.Select(face => face.FaceIndex));
+        }
+        else
+        {
+            // Windows and Linux inspected collections correctly all along, so their records are reused as they are.
+            Assert.Equal(FontFileHealth.Unclassifiable, record.Health);
+            Assert.Equal(0, Assert.Single(record.Faces).FaceIndex);
+        }
+    }
+
+    [Fact]
     public async Task RefreshAsync_ShouldReinspectIncompleteCoverageBeforeReuse()
     {
         Directory.CreateDirectory(_root);
@@ -939,6 +977,47 @@ public sealed class FontInventoryScannerTests : IDisposable
         Assert.Equal(0, Assert.Single(record.Faces).FaceIndex);
         Assert.StartsWith("1 of 2 Faces could not be classified. Face 1: ", record.Error, StringComparison.Ordinal);
         Assert.Equal(SHA256.HashSizeInBytes, record.Sha256.Length);
+    }
+
+    [Fact]
+    public async Task HealthyCollection_ShouldPublishEveryFaceAsTheSameFaceOnItsOwn()
+    {
+        // Skia's macOS backend opens no collection index above 0 by itself.
+        var token = TestContext.Current.CancellationToken;
+        Directory.CreateDirectory(_root);
+        var alone = DefaultFontBytes();
+        var collection = Fixtures.TestFontBuilder.Collection(Fixtures.GeneratedAnalysisFont.Create(), alone);
+        await File.WriteAllBytesAsync(Path.Join(_root, "pair.ttc"), collection, token);
+        await File.WriteAllBytesAsync(Path.Join(_root, "alone.ttf"), alone, token);
+        var repository = new InMemoryFontRepository();
+        using var scanner = CreateScanner(repository);
+
+        await StageAndPublishAsync(scanner, repository);
+
+        var pair = Assert.Single(repository.PublishedFiles, file => Path.GetFileName(file.Path) == "pair.ttc");
+        var onItsOwn = Assert.Single(Assert.Single(repository.PublishedFiles, file => Path.GetFileName(file.Path) == "alone.ttf").Faces);
+        Assert.Equal(FontFileHealth.Healthy, pair.Health);
+        Assert.Null(pair.Error);
+        Assert.Equal([0, 1], pair.Faces.Select(face => face.FaceIndex));
+        var face = pair.Faces[1];
+        Assert.NotEqual(onItsOwn.FamilyName, pair.Faces[0].FamilyName);
+        Assert.Equal(onItsOwn.StrictFingerprint.ToArray(), face.StrictFingerprint.ToArray());
+        Assert.Equal(onItsOwn.FamilyName, face.FamilyName);
+        Assert.Equal(onItsOwn.StyleName, face.StyleName);
+        Assert.Equal(onItsOwn.Names, face.Names);
+        Assert.Equal(onItsOwn.NameRecords, face.NameRecords);
+        Assert.Equal(onItsOwn.UnicodeCoverage, face.UnicodeCoverage);
+        Assert.Equal((onItsOwn.Weight, onItsOwn.Width, onItsOwn.IsItalic, onItsOwn.UnitsPerEm), (face.Weight, face.Width, face.IsItalic, face.UnitsPerEm));
+
+        // HarfBuzz, which subsets for subtitles, takes the same Face out of the collection by its index.
+        var scalar = face.UnicodeCoverage.SelectMany(range => new[] { range.Start, range.End })
+            .First(value => !pair.Faces[0].UnicodeCoverage.Any(range => range.Start <= value && value <= range.End));
+        var subset = Jellyfin.Plugin.AssSubsetter.Native.HarfBuzzSubsetNative.SubsetFont(collection, 1, [scalar], NullLogger.Instance);
+        var renamed = Jellyfin.Plugin.AssSubsetter.Core.FontNameRewriter.RenameFontFamily(Assert.IsType<byte[]>(subset), "Collection Probe");
+        var subsetFace = FontFaceInspector.Inspect(OpenTypeFontReader.Read(Assert.IsType<byte[]>(renamed)).Faces[0]);
+        Assert.True(subsetFace.IsClassifiable, subsetFace.Error);
+        Assert.Contains(scalar, subsetFace.UnicodeMappings.Keys);
+        Assert.Equal(face.UnitsPerEm, subsetFace.UnitsPerEm);
     }
 
     [Fact]

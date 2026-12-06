@@ -303,6 +303,99 @@ public sealed class FontFaceInspectorTests
         }
     }
 
+    [Fact]
+    public void InspectForInventory_ShouldClassifyACollectionFacePastTheFirstAsTheSameFaceOnItsOwn()
+    {
+        // Skia's macOS backend opens no collection index above 0 by itself, from memory, a stream or a file.
+        var alone = DefaultFont();
+        var collection = TestFontBuilder.Collection(GeneratedAnalysisFont.Create(), alone);
+        var faces = OpenTypeFontReader.Read(collection).Faces;
+        var aloneFace = OpenTypeFontReader.Read(alone).Faces[0];
+        using var collectionData = SKData.CreateCopy(collection);
+        using var aloneData = SKData.CreateCopy(alone);
+        var path = Path.Join(Path.GetTempPath(), "ass-collection-" + Guid.NewGuid().ToString("N") + ".ttc");
+        File.WriteAllBytes(path, collection);
+        try
+        {
+            var first = FontFaceInspector.InspectForInventory(collectionData, faces[0]);
+            var onItsOwn = FontFaceInspector.InspectForInventory(aloneData, aloneFace);
+            InspectedFontFace[] fromCollection =
+            [
+                FontFaceInspector.InspectForInventory(collectionData, faces[1]),
+                FontFaceInspector.Inspect(collectionData, faces[1]),
+                FontFaceInspector.Inspect(path, faces[1])
+            ];
+
+            Assert.True(first.IsClassifiable, first.Error);
+            Assert.True(onItsOwn.IsClassifiable, onItsOwn.Error);
+            Assert.NotEqual(onItsOwn.FamilyName, first.FamilyName);
+            foreach (var inspected in fromCollection)
+            {
+                Assert.True(inspected.IsClassifiable, inspected.Error);
+                Assert.Equal(1, inspected.FaceIndex);
+                Assert.Equal(onItsOwn.FamilyName, inspected.FamilyName);
+                Assert.Equal(onItsOwn.StyleName, inspected.StyleName);
+                Assert.Equal(onItsOwn.Names, inspected.Names);
+                Assert.Equal(onItsOwn.NameRecords, inspected.NameRecords);
+                Assert.Equal(onItsOwn.UnicodeCoverage, inspected.UnicodeCoverage);
+                Assert.Equal(onItsOwn.VariationSelectors, inspected.VariationSelectors);
+                Assert.Equal((onItsOwn.Weight, onItsOwn.Width, onItsOwn.IsItalic, onItsOwn.Technology, onItsOwn.UnitsPerEm, onItsOwn.Version), (inspected.Weight, inspected.Width, inspected.IsItalic, inspected.Technology, inspected.UnitsPerEm, inspected.Version));
+            }
+
+            Assert.Equal(FontFingerprintBuilder.BuildStrictFingerprint(aloneFace).ToArray(), FontFingerprintBuilder.BuildStrictFingerprint(faces[1]).ToArray());
+        }
+        finally
+        {
+            // Skia maps the file it opens by path; a backend that releases the mapping late must not fail this test.
+            try
+            {
+                File.Delete(path);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
+    [Fact]
+    public void InspectForInventory_ShouldClassifyEveryFaceOfAnInstalledCollection()
+    {
+        var path = new[]
+        {
+            "/System/Library/Fonts/Helvetica.ttc",
+            @"C:\Windows\Fonts\msyh.ttc",
+            @"C:\Windows\Fonts\simsun.ttc",
+            @"C:\Windows\Fonts\cambria.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        }.FirstOrDefault(File.Exists);
+        Assert.SkipWhen(path is null, "Requires an installed TrueType or OpenType collection.");
+        var bytes = File.ReadAllBytes(path!);
+        var faces = OpenTypeFontReader.Read(bytes).Faces;
+        using var data = SKData.CreateCopy(bytes);
+
+        Assert.True(faces.Count > 1, path);
+        foreach (var face in faces)
+        {
+            var inventory = FontFaceInspector.InspectForInventory(data, face);
+            var parsed = FontFaceInspector.Inspect(face);
+
+            Assert.True(parsed.IsClassifiable, $"Face {face.FaceIndex}: {parsed.Error}");
+            Assert.True(inventory.IsClassifiable, $"Face {face.FaceIndex}: {inventory.Error}");
+            Assert.Equal(parsed.FamilyName, inventory.FamilyName);
+            Assert.Equal(parsed.StyleName, inventory.StyleName);
+            Assert.Equal(parsed.NameRecords, inventory.NameRecords);
+            Assert.Equal(parsed.UnicodeCoverage, inventory.UnicodeCoverage);
+        }
+    }
+
+    private static byte[] DefaultFont()
+    {
+        using var stream = SKTypeface.Default.OpenStream();
+        using var data = SKData.Create(stream);
+        return data.ToArray();
+    }
+
     private static byte[] NameTable(params (ushort PlatformId, ushort EncodingId, ushort LanguageId, ushort NameId, byte[] Data)[] records)
     {
         var storage = 6 + (records.Length * 12);
