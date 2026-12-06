@@ -33,8 +33,8 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
     /// <param name="applicationHost">The active Jellyfin server application host.</param>
     public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost)
     {
-        // Register libass native library resolver for ASS to SUP conversion
-        LibassNative.RegisterResolver();
+        // Before anything calls into HarfBuzz or libass, which the resolver finds beside Jellyfin's FFmpeg.
+        NativeLibraryResolver.Register();
 
         // Registered first so later services find Jellyfin's own FFmpeg before falling back to guesses.
         serviceCollection.AddHostedService<JellyfinFfmpegPathStartupService>();

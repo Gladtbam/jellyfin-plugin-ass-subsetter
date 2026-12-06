@@ -140,7 +140,11 @@ internal static class FreeTypeFontVerifier
             ? ["freetype.dll", "freetype6.dll", "libfreetype-6.dll"]
             : OperatingSystem.IsMacOS()
                 ? ["libfreetype.dylib", "/opt/homebrew/lib/libfreetype.dylib", "/usr/local/lib/libfreetype.dylib"]
-                : ["/usr/lib/jellyfin-ffmpeg/lib/libfreetype.so.6", "libfreetype.so.6", "libfreetype.so"];
+
+                // The system copy, which fontconfig has already loaded for Skia. jellyfin-ffmpeg's FreeType 2.14 puts its
+                // own HarfBuzz into the process's global symbol scope when initialized, and its calls into FreeType then
+                // land in that system copy.
+                : ["libfreetype.so.6", "libfreetype.so"];
         foreach (var candidate in candidates)
         {
             if (!NativeLibrary.TryLoad(candidate, out var handle))

@@ -1,13 +1,14 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Jellyfin.Plugin.AssSubsetter.Native;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 
 /// <summary>Reads what HarfBuzz itself loads from a face's layout tables after its sanitizer has run.</summary>
 internal static partial class HarfBuzzLayoutProbe
 {
-    private const string LibName = "libHarfBuzzSharp";
+    private const string LibName = HarfBuzzSharpLoader.LibraryName;
     private const uint GsubTag = 0x47535542;
     private const uint GposTag = 0x47504F53;
 

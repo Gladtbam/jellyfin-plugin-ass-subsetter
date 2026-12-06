@@ -13,7 +13,7 @@ namespace Jellyfin.Plugin.AssSubsetter.Native;
 /// </summary>
 public static partial class HarfBuzzSubsetNative
 {
-    private const string LibName = "libHarfBuzzSharp";
+    private const string LibName = HarfBuzzSharpLoader.LibraryName;
 
     // hb_subset_flags_t and hb_subset_sets_t values from hb-subset.h.
     private const uint NoHintingFlag = 0x00000001;

@@ -2,20 +2,18 @@ using System;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Threading;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.AssSubsetter.Native;
 
 /// <summary>
 ///     P/Invoke bindings for libass (the ASS/SSA subtitle rendering library).
-///     Automatically resolves the libass shared library from jellyfin-ffmpeg's directory.
+///     <see cref="NativeLibraryResolver"/> resolves the libass shared library from jellyfin-ffmpeg's directory.
 /// </summary>
 internal static partial class LibassNative
 {
-    private const string LibassLibrary = "libass";
-    private static readonly Lock _resolverLock = new();
-    private static bool _resolverRegistered;
+    /// <summary>The name the imports below give libass, which <see cref="NativeLibraryResolver"/> resolves.</summary>
+    internal const string LibassLibrary = "libass";
 
     /// <summary>
     ///     Log callback delegate for libass messages.
@@ -190,97 +188,77 @@ internal static partial class LibassNative
         IntPtr userData);
 
     /// <summary>
-    ///     Registers a custom DLL import resolver to locate libass from the jellyfin-ffmpeg directory.
-    ///     Should be called once during plugin initialization.
+    ///     Finds libass beside Jellyfin's FFmpeg, then in the usual install locations, then by the platform's own search.
     /// </summary>
     /// <param name="logger">Logger for diagnostic messages.</param>
-    internal static void RegisterResolver(ILogger? logger = null)
+    /// <returns>The library handle, or zero when libass is not installed.</returns>
+    internal static nint Locate(ILogger? logger)
     {
-        lock (_resolverLock)
+        // Strategy 1: Derive from ffmpeg path
+        var ffmpegPath = FfmpegLocator.FindPath();
+        if (!string.IsNullOrEmpty(ffmpegPath))
         {
-            if (_resolverRegistered)
+            var ffmpegDir = Path.GetDirectoryName(ffmpegPath) ?? string.Empty;
+            var libassPath = Path.Join(ffmpegDir, "lib", GetPlatformLibName());
+            if (File.Exists(libassPath) && NativeLibrary.TryLoad(libassPath, out var handle1))
             {
-                return;
+                if (logger?.IsEnabled(LogLevel.Information) == true)
+                {
+                    logger.LogInformation("[AssSubsetter] Loaded libass from ffmpeg directory: {Path}", libassPath);
+                }
+
+                return handle1;
             }
 
-            NativeLibrary.SetDllImportResolver(
-                typeof(LibassNative).Assembly,
-                (name, assembly, searchPath) =>
+            libassPath = Path.Join(ffmpegDir, GetPlatformLibName());
+            if (File.Exists(libassPath) && NativeLibrary.TryLoad(libassPath, out var handle2))
+            {
+                if (logger?.IsEnabled(LogLevel.Information) == true)
                 {
-                    if (!string.Equals(name, LibassLibrary, StringComparison.Ordinal))
-                    {
-                        return nint.Zero;
-                    }
+                    logger.LogInformation("[AssSubsetter] Loaded libass from ffmpeg directory: {Path}", libassPath);
+                }
 
-                    // Strategy 1: Derive from ffmpeg path
-                    var ffmpegPath = FfmpegLocator.FindPath();
-                    if (!string.IsNullOrEmpty(ffmpegPath))
-                    {
-                        var ffmpegDir = Path.GetDirectoryName(ffmpegPath) ?? string.Empty;
-                        var libassPath = Path.Join(ffmpegDir, "lib", GetPlatformLibName());
-                        if (File.Exists(libassPath) && NativeLibrary.TryLoad(libassPath, out var handle1))
-                        {
-                            if (logger?.IsEnabled(LogLevel.Information) == true)
-                            {
-                                logger.LogInformation("[AssSubsetter] Loaded libass from ffmpeg directory: {Path}", libassPath);
-                            }
-
-                            return handle1;
-                        }
-
-                        libassPath = Path.Join(ffmpegDir, GetPlatformLibName());
-                        if (File.Exists(libassPath) && NativeLibrary.TryLoad(libassPath, out var handle2))
-                        {
-                            if (logger?.IsEnabled(LogLevel.Information) == true)
-                            {
-                                logger.LogInformation("[AssSubsetter] Loaded libass from ffmpeg directory: {Path}", libassPath);
-                            }
-
-                            return handle2;
-                        }
-                    }
-
-                    // Strategy 2: Well-known paths
-                    string[] wellKnownPaths =
-                    [
-                        "/usr/lib/jellyfin-ffmpeg/lib/libass.so",
-                        "/usr/lib/jellyfin-ffmpeg/lib/libass.so.9",
-                        "/usr/lib/x86_64-linux-gnu/libass.so",
-                        "/usr/lib/x86_64-linux-gnu/libass.so.9",
-                        "/usr/lib/libass.so",
-                        "/usr/lib/libass.so.9",
-
-                        // Homebrew prefixes, which the macOS loader does not search by default.
-                        "/opt/homebrew/lib/libass.dylib",
-                        "/usr/local/lib/libass.dylib"
-                    ];
-
-                    foreach (var path in wellKnownPaths)
-                    {
-                        if (File.Exists(path) && NativeLibrary.TryLoad(path, out var handle3))
-                        {
-                            if (logger?.IsEnabled(LogLevel.Information) == true)
-                            {
-                                logger.LogInformation("[AssSubsetter] Loaded libass from well-known path: {Path}", path);
-                            }
-
-                            return handle3;
-                        }
-                    }
-
-                    // Strategy 3: System default search
-                    if (NativeLibrary.TryLoad(GetPlatformLibName(), out var handle4))
-                    {
-                        logger?.LogInformation("[AssSubsetter] Loaded libass via system default search.");
-                        return handle4;
-                    }
-
-                    logger?.LogWarning("[AssSubsetter] Failed to locate libass shared library. ASS to SUP conversion will not be available.");
-                    return nint.Zero;
-                });
-
-            _resolverRegistered = true;
+                return handle2;
+            }
         }
+
+        // Strategy 2: Well-known paths
+        string[] wellKnownPaths =
+        [
+            "/usr/lib/jellyfin-ffmpeg/lib/libass.so",
+            "/usr/lib/jellyfin-ffmpeg/lib/libass.so.9",
+            "/usr/lib/x86_64-linux-gnu/libass.so",
+            "/usr/lib/x86_64-linux-gnu/libass.so.9",
+            "/usr/lib/libass.so",
+            "/usr/lib/libass.so.9",
+
+            // Homebrew prefixes, which the macOS loader does not search by default.
+            "/opt/homebrew/lib/libass.dylib",
+            "/usr/local/lib/libass.dylib"
+        ];
+
+        foreach (var path in wellKnownPaths)
+        {
+            if (File.Exists(path) && NativeLibrary.TryLoad(path, out var handle3))
+            {
+                if (logger?.IsEnabled(LogLevel.Information) == true)
+                {
+                    logger.LogInformation("[AssSubsetter] Loaded libass from well-known path: {Path}", path);
+                }
+
+                return handle3;
+            }
+        }
+
+        // Strategy 3: System default search
+        if (NativeLibrary.TryLoad(GetPlatformLibName(), out var handle4))
+        {
+            logger?.LogInformation("[AssSubsetter] Loaded libass via system default search.");
+            return handle4;
+        }
+
+        logger?.LogWarning("[AssSubsetter] Failed to locate libass shared library. ASS to SUP conversion will not be available.");
+        return nint.Zero;
     }
 
     private static string GetPlatformLibName()

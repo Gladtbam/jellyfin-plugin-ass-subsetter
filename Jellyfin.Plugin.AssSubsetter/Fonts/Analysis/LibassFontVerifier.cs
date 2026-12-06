@@ -178,7 +178,7 @@ internal static class LibassFontVerifier
     {
         try
         {
-            LibassNative.RegisterResolver();
+            NativeLibraryResolver.Register();
             var library = LibassNative.AssLibraryInit();
             if (library == nint.Zero)
             {

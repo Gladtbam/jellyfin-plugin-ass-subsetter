@@ -31,7 +31,7 @@ public sealed class LibassSupRenderingTests : IDisposable
     {
         try
         {
-            LibassNative.RegisterResolver();
+            NativeLibraryResolver.Register();
             var library = LibassNative.AssLibraryInit();
             if (library == IntPtr.Zero)
             {
