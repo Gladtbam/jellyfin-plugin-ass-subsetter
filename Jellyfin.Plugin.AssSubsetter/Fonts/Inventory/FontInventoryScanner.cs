@@ -5,6 +5,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Security;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -13,6 +15,8 @@ using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 using Microsoft.Extensions.Logging;
+using Microsoft.Win32.SafeHandles;
+using SkiaSharp;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 
@@ -29,6 +33,11 @@ public sealed class FontInventoryScanner : IDisposable
     // every unchanged file is checked at least once per cycle.
     private const int VerificationCycleDays = 7;
     private const int SecondsPerDay = 24 * 60 * 60;
+
+    // Directory links are followed, as administrators link font folders into a root, but no deeper than Linux resolves
+    // nested links, in case a loop cannot be recognized by its physical identity.
+    private const int MaximumDirectoryLinkDepth = 40;
+
     private static readonly Func<FontFileRecord, bool> _verifyAll = static _ => true;
 
     private readonly IFontRepository _repository;
@@ -69,9 +78,24 @@ public sealed class FontInventoryScanner : IDisposable
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
+    private enum LinkState
+    {
+        NotALink,
+        Resolves,
+        Dangling,
+        Removed
+    }
+
+    /// <summary>Gets a callback run before each folder is listed, after its parent was, so a test can change it in between.</summary>
+    internal Action<string>? BeforeListingDirectory { get; init; }
+
     /// <summary>Scans every configured root into an unpublished generation for analysis.</summary>
     /// <param name="progress">Receives percentage completion from zero through one hundred.</param>
-    /// <param name="forceRebuild">Forces rebuilding derived data even when the inputs match.</param>
+    /// <param name="forceRebuild">
+    /// Forces rebuilding derived data even when the inputs match, and accepts that fonts the published inventory has
+    /// are gone: those of a configured directory that no longer holds any, of a folder link whose target no longer
+    /// resolves, and of a folder that cannot be read, whose records are otherwise kept.
+    /// </param>
     /// <param name="cancellationToken">Cancels before publication, retaining the previous generation.</param>
     /// <returns>The identifier of the staged inventory generation.</returns>
     public async Task<FontInventoryScanResult> StageAsync(IProgress<double>? progress = null, bool forceRebuild = false, CancellationToken cancellationToken = default)
@@ -88,10 +112,11 @@ public sealed class FontInventoryScanner : IDisposable
             await _repository.InitializeAsync(cancellationToken).ConfigureAwait(false);
             var policy = _policyFactory();
             var published = await _repository.GetPublishedAnalysisForReuseAsync(validateFaceScores: true, cancellationToken).ConfigureAwait(false);
-            var previous = await _repository.LoadPublishedInventoryForReuseAsync(cancellationToken).ConfigureAwait(false);
+            var publishedFiles = await _repository.LoadPublishedInventoryForReuseAsync(cancellationToken).ConfigureAwait(false);
 
             // Records an older inspector wrote lack evidence it now extracts, so they are inspected again rather than
             // reused. A publication between the two reads leaves the version unproven, which is treated the same way.
+            var previous = publishedFiles;
             if (previous.Count > 0
                 && (published.Input?.InspectionVersion != FontFaceInspector.InspectionVersion || published.GenerationId != previous[0].GenerationId))
             {
@@ -101,7 +126,14 @@ public sealed class FontInventoryScanner : IDisposable
             var startedUtc = _timeProvider.GetUtcNow();
             var stopwatch = Stopwatch.StartNew();
             var mustVerify = forceRebuild ? _verifyAll : await LoadVerificationScheduleAsync(previous, startedUtc, cancellationToken).ConfigureAwait(false);
-            (var records, var reusedCount, var verifiedCount) = await ObserveAsync(policy, previous, mustVerify, progress, cancellationToken).ConfigureAwait(false);
+            var observation = await ObserveAsync(policy, publishedFiles, previous, mustVerify, carryForward: !forceRebuild, progress, cancellationToken).ConfigureAwait(false);
+            var records = observation.Records;
+            if (!forceRebuild)
+            {
+                EnsureNoRootWasEmptied(policy, publishedFiles, records);
+            }
+
+            EnsureNoLinkVanished(observation.VanishedLinks, publishedFiles, records, forceRebuild);
             var input = FontInventoryInputComparer.Capture(records, policy, PhysicalFontAnalysisEvidenceSource.AnalysisCompatibilityKey);
             var reasons = FontInventoryInputComparer.GetChangeReasons(published.Input, input).ToList();
 
@@ -134,16 +166,16 @@ public sealed class FontInventoryScanner : IDisposable
                     Phase = InventoryScanPhase,
                     Duration = elapsed,
                     ItemCount = records.Count,
-                    ReusedCount = reusedCount,
+                    ReusedCount = observation.ReusedCount,
                     RecordedUtc = startedUtc + elapsed
                 },
                 cancellationToken).ConfigureAwait(false);
             if (_logger.IsEnabled(LogLevel.Information))
             {
-                _logger.LogInformation("[AssSubsetter] Font inventory scan completed. GenerationId: {GenerationId}; Files: {FileCount}; Reused: {ReusedCount}; UnchangedVerified: {VerifiedCount}; Unclassifiable: {UnclassifiableCount}; HasChanges: {HasChanges}; ChangeReasons: {ChangeReasons}; ElapsedMs: {ElapsedMs}.", generationId, records.Count, reusedCount, verifiedCount, records.Count(file => file.Health == FontFileHealth.Unclassifiable), changed, string.Join(",", reasons), (long)elapsed.TotalMilliseconds);
+                _logger.LogInformation("[AssSubsetter] Font inventory scan completed. GenerationId: {GenerationId}; Files: {FileCount}; Reused: {ReusedCount}; UnchangedVerified: {VerifiedCount}; Unclassifiable: {UnclassifiableCount}; CarriedForward: {CarriedCount}; HasChanges: {HasChanges}; ChangeReasons: {ChangeReasons}; ElapsedMs: {ElapsedMs}.", generationId, records.Count, observation.ReusedCount, observation.VerifiedCount, records.Count(file => file.Health == FontFileHealth.Unclassifiable), observation.CarriedPaths.Count, changed, string.Join(",", reasons), (long)elapsed.TotalMilliseconds);
             }
 
-            var snapshot = FontInventoryPublicationSnapshot.Capture(generationId, input, records);
+            var snapshot = FontInventoryPublicationSnapshot.Capture(generationId, input, records, observation.CarriedPaths);
             progress?.Report(100);
             return new(generationId, changed, input, reasons)
             {
@@ -174,8 +206,8 @@ public sealed class FontInventoryScanner : IDisposable
         else
         {
             var files = await _repository.LoadInventoryAsync(scan.GenerationId, cancellationToken).ConfigureAwait(false);
-            (var observed, _, _) = await ObserveAsync(policy, files, static _ => false, progress, cancellationToken).ConfigureAwait(false);
-            if (FontInventoryInputComparer.Capture(observed, policy, PhysicalFontAnalysisEvidenceSource.AnalysisCompatibilityKey) != scan.Input)
+            var observation = await ObserveAsync(policy, files, files, static _ => false, carryForward: true, progress, cancellationToken).ConfigureAwait(false);
+            if (FontInventoryInputComparer.Capture(observation.Records, policy, PhysicalFontAnalysisEvidenceSource.AnalysisCompatibilityKey) != scan.Input)
             {
                 throw new InvalidOperationException(PublicationInputsChanged);
             }
@@ -193,8 +225,13 @@ public sealed class FontInventoryScanner : IDisposable
             throw new InvalidOperationException(PublicationInputsChanged);
         }
 
-        var observedFiles = DiscoverFiles(policy, snapshot.Files, static file => file.Path, progress, cancellationToken);
-        if (observedFiles.Length != snapshot.Files.Count)
+        var discovery = DiscoverFiles(policy, snapshot.Files, static file => file.Path, progress, cancellationToken);
+        var observedFiles = discovery.Files;
+        FontInventoryPublicationSnapshot.FileEvidence[] expectedFiles = [.. snapshot.Files.Where(file => !file.IsCarriedForward)];
+
+        // A file carried forward is still unobservable only while its directory still cannot be read.
+        if (observedFiles.Length != expectedFiles.Length
+            || snapshot.Files.Any(file => file.IsCarriedForward && !discovery.InaccessibleDirectories.Any(directory => FontPathComparison.IsWithin(file.Path, directory))))
         {
             throw new InvalidOperationException(PublicationInputsChanged);
         }
@@ -205,7 +242,7 @@ public sealed class FontInventoryScanner : IDisposable
         ValueTask ValidateFileAsync(int index, CancellationToken token)
         {
             var observed = observedFiles[index];
-            var expected = snapshot.Files[index];
+            var expected = expectedFiles[index];
             if (observed.Path != expected.Path || observed.PhysicalIdentity != expected.PhysicalIdentity
                 || observed.LinkKind != expected.LinkKind || observed.Policy != expected.Policy
                 || !observed.Aliases.SequenceEqual(expected.Aliases, StringComparer.Ordinal))
@@ -214,35 +251,43 @@ public sealed class FontInventoryScanner : IDisposable
             }
 
             // The scan read the content of every file it inspected or verified. Between the scan and publication
-            // only the metadata is compared again, as an unchanged file between scans is.
-            var info = new FileInfo(observed.Path);
-            var size = info.Length;
-            var modified = info.LastWriteTimeUtc;
-            if (size != expected.Size || new DateTimeOffset(modified) != expected.ModifiedUtc)
+            // only the metadata is compared again, as an unchanged file between scans is. A file whose identity could
+            // not be read was listed under its path just now, as in the scan, and reading it again would only fail.
+            (var size, var modified) = TryReadPathMetadata(observed.Path);
+            if (size != expected.Size || modified != expected.ModifiedUtc
+                || TryReadPathMetadata(observed.Path) != (size, modified)
+                || (observed.IdentityError is null && _identityProvider.GetIdentity(observed.Path) != observed.PhysicalIdentity))
             {
                 throw new InvalidOperationException(PublicationInputsChanged);
             }
 
-            EnsureObservationStable(observed, info, size, modified);
             return ValueTask.CompletedTask;
         }
     }
 
-    private async Task<(IReadOnlyList<FontFileRecord> Records, int ReusedCount, int VerifiedCount)> ObserveAsync(
+    private async Task<Observation> ObserveAsync(
         FontDirectoryPolicyResolver policy,
+        IReadOnlyList<FontFileRecord> published,
         IReadOnlyList<FontFileRecord> previous,
         Func<FontFileRecord, bool> mustVerify,
+        bool carryForward,
         IProgress<double>? progress,
         CancellationToken cancellationToken)
     {
-        var observedFiles = DiscoverFiles(policy, previous, static file => file.Path, progress, cancellationToken);
+        var discovery = DiscoverFiles(policy, published, static file => file.Path, progress, cancellationToken);
+        var observedFiles = discovery.Files;
         var reusable = previous.GroupBy(file => file.PhysicalIdentity, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
         var records = new FontFileRecord[observedFiles.Length];
         var reusedCount = 0;
         var verifiedCount = 0;
         await ForEachObservedFileAsync(observedFiles.Length, ObserveAtIndexAsync, progress, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
-        return (records, reusedCount, verifiedCount);
+
+        var carried = carryForward ? CarryForward(policy, discovery.InaccessibleDirectories, published, previous.Count > 0, records) : [];
+        IReadOnlyList<FontFileRecord> all = carried.Count == 0
+            ? records
+            : [.. records.Concat(carried).OrderBy(file => file.Path, FontPathComparison.Comparer)];
+        return new Observation(all, reusedCount + carried.Count, verifiedCount, [.. carried.Select(file => file.Path)], discovery.VanishedLinks);
 
         async ValueTask ObserveAtIndexAsync(int index, CancellationToken token)
         {
@@ -261,6 +306,125 @@ public sealed class FontInventoryScanner : IDisposable
             }
         }
     }
+
+    // Files the published inventory has under a directory this scan could not read are kept as they were, so they do
+    // not vanish from the runtime and the report while the directory is unreadable; the next scan that can read it
+    // replaces them, and a rebuild drops them. Kept records cannot be inspected again, so when the published records
+    // came from an older inspector, each file is kept as an unclassifiable record that names the directory instead.
+    private List<FontFileRecord> CarryForward(
+        FontDirectoryPolicyResolver policy,
+        IReadOnlyList<string> inaccessibleDirectories,
+        IReadOnlyList<FontFileRecord> published,
+        bool publishedIsReusable,
+        IReadOnlyList<FontFileRecord> observed)
+    {
+        if (inaccessibleDirectories.Count == 0 || published.Count == 0)
+        {
+            return [];
+        }
+
+        var observedIdentities = observed.Select(file => file.PhysicalIdentity).ToHashSet(StringComparer.Ordinal);
+        var observedPaths = observed.SelectMany(file => file.PathAliases.Append(file.Path)).ToHashSet(FontPathComparison.Comparer);
+        var carried = new List<FontFileRecord>();
+        foreach (var file in published)
+        {
+            var directory = inaccessibleDirectories.FirstOrDefault(directory => FontPathComparison.IsWithin(file.Path, directory));
+            if (directory is null || observedIdentities.Contains(file.PhysicalIdentity) || observedPaths.Contains(file.Path))
+            {
+                continue;
+            }
+
+            string[] aliases = [.. file.PathAliases.Where(alias => !observedPaths.Contains(alias))];
+            var directoryPolicy = aliases.Aggregate(policy.GetPolicy(file.Path), (current, alias) => current | policy.GetPolicy(alias));
+            carried.Add(publishedIsReusable
+                ? file with
+                {
+                    Id = 0,
+                    GenerationId = 0,
+                    PathAliases = aliases,
+                    DirectoryPolicy = directoryPolicy,
+                    Faces = [.. file.Faces.Select(face => face with { Id = 0 })]
+                }
+                : file with
+                {
+                    Id = 0,
+                    GenerationId = 0,
+                    PathAliases = aliases,
+                    DirectoryPolicy = directoryPolicy,
+                    Sha256 = ReadOnlyMemory<byte>.Empty,
+                    Health = FontFileHealth.Unclassifiable,
+                    Error = "The folder holding this font could not be read: " + directory,
+                    Faces = []
+                });
+        }
+
+        if (carried.Count > 0)
+        {
+            _logger.LogWarning(
+                "[AssSubsetter] Kept {Count} published font records from folders the scan could not read: {Directories}.",
+                carried.Count,
+                string.Join(", ", inaccessibleDirectories));
+        }
+
+        return carried;
+    }
+
+    // An unmounted network share or an empty bind mount still exists as an empty directory. Publishing its emptiness
+    // would drop every font it held, so a configured root whose fonts all vanished stops the scan instead, unless the
+    // administrator asks for a rebuild. A root removed from the configuration is not checked.
+    private static void EnsureNoRootWasEmptied(FontDirectoryPolicyResolver policy, IReadOnlyList<FontFileRecord> published, IReadOnlyList<FontFileRecord> current)
+    {
+        if (published.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var root in policy.ConfiguredRoots)
+        {
+            var publishedCount = published.Count(file => IsUnder(file, root.Path));
+            if (publishedCount > 0 && !current.Any(file => IsUnder(file, root.Path)))
+            {
+                throw new IOException(
+                    $"Configured font directory {root.Path} now holds no fonts, but the published inventory has {publishedCount} there. "
+                    + "It may be an unmounted drive or share, or an empty container bind mount. Mount it again, remove it from the "
+                    + "configuration, or run a rebuild to accept that it is empty.");
+            }
+        }
+    }
+
+    // A folder link whose target no longer resolves, such as a link or junction to an unmounted share, drops every font
+    // under it at once, while the root around it still holds others. Like an emptied root, that stops the scan unless
+    // the administrator asks for a rebuild, which drops them. A font still found through another path is not lost.
+    private void EnsureNoLinkVanished(IReadOnlyList<string> links, IReadOnlyList<FontFileRecord> published, IReadOnlyList<FontFileRecord> current, bool acceptLoss)
+    {
+        if (links.Count == 0 || published.Count == 0)
+        {
+            return;
+        }
+
+        var present = current.Select(file => file.PhysicalIdentity).ToHashSet(StringComparer.Ordinal);
+        foreach (var link in links)
+        {
+            var lost = published.Count(file => !present.Contains(file.PhysicalIdentity) && IsUnder(file, link));
+            if (lost == 0)
+            {
+                continue;
+            }
+
+            if (!acceptLoss)
+            {
+                throw new IOException(
+                    $"Font folder link {link} no longer leads to a folder, but the published inventory has {lost} fonts there. "
+                    + "It may point to an unmounted drive or share. Mount it again, fix or remove the link, or run a rebuild "
+                    + "to accept that they are gone.");
+            }
+
+            _logger.LogWarning("[AssSubsetter] Font folder link {Link} no longer leads to a folder; the rebuild drops the {Count} published fonts under it.", link, lost);
+        }
+    }
+
+    private static bool IsUnder(FontFileRecord file, string directory)
+        => FontPathComparison.IsWithin(file.Path, directory) || file.PathAliases.Any(alias => FontPathComparison.IsWithin(alias, directory));
 
     private static long Day(DateTimeOffset instant) => instant.ToUnixTimeSeconds() / SecondsPerDay;
 
@@ -328,63 +492,213 @@ public sealed class FontInventoryScanner : IDisposable
         }
     }
 
+    // A record whose content was judged can be reused while the file's metadata is unchanged: a healthy one, or an
+    // unclassifiable one whose bytes were read, which its digest shows. One that could not be read is tried again.
+    private static bool IsReusable(FontFileRecord existing)
+        => existing.Health switch
+        {
+            FontFileHealth.Healthy => existing.Faces.Count > 0,
+            FontFileHealth.Unclassifiable => existing.Sha256.Length == SHA256.HashSizeInBytes,
+            _ => false
+        }
+        && existing.Faces.All(face => face.NameRecords.Count > 0 && face.UnicodeCoverage.Count > 0);
+
+    // The file is opened once, and its length, modification time and, on Windows, identity are read from that handle,
+    // so a symbolic link is described by its target, and the bytes read are the ones the metadata describes.
     private async Task<(FontFileRecord Record, bool Reused, bool Verified)> ObserveFileAsync(
         ObservedFile observed, FontFileRecord? existing, Func<FontFileRecord, bool> mustVerify, FontDirectoryPolicyResolver policy, CancellationToken cancellationToken)
     {
-        var info = new FileInfo(observed.Path);
-        var size = info.Length;
-        var modified = info.LastWriteTimeUtc;
-        byte[]? streamedHash = null;
-        var verified = false;
-        if (existing is { Health: FontFileHealth.Healthy, Faces.Count: > 0 }
-            && existing.Size == size && existing.ModifiedUtc == new DateTimeOffset(modified)
-            && existing.Faces.All(face => face.NameRecords.Count > 0 && face.UnicodeCoverage.Count > 0))
+        if (observed.IdentityError is not null)
         {
-            // Same physical file, size, and modification time: its content is read only when its group is due.
-            if (!mustVerify(existing))
+            return Unreadable(observed, existing, observed.IdentityError, transient: false);
+        }
+
+        SafeFileHandle handle;
+        try
+        {
+            handle = File.OpenHandle(observed.Path, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        }
+        catch (Exception exception) when (IsReadFailure(exception, observed.Path))
+        {
+            return Unreadable(observed, existing, exception);
+        }
+
+        using (handle)
+        {
+            if (_identityProvider.GetIdentity(handle, observed.Path) != observed.PhysicalIdentity)
             {
-                EnsureObservationStable(observed, info, size, modified);
-                return (CloneForGeneration(existing, observed, 0) with { ModifiedUtc = modified }, true, false);
+                throw new IOException("Font changed while being scanned: " + observed.Path);
             }
 
-            verified = true;
-            streamedHash = await ReadStableHashAsync(observed, info, size, modified, cancellationToken).ConfigureAwait(false);
-            if (existing.Sha256.Span.SequenceEqual(streamedHash))
+            (var size, var modified) = ReadHandleMetadata(handle);
+            byte[]? streamedHash = null;
+            var verified = false;
+            if (existing is not null && IsReusable(existing) && existing.Size == size && existing.ModifiedUtc == modified)
             {
-                var reused = CloneForGeneration(existing, observed, 0) with { ModifiedUtc = modified, Sha256 = streamedHash };
-                return (reused, true, true);
+                // Same physical file, size, and modification time: its content is read only when its group is due.
+                if (!mustVerify(existing))
+                {
+                    EnsureObservationStable(observed, handle, size, modified);
+                    return (CloneForGeneration(existing, observed, 0) with { ModifiedUtc = modified }, true, false);
+                }
+
+                verified = true;
+                try
+                {
+                    streamedHash = await ReadHashAsync(handle, size, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    return Unreadable(observed, existing, exception);
+                }
+
+                EnsureObservationStable(observed, handle, size, modified);
+                if (existing.Sha256.Span.SequenceEqual(streamedHash))
+                {
+                    var reused = CloneForGeneration(existing, observed, 0) with { ModifiedUtc = modified, Sha256 = streamedHash };
+                    return (reused, true, true);
+                }
             }
-        }
 
-        var data = await File.ReadAllBytesAsync(observed.Path, cancellationToken).ConfigureAwait(false);
-        var hash = SHA256.HashData(data);
-        EnsureObservationStable(observed, info, size, modified);
-        if (data.LongLength != size || (streamedHash is not null && !streamedHash.AsSpan().SequenceEqual(hash)))
-        {
-            throw new IOException("Font changed while being scanned: " + observed.Path);
-        }
+            if (size > Array.MaxLength)
+            {
+                return (CreateUnclassifiable(observed, size, modified, ReadOnlyMemory<byte>.Empty, $"The file is {size} bytes, more than the inventory can read."), false, verified);
+            }
 
-        var record = await InspectFileAsync(observed.Path, observed.PhysicalIdentity, observed.LinkKind, 0, policy, data, cancellationToken).ConfigureAwait(false);
-        if (record.Health == FontFileHealth.Healthy && !record.Sha256.Span.SequenceEqual(hash))
-        {
-            throw new IOException("Font changed while being inspected: " + observed.Path);
-        }
+            byte[]? data;
+            try
+            {
+                data = await ReadAllAsync(handle, (int)size, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                return Unreadable(observed, existing, exception);
+            }
 
-        return (record with { Size = size, ModifiedUtc = modified, Sha256 = hash, PathAliases = observed.Aliases, DirectoryPolicy = observed.Policy }, false, verified);
+            if (data is null)
+            {
+                throw new IOException("Font changed while being scanned: " + observed.Path);
+            }
+
+            var hash = SHA256.HashData(data);
+            EnsureObservationStable(observed, handle, size, modified);
+            if (streamedHash is not null && !streamedHash.AsSpan().SequenceEqual(hash))
+            {
+                throw new IOException("Font changed while being scanned: " + observed.Path);
+            }
+
+            var record = InspectFile(observed, policy, data, hash, size, modified, cancellationToken);
+            return (record, false, verified);
+        }
     }
 
-    private async Task<byte[]> ReadStableHashAsync(ObservedFile observed, FileInfo info, long size, DateTime modified, CancellationToken cancellationToken)
+    // Opening a file can fail for reasons that do not mean it changed: its permissions, another process locking it,
+    // or a link whose target is missing. Those make the file unreadable. A file that is gone means the folder changed.
+    private static bool IsReadFailure(Exception exception, string path)
+        => exception switch
+        {
+            UnauthorizedAccessException => true,
+            FileNotFoundException or DirectoryNotFoundException => IsDanglingLink(path),
+            IOException => true,
+            _ => false
+        };
+
+    // Whether a folder still holds an entry by this name, even a link whose target is gone.
+    private static bool IsStillListed(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            return info.Exists || info.LinkTarget is not null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsDanglingLink(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            return info.LinkTarget is not null && info.ResolveLinkTarget(returnFinalTarget: true) is not { Exists: true };
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private (FontFileRecord Record, bool Reused, bool Verified) Unreadable(ObservedFile observed, FontFileRecord? existing, Exception exception)
+        => Unreadable(observed, existing, exception.Message, IsSharingViolation(exception));
+
+    // Another process holding the file without sharing it, as Windows does with fonts in use, fails the open or the read
+    // with a sharing or lock violation that passes. On Unix, .NET reports a conflicting advisory lock the same way.
+    private static bool IsSharingViolation(Exception exception)
+        => exception is IOException { HResult: var result } and not (FileNotFoundException or DirectoryNotFoundException)
+            && (OperatingSystem.IsWindows()
+                ? result is unchecked((int)0x80070020) or unchecked((int)0x80070021)
+                : result == (OperatingSystem.IsLinux() ? 11 : 35));
+
+    // A file that cannot be read stays in the inventory as unclassifiable, with no Faces, so the runtime and maintenance
+    // leave it alone and the report shows why. A healthy file another process holds for the moment, whose size and
+    // modification time are unchanged, keeps its record instead.
+    private (FontFileRecord Record, bool Reused, bool Verified) Unreadable(ObservedFile observed, FontFileRecord? existing, string error, bool transient)
+    {
+        (var size, var modified) = TryReadPathMetadata(observed.Path);
+        if (transient && existing is { Health: FontFileHealth.Healthy } && existing.Size == size && existing.ModifiedUtc == modified)
+        {
+            _logger.LogWarning("[AssSubsetter] Font {Path} could not be read, and is unchanged since it was last read; its record is kept: {Reason}", observed.Path, error);
+            return (CloneForGeneration(existing, observed, 0), true, false);
+        }
+
+        _logger.LogWarning("[AssSubsetter] Font {Path} could not be read: {Reason}", observed.Path, error);
+        return (CreateUnclassifiable(observed, size, modified, ReadOnlyMemory<byte>.Empty, "The font file could not be read: " + error), false, false);
+    }
+
+    private static (long Size, DateTimeOffset ModifiedUtc) ReadHandleMetadata(SafeFileHandle handle)
+        => (RandomAccess.GetLength(handle), new DateTimeOffset(File.GetLastWriteTimeUtc(handle)));
+
+    // The metadata of the file a path leads to, following links, read without opening the file.
+    private static (long Size, DateTimeOffset ModifiedUtc) ReadPathMetadata(string path)
+    {
+        FileSystemInfo info = new FileInfo(path);
+        if (info.LinkTarget is not null)
+        {
+            info = info.ResolveLinkTarget(returnFinalTarget: true) ?? info;
+        }
+
+        return info is FileInfo { Exists: true } file
+            ? (file.Length, new DateTimeOffset(file.LastWriteTimeUtc))
+            : (0, DateTimeOffset.MinValue);
+    }
+
+    private static (long Size, DateTimeOffset ModifiedUtc) TryReadPathMetadata(string path)
+    {
+        try
+        {
+            return ReadPathMetadata(path);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return (0, DateTimeOffset.MinValue);
+        }
+    }
+
+    private static async Task<byte[]> ReadHashAsync(SafeFileHandle handle, long size, CancellationToken cancellationToken)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var bufferSize = (int)Math.Clamp(size, 16 * 1024, MaximumFileHashBufferSize);
         var buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
         try
         {
-            using var stream = new FileStream(observed.Path, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1, options: FileOptions.Asynchronous | FileOptions.SequentialScan);
+            long offset = 0;
             int read;
-            while ((read = await stream.ReadAsync(buffer.AsMemory(0, bufferSize), cancellationToken).ConfigureAwait(false)) != 0)
+            while ((read = await RandomAccess.ReadAsync(handle, buffer.AsMemory(0, bufferSize), offset, cancellationToken).ConfigureAwait(false)) != 0)
             {
                 hash.AppendData(buffer.AsSpan(0, read));
+                offset += read;
             }
         }
         finally
@@ -392,75 +706,253 @@ public sealed class FontInventoryScanner : IDisposable
             ArrayPool<byte>.Shared.Return(buffer);
         }
 
-        EnsureObservationStable(observed, info, size, modified);
         return hash.GetHashAndReset();
     }
 
-    private ObservedFile[] DiscoverFiles<TFile>(
-        FontDirectoryPolicyResolver policy, IReadOnlyList<TFile> previous, Func<TFile, string> getPath, IProgress<double>? progress, CancellationToken cancellationToken)
+    // Returns null when the file ends before its length, which means it changed while being read.
+    private static async Task<byte[]?> ReadAllAsync(SafeFileHandle handle, int size, CancellationToken cancellationToken)
     {
-        progress?.Report(0);
-        foreach (var root in policy.ConfiguredRoots)
+        var data = GC.AllocateUninitializedArray<byte>(size);
+        var offset = 0;
+        while (offset < size)
         {
-            if (!Directory.Exists(root.Path) && ((root.Policy & FontDirectoryPolicy.Custom) != 0 || previous.Any(file => FontPathComparison.IsWithin(getPath(file), root.Path))))
+            var read = await RandomAccess.ReadAsync(handle, data.AsMemory(offset), offset, cancellationToken).ConfigureAwait(false);
+            if (read == 0)
             {
-                throw new DirectoryNotFoundException("Configured font directory is unavailable: " + root.Path);
+                return null;
             }
+
+            offset += read;
         }
 
-        string[] paths = [.. EnumerateFiles(policy, cancellationToken).Distinct(FontPathComparison.Comparer).OrderBy(path => path, FontPathComparison.Comparer)];
-        progress?.Report(2);
-        var files = GroupPhysicalFiles(paths, policy);
-        progress?.Report(5);
-        return files;
+        return data;
     }
 
-    private void EnsureObservationStable(ObservedFile observed, FileInfo info, long size, DateTime modified)
+    private void EnsureObservationStable(ObservedFile observed, SafeFileHandle handle, long size, DateTimeOffset modified)
     {
-        info.Refresh();
-        if (!info.Exists || info.Length != size || info.LastWriteTimeUtc != modified || _identityProvider.GetIdentity(observed.Path) != observed.PhysicalIdentity)
+        if (ReadHandleMetadata(handle) != (size, modified) || _identityProvider.GetIdentity(observed.Path) != observed.PhysicalIdentity)
         {
             throw new IOException("Font changed while being scanned: " + observed.Path);
         }
     }
 
-    private static IEnumerable<string> EnumerateFiles(FontDirectoryPolicyResolver policy, CancellationToken cancellationToken)
+    private Discovery DiscoverFiles<TFile>(
+        FontDirectoryPolicyResolver policy, IReadOnlyList<TFile> published, Func<TFile, string> getPath, IProgress<double>? progress, CancellationToken cancellationToken)
     {
-        foreach (var root in policy.GetScanRoots())
+        progress?.Report(0);
+        foreach (var root in policy.ConfiguredRoots)
+        {
+            if (!Directory.Exists(root.Path) && ((root.Policy & FontDirectoryPolicy.Custom) != 0 || published.Any(file => FontPathComparison.IsWithin(getPath(file), root.Path))))
+            {
+                throw new DirectoryNotFoundException("Configured font directory is unavailable: " + root.Path);
+            }
+        }
+
+        var listing = EnumerateFiles(policy, cancellationToken);
+        progress?.Report(2);
+        var files = GroupPhysicalFiles(listing.Files, policy);
+        progress?.Report(5);
+        return new Discovery(files, listing.Inaccessible, listing.VanishedLinks);
+    }
+
+    // Walks every root once. Each physical directory is listed once, by its identity, so nested roots, a link back up
+    // the tree, or two links to one folder add nothing twice. Folders reached without a link are listed first, so a
+    // file keeps its real path whenever it has one; links are followed afterwards, fewest first. A folder that cannot
+    // be listed is sorted by why, the same way on every platform: one that exists but cannot be read is skipped and
+    // reported, so it does not stop the scan; a link whose target no longer resolves is reported for the caller to
+    // weigh against the fonts it held; and a folder removed since its parent was listed holds no fonts any more.
+    private Listing EnumerateFiles(FontDirectoryPolicyResolver policy, CancellationToken cancellationToken)
+    {
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = false,
+            IgnoreInaccessible = false,
+            AttributesToSkip = 0,
+            ReturnSpecialDirectories = false
+        };
+        var files = new List<DiscoveredPath>();
+        var inaccessible = new List<string>();
+        var vanishedLinks = new List<string>();
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        var direct = new Stack<(string Path, bool ViaLink, int LinkDepth)>();
+        var linked = new Queue<(string Path, int LinkDepth)>();
+        foreach (var root in policy.GetScanRoots().Reverse())
+        {
+            direct.Push((root.Path, false, 0));
+        }
+
+        while (direct.Count > 0 || linked.Count > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            foreach (var path in Directory.EnumerateFiles(root.Path, "*", SearchOption.AllDirectories))
+
+            // Only the folders queued as links are links themselves; a folder below one is reached through it.
+            var isLink = direct.Count == 0;
+            (var directory, var viaLink, var linkDepth) = isLink ? Linked(linked.Dequeue()) : direct.Pop();
+            BeforeListingDirectory?.Invoke(directory);
+            if (!visited.Add(DirectoryKey(directory)))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (FontDirectoryPolicyResolver.IsSupportedFont(path))
+                continue;
+            }
+
+            List<FileSystemInfo> entries;
+            try
+            {
+                entries = [.. new DirectoryInfo(directory).EnumerateFileSystemInfos("*", options)];
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+            {
+                var fullPath = Path.GetFullPath(directory);
+                var link = isLink ? GetLinkState(directory) : LinkState.NotALink;
+                if (link == LinkState.Dangling)
                 {
-                    yield return Path.GetFullPath(path);
+                    _logger.LogWarning("[AssSubsetter] Font folder link {Directory} no longer leads to a folder: {Reason}", directory, exception.Message);
+                    vanishedLinks.Add(fullPath);
+                }
+                else if (link == LinkState.Removed || (exception is DirectoryNotFoundException or FileNotFoundException && WasRemoved(directory)))
+                {
+                    _logger.LogInformation("[AssSubsetter] Font folder {Directory} was removed during the scan.", directory);
+                }
+                else
+                {
+                    _logger.LogWarning("[AssSubsetter] Font folder {Directory} could not be read and was skipped: {Reason}", directory, exception.Message);
+                    inaccessible.Add(fullPath);
+                }
+
+                continue;
+            }
+
+            foreach (var entry in entries)
+            {
+                if (entry is DirectoryInfo subdirectory)
+                {
+                    if ((entry.Attributes & FileAttributes.ReparsePoint) == 0)
+                    {
+                        direct.Push((subdirectory.FullName, viaLink, linkDepth));
+                    }
+                    else if (linkDepth < MaximumDirectoryLinkDepth)
+                    {
+                        linked.Enqueue((subdirectory.FullName, linkDepth + 1));
+                    }
+                    else
+                    {
+                        _logger.LogWarning("[AssSubsetter] Font folder link {Directory} is nested too deeply and was not followed.", subdirectory.FullName);
+                    }
+                }
+                else if (FontDirectoryPolicyResolver.IsSupportedFont(entry.Name))
+                {
+                    files.Add(new DiscoveredPath(Path.GetFullPath(entry.FullName), viaLink));
+                }
+                else if ((entry.Attributes & FileAttributes.ReparsePoint) != 0 && GetLinkState(entry.FullName) == LinkState.Dangling)
+                {
+                    // Unix lists a link whose target is gone as a file, whatever it led to. Whether it was a folder of
+                    // fonts is weighed against the published inventory.
+                    vanishedLinks.Add(Path.GetFullPath(entry.FullName));
                 }
             }
         }
+
+        return new Listing(files, inaccessible, vanishedLinks);
+
+        static (string Path, bool ViaLink, int LinkDepth) Linked((string Path, int LinkDepth) link) => (link.Path, true, link.LinkDepth);
     }
 
-    private Task<FontFileRecord> InspectFileAsync(
-        string path,
-        string physicalIdentity,
-        FontLinkKind linkKind,
-        long generationId,
-        FontDirectoryPolicyResolver policy,
-        byte[] data,
-        CancellationToken cancellationToken)
+    // Whether a link still leads somewhere. A link removed itself is not dangling, and one whose target cannot be told
+    // for want of permission counts as leading somewhere, so its folder is kept as unreadable rather than lost.
+    private static LinkState GetLinkState(string path)
     {
-        var info = new FileInfo(path);
         try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var container = OpenTypeFontReader.Read(data);
-            var faces = new List<FontFaceRecord>(container.Faces.Count);
+            var info = new DirectoryInfo(path);
+            if (info.LinkTarget is null)
+            {
+                return info.Exists ? LinkState.NotALink : LinkState.Removed;
+            }
+
+            return info.ResolveLinkTarget(returnFinalTarget: true) is { } target && Path.Exists(target.FullName) ? LinkState.Resolves : LinkState.Dangling;
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return LinkState.Removed;
+        }
+        catch (IOException)
+        {
+            // A link loop, or more links in a row than the system follows.
+            return LinkState.Dangling;
+        }
+        catch (Exception exception) when (exception is UnauthorizedAccessException or SecurityException)
+        {
+            return LinkState.Resolves;
+        }
+    }
+
+    // A folder is removed when it is gone while its parent is still there; when the parent is gone too, as on a share
+    // that dropped off, the folder may come back and is treated as unreadable instead.
+    private static bool WasRemoved(string directory)
+    {
+        try
+        {
+            return !Directory.Exists(directory) && Path.GetDirectoryName(Path.GetFullPath(directory)) is { } parent && Directory.Exists(parent);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            return false;
+        }
+    }
+
+    // A directory's physical identity, following links, or where none can be read, the full path of the folder a link
+    // finally resolves to.
+    private static string DirectoryKey(string directory)
+    {
+        try
+        {
+            if (NativeFontFileSystem.GetPhysicalIdentity(directory) is { } identity)
+            {
+                return identity;
+            }
+
+            var target = new DirectoryInfo(directory).ResolveLinkTarget(returnFinalTarget: true);
+            return "path:" + FontPathComparison.Key(Path.GetFullPath(target?.FullName ?? directory));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            return "path:" + FontPathComparison.Key(Path.GetFullPath(directory));
+        }
+    }
+
+    private FontFileRecord InspectFile(
+        ObservedFile observed,
+        FontDirectoryPolicyResolver policy,
+        byte[] data,
+        byte[] hash,
+        long size,
+        DateTimeOffset modified,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        OpenTypeContainer container;
+        try
+        {
+            container = OpenTypeFontReader.Read(data);
+        }
+        catch (InvalidDataException exception)
+        {
+            _logger.LogWarning("Font inventory refused {Path}: {Reason}", observed.Path, exception.Message);
+            return CreateUnclassifiable(observed, size, modified, hash, exception.Message);
+        }
+
+        // Skia reads every Face of a collection from one view of the bytes already in memory.
+        var faces = new List<FontFaceRecord>(container.Faces.Count);
+        var errors = new List<(int FaceIndex, string Error)>();
+        using (var skiaData = CreateSkiaData(data))
+        {
             foreach (var face in container.Faces)
             {
-                var inspected = FontFaceInspector.Inspect(path, face);
+                cancellationToken.ThrowIfCancellationRequested();
+                var inspected = FontFaceInspector.InspectForInventory(skiaData, face);
                 if (!inspected.IsClassifiable)
                 {
-                    return Task.FromResult(CreateUnclassifiable(path, physicalIdentity, generationId, info, policy, linkKind, inspected.Error ?? "Font Face could not be classified."));
+                    errors.Add((face.FaceIndex, inspected.Error ?? "Font Face could not be classified."));
+                    continue;
                 }
 
                 faces.Add(new FontFaceRecord
@@ -484,84 +976,137 @@ public sealed class FontInventoryScanner : IDisposable
                     Technology = inspected.Technology,
                     UnitsPerEm = inspected.UnitsPerEm,
                     Version = inspected.Version,
-                    IsRuntimePreferred = (policy.GetPolicy(path) & FontDirectoryPolicy.Preferred) != 0
+                    IsRuntimePreferred = (policy.GetPolicy(observed.Path) & FontDirectoryPolicy.Preferred) != 0
                 });
             }
-
-            return Task.FromResult(new FontFileRecord
-            {
-                GenerationId = generationId,
-                Path = path,
-                NormalizedPath = NormalizePath(path),
-                PhysicalIdentity = physicalIdentity,
-                Size = info.Length,
-                ModifiedUtc = info.LastWriteTimeUtc,
-                Sha256 = SHA256.HashData(data),
-                DirectoryPolicy = policy.GetPolicy(path),
-                LinkKind = linkKind,
-                Health = FontFileHealth.Healthy,
-                Faces = faces
-            });
         }
-        catch (Exception exception) when (exception is InvalidDataException)
+
+        if (errors.Count > 0)
         {
-            _logger.LogWarning("Font inventory refused {Path}: {Reason}", path, exception.Message);
-            return Task.FromResult(CreateUnclassifiable(path, physicalIdentity, generationId, info, policy, linkKind, exception.Message));
+            var error = container.Faces.Count == 1
+                ? errors[0].Error
+                : $"{errors.Count} of {container.Faces.Count} Faces could not be classified. Face {errors[0].FaceIndex}: {errors[0].Error}";
+            _logger.LogWarning("Font inventory refused {Path}: {Reason}", observed.Path, error);
+
+            // A collection keeps the Faces that classify, for the runtime, while the file as a whole stays
+            // unclassifiable, which keeps maintenance from moving or renaming it.
+            return CreateUnclassifiable(observed, size, modified, hash, error) with { Faces = faces };
+        }
+
+        return new FontFileRecord
+        {
+            Path = observed.Path,
+            NormalizedPath = NormalizePath(observed.Path),
+            PhysicalIdentity = observed.PhysicalIdentity,
+            PathAliases = observed.Aliases,
+            Size = size,
+            ModifiedUtc = modified,
+            Sha256 = hash,
+            DirectoryPolicy = observed.Policy,
+            LinkKind = observed.LinkKind,
+            Health = FontFileHealth.Healthy,
+            Faces = faces
+        };
+    }
+
+    // Lends Skia the managed bytes, pinned until Skia releases its last reference, instead of copying the file.
+    private static SKData CreateSkiaData(byte[] data)
+    {
+        var pin = GCHandle.Alloc(data, GCHandleType.Pinned);
+        try
+        {
+            return SKData.Create(pin.AddrOfPinnedObject(), data.Length, static (_, context) => ((GCHandle)context).Free(), pin)
+                ?? throw new InvalidOperationException("Skia could not wrap the font bytes.");
+        }
+        catch
+        {
+            if (pin.IsAllocated)
+            {
+                pin.Free();
+            }
+
+            throw;
         }
     }
 
     private static FontFileRecord CreateUnclassifiable(
-        string path,
-        string physicalIdentity,
-        long generationId,
-        FileInfo info,
-        FontDirectoryPolicyResolver policy,
-        FontLinkKind linkKind,
+        ObservedFile observed,
+        long size,
+        DateTimeOffset modified,
+        ReadOnlyMemory<byte> hash,
         string error)
     {
         return new FontFileRecord
         {
-            GenerationId = generationId,
-            Path = path,
-            NormalizedPath = NormalizePath(path),
-            PhysicalIdentity = physicalIdentity,
-            Size = info.Exists ? info.Length : 0,
-            ModifiedUtc = info.Exists ? info.LastWriteTimeUtc : DateTimeOffset.MinValue,
-            Sha256 = ReadOnlyMemory<byte>.Empty,
-            DirectoryPolicy = policy.GetPolicy(path),
-            LinkKind = linkKind,
+            Path = observed.Path,
+            NormalizedPath = NormalizePath(observed.Path),
+            PhysicalIdentity = observed.PhysicalIdentity,
+            PathAliases = observed.Aliases,
+            Size = size,
+            ModifiedUtc = modified,
+            Sha256 = hash,
+            DirectoryPolicy = observed.Policy,
+            LinkKind = observed.LinkKind,
             Health = FontFileHealth.Unclassifiable,
             Error = error,
             Faces = []
         };
     }
 
-    private ObservedFile[] GroupPhysicalFiles(IEnumerable<string> paths, FontDirectoryPolicyResolver policy)
+    // Groups the paths of one physical file. A path reached through a directory link joins the file's other paths as a
+    // hard-link alias only when the file has at least that many links; otherwise it is the same link seen twice, and
+    // only the paths not reached through a link are kept. A path not reached through a link is preferred as the file's.
+    private ObservedFile[] GroupPhysicalFiles(IReadOnlyList<DiscoveredPath> paths, FontDirectoryPolicyResolver policy)
     {
         return
         [
             .. paths
-                .Select(path =>
+                .DistinctBy(discovered => discovered.Path, FontPathComparison.Comparer)
+                .Select(discovered =>
                 {
+                    var path = discovered.Path;
                     var info = new FileInfo(path);
                     var linkKind = info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0
                         ? FontLinkKind.SymbolicOrReparsePoint
                         : FontLinkKind.None;
-                    var physicalIdentity = _identityProvider.GetIdentity(path);
+                    string physicalIdentity;
+                    string? identityError = null;
+                    try
+                    {
+                        physicalIdentity = _identityProvider.GetIdentity(path);
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+                        && (exception is not (FileNotFoundException or DirectoryNotFoundException) || IsStillListed(path)))
+                    {
+                        // A file that is gone means the folder changed, and stops the scan. One still listed whose
+                        // identity reads as missing is a link whose target is gone, as Windows reports it; Unix reports
+                        // it when the file is opened instead. Either way it is kept as a file that cannot be read.
+                        physicalIdentity = Path.GetFullPath(path);
+                        identityError = exception.Message;
+                    }
+
                     var groupingIdentity = linkKind == FontLinkKind.SymbolicOrReparsePoint ? physicalIdentity + "\0" + path : physicalIdentity;
-                    return new ObservedPath(path, groupingIdentity, physicalIdentity, linkKind, policy.GetPolicy(path));
+                    return new ObservedPath(path, groupingIdentity, physicalIdentity, linkKind, policy.GetPolicy(path), discovered.ViaDirectoryLink, identityError);
                 })
                 .GroupBy(observed => observed.GroupingIdentity, StringComparer.Ordinal)
                 .Select(group =>
                 {
                     ObservedPath[] members = [.. group];
+                    if (members.Length > 1 && members.Any(member => member.ViaDirectoryLink)
+                        && !(_identityProvider.GetLinkCount(members[0].Path) >= members.Length))
+                    {
+                        ObservedPath[] direct = [.. members.Where(member => !member.ViaDirectoryLink)];
+                        members = direct.Length > 0 ? direct : [members.MinBy(member => member.Path, FontPathComparison.Comparer)!];
+                    }
+
                     var canonical = members
                         .OrderByDescending(member => (member.Policy & FontDirectoryPolicy.Preferred) != 0)
+                        .ThenBy(member => member.ViaDirectoryLink)
                         .ThenBy(member => member.Path, FontPathComparison.Comparer)
                         .First();
                     var combinedPolicy = members.Aggregate(FontDirectoryPolicy.None, (current, member) => current | member.Policy);
                     string[] aliases = [.. members.Where(member => member.Path != canonical.Path).Select(member => member.Path).OrderBy(path => path, FontPathComparison.Comparer)];
-                    return new ObservedFile(canonical.Path, canonical.PhysicalIdentity, canonical.LinkKind, combinedPolicy, aliases);
+                    return new ObservedFile(canonical.Path, canonical.PhysicalIdentity, canonical.LinkKind, combinedPolicy, aliases, canonical.IdentityError);
                 })
                 .OrderBy(file => file.Path, FontPathComparison.Comparer)
         ];
@@ -588,17 +1133,29 @@ public sealed class FontInventoryScanner : IDisposable
 
     private static string NormalizePath(string path) => FontPathComparison.Key(Path.GetFullPath(path));
 
+    private sealed record Observation(
+        IReadOnlyList<FontFileRecord> Records, int ReusedCount, int VerifiedCount, IReadOnlyList<string> CarriedPaths, IReadOnlyList<string> VanishedLinks);
+
+    private sealed record Discovery(ObservedFile[] Files, IReadOnlyList<string> InaccessibleDirectories, IReadOnlyList<string> VanishedLinks);
+
+    private sealed record Listing(List<DiscoveredPath> Files, List<string> Inaccessible, List<string> VanishedLinks);
+
+    private sealed record DiscoveredPath(string Path, bool ViaDirectoryLink);
+
     private sealed record ObservedPath(
         string Path,
         string GroupingIdentity,
         string PhysicalIdentity,
         FontLinkKind LinkKind,
-        FontDirectoryPolicy Policy);
+        FontDirectoryPolicy Policy,
+        bool ViaDirectoryLink,
+        string? IdentityError);
 
     private sealed record ObservedFile(
         string Path,
         string PhysicalIdentity,
         FontLinkKind LinkKind,
         FontDirectoryPolicy Policy,
-        IReadOnlyList<string> Aliases);
+        IReadOnlyList<string> Aliases,
+        string? IdentityError);
 }

@@ -5,11 +5,13 @@ using Jellyfin.Plugin.AssSubsetter.Fonts.Api;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 using Jellyfin.Plugin.AssSubsetter.Services;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Persistence;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Abstractions;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Mvc.Routing;
@@ -288,12 +290,194 @@ public sealed class FontManagementControllerTests
         Assert.IsType<NotFoundResult>((await controller.GetRenameDirectoriesAsync(other.Id, CancellationToken.None)).Result);
     }
 
-    private static FontManagementController CreateController(InMemoryFontRepository repository, IFontOperationRequestDispatcher taskManager, IFontRestoreRequestDispatcher? restoreDispatcher = null, Func<FontNamingRules>? rules = null, FontRenameCandidateRefreshQueue? queue = null)
+    [Fact]
+    public async Task QueueSelectedQuarantineAsync_ShouldRejectFilesThatAreAlreadyQuarantinedOrQueued()
+    {
+        var repository = new InMemoryFontRepository();
+        var batchId = await SeedCurrentAnalysisAsync(repository, [3, 5, 7, 9]);
+        await SeedQuarantineBatchAsync(repository, 3, QuarantineItemStatus.Quarantined, DateTimeOffset.UnixEpoch);
+        await SeedQuarantineBatchAsync(repository, 5, QuarantineItemStatus.Restored, DateTimeOffset.UnixEpoch);
+        // A failed restore keeps its quarantine copy.
+        await SeedQuarantineBatchAsync(repository, 7, QuarantineItemStatus.DestinationOccupied, DateTimeOffset.UnixEpoch);
+        var controller = CreateController(repository, Mock.Of<IFontOperationRequestDispatcher>());
+        Task<ActionResult<OperationRequestDto>> QueueAsync(long fileId, string key)
+            => controller.QueueSelectedQuarantineAsync(new QueueSelectedQuarantineRequest(batchId, [fileId], key), CancellationToken.None);
+
+        var quarantined = await QueueAsync(3, "again-3");
+        var failedRestore = await QueueAsync(7, "again-7");
+        var restored = GetAccepted(await QueueAsync(5, "again-5"));
+        var first = GetAccepted(await QueueAsync(9, "first-9"));
+        var doubleClick = await QueueAsync(9, "second-9");
+        var retry = GetAccepted(await QueueAsync(9, "first-9"));
+
+        Assert.Equal([3L], AssertActiveConflict(quarantined));
+        Assert.Equal([7L], AssertActiveConflict(failedRestore));
+        Assert.Equal([9L], AssertActiveConflict(doubleClick));
+        Assert.Equal(first.Id, retry.Id);
+        Assert.Equal([restored.Id, first.Id], repository.OperationRequests.Where(request => request.AnalysisBatchId == batchId).Select(request => request.Id));
+    }
+
+    [Fact]
+    public async Task QueueAllVerifiedQuarantineAsync_ShouldSkipActiveFilesRejectWhenNoneRemainAndKeepRetries()
+    {
+        var repository = new InMemoryFontRepository();
+        var batchId = await SeedCurrentAnalysisAsync(repository, [3, 9]);
+        await SeedQuarantineBatchAsync(repository, 3, QuarantineItemStatus.Quarantined, DateTimeOffset.UnixEpoch);
+        var controller = CreateController(repository, Mock.Of<IFontOperationRequestDispatcher>());
+        Task<ActionResult<OperationRequestDto>> QueueAsync(string key)
+            => controller.QueueAllVerifiedQuarantineAsync(new QueueAllVerifiedQuarantineRequest(batchId, true, key), CancellationToken.None);
+
+        var first = GetAccepted(await QueueAsync("all-first"));
+        var second = await QueueAsync("all-second");
+        var retry = GetAccepted(await QueueAsync("all-first"));
+
+        var persisted = Assert.Single(repository.OperationRequests, request => request.Id == first.Id);
+        using var payload = JsonDocument.Parse(persisted.RequestJson);
+        Assert.Equal([9L], payload.RootElement.GetProperty("selectedFileIds").EnumerateArray().Select(value => value.GetInt64()));
+        Assert.Equal([3L, 9L], AssertActiveConflict(second));
+        Assert.Equal(first.Id, retry.Id);
+        Assert.Equal(0, (await new FontManagementQuery(repository).GetOverviewAsync(CancellationToken.None)).EligibleQuarantineCount);
+    }
+
+    [Fact]
+    public async Task QueueQuarantine_ShouldReadOnlyCandidateFilesInsteadOfTheWholeAnalysis()
+    {
+        var repository = new InMemoryFontRepository();
+        var batchId = await SeedCurrentAnalysisAsync(repository, [3, 9]);
+        repository.ThrowOnFullAnalysisReads = true;
+        var controller = CreateController(repository, Mock.Of<IFontOperationRequestDispatcher>());
+
+        GetAccepted(await controller.QueueSelectedQuarantineAsync(new QueueSelectedQuarantineRequest(batchId, [3], "targeted-selected"), CancellationToken.None));
+        GetAccepted(await controller.QueueAllVerifiedQuarantineAsync(new QueueAllVerifiedQuarantineRequest(batchId, true, "targeted-all"), CancellationToken.None));
+        var unknown = await controller.QueueSelectedQuarantineAsync(new QueueSelectedQuarantineRequest(batchId, [4], "targeted-unknown"), CancellationToken.None);
+
+        Assert.IsType<ConflictObjectResult>(unknown.Result);
+        Assert.Equal(2, repository.OperationRequests.Count);
+    }
+
+    [Fact]
+    public async Task IdentifierRoutes_ShouldAnswerNotFoundOrBadRequestForNonPositiveIdentifiersWithoutReadingTheDatabase()
+    {
+        // A strict reader fails the test if any of these requests reach the database, which rejects such identifiers.
+        var reader = new Mock<IFontManagementReader>(MockBehavior.Strict);
+        var controller = CreateController(new InMemoryFontRepository(), Mock.Of<IFontOperationRequestDispatcher>(), reader: reader.Object);
+
+        var export = await controller.ExportAsync(0, CancellationToken.None);
+        var negativeExport = await controller.ExportAsync(-4, CancellationToken.None);
+        var group = await controller.GetGroupDetailAsync(0, 3, CancellationToken.None);
+        var groupId = await controller.GetGroupDetailAsync(3, 0, CancellationToken.None);
+        var operation = await controller.GetOperationAsync(0, CancellationToken.None);
+
+        Assert.Equal("invalid-analysis-batch", ReadCode(Assert.IsType<BadRequestObjectResult>(export).Value));
+        Assert.IsType<BadRequestObjectResult>(negativeExport);
+        Assert.IsType<NotFoundResult>(group.Result);
+        Assert.IsType<NotFoundResult>(groupId.Result);
+        Assert.IsType<NotFoundResult>(operation.Result);
+    }
+
+    [Fact]
+    public async Task ExportAsync_ShouldStreamTheReportAsAJsonAttachment()
+    {
+        var repository = new InMemoryFontRepository();
+        var batchId = await SeedCurrentAnalysisAsync(repository, [3]);
+        var controller = CreateController(repository, Mock.Of<IFontOperationRequestDispatcher>());
+        var http = new DefaultHttpContext();
+        using var body = new MemoryStream();
+        http.Response.Body = body;
+
+        var result = await controller.ExportAsync(batchId, CancellationToken.None);
+        Assert.IsNotType<FileContentResult>(result);
+        await result.ExecuteResultAsync(new ActionContext(http, new RouteData(), new ActionDescriptor()));
+
+        var batch = await repository.GetAnalysisBatchAsync(batchId, CancellationToken.None);
+        Assert.Equal(JsonSerializer.Serialize(batch), System.Text.Encoding.UTF8.GetString(body.ToArray()));
+        Assert.Equal("application/json", http.Response.ContentType);
+        Assert.StartsWith("attachment", http.Response.Headers.ContentDisposition.ToString(), StringComparison.Ordinal);
+        Assert.Contains($"font-analysis-{batchId}.json", http.Response.Headers.ContentDisposition.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task QueueAnalyzeAsync_ShouldJoinAWaitingAnalysisAndQueueOneFollowUpBehindARunningOne()
+    {
+        var repository = new InMemoryFontRepository();
+        var dispatcher = new Mock<IFontOperationRequestDispatcher>();
+        var controller = CreateController(repository, dispatcher.Object);
+        Task<ActionResult<OperationRequestDto>> AnalyzeAsync(string key) => controller.QueueAnalyzeAsync(new QueueTaskRequest(key), CancellationToken.None);
+
+        var first = GetAccepted(await AnalyzeAsync("analyze-first"));
+        var second = GetAccepted(await AnalyzeAsync("analyze-second"));
+        var claimed = await repository.ClaimNextOperationAsync(FontOperationKind.Analyze, CancellationToken.None);
+        var whileRunning = GetAccepted(await AnalyzeAsync("analyze-third"));
+        var againWhileRunning = GetAccepted(await AnalyzeAsync("analyze-fourth"));
+        await repository.UpdateOperationAsync(claimed! with { Status = OperationRequestStatus.Complete, CompletedUtc = DateTimeOffset.UtcNow }, CancellationToken.None);
+        var afterwards = GetAccepted(await AnalyzeAsync("analyze-fifth"));
+        var purge = GetAccepted(await controller.QueuePurgeAsync(new QueueTaskRequest("purge-first"), CancellationToken.None));
+        var otherPurge = GetAccepted(await controller.QueuePurgeAsync(new QueueTaskRequest("purge-second"), CancellationToken.None));
+
+        Assert.Equal(first.Id, second.Id);
+        Assert.NotEqual(first.Id, whileRunning.Id);
+        Assert.Equal(OperationRequestStatus.Pending, whileRunning.Status);
+        Assert.Equal(whileRunning.Id, againWhileRunning.Id);
+        Assert.Equal(whileRunning.Id, afterwards.Id);
+        Assert.NotEqual(purge.Id, otherPurge.Id);
+        Assert.Equal(2, repository.OperationRequests.Count(request => request.Kind == FontOperationKind.Analyze));
+        dispatcher.Verify(item => item.Signal(), Times.Exactly(7));
+    }
+
+    [Fact]
+    public async Task GetActiveOperationsAsync_ShouldListPendingAndRunningOperationsNewestFirst()
+    {
+        var repository = new InMemoryFontRepository();
+        var controller = CreateController(repository, Mock.Of<IFontOperationRequestDispatcher>());
+        var running = GetAccepted(await controller.QueuePurgeAsync(new QueueTaskRequest("active-running"), CancellationToken.None));
+        await repository.ClaimNextOperationAsync(FontOperationKind.Purge, CancellationToken.None);
+        var done = GetAccepted(await controller.QueueRebuildDerivedDataAsync(new QueueTaskRequest("active-done"), CancellationToken.None));
+        await repository.UpdateOperationAsync(repository.OperationRequests.Single(request => request.Id == done.Id) with { Status = OperationRequestStatus.Complete }, CancellationToken.None);
+        var pending = GetAccepted(await controller.QueueAnalyzeAsync(new QueueTaskRequest("active-pending"), CancellationToken.None));
+        for (var index = 0; index < FontManagementController.MaximumActiveOperations; index++)
+        {
+            await repository.CreateOperationRequestAsync(new OperationRequest { Kind = FontOperationKind.Purge, Status = OperationRequestStatus.Complete, IdempotencyKey = "old-" + index, RequestJson = "{}", CreatedUtc = DateTimeOffset.UnixEpoch }, CancellationToken.None);
+        }
+
+        var active = await controller.GetActiveOperationsAsync(CancellationToken.None);
+
+        Assert.Equal([pending.Id, running.Id], active.Select(operation => operation.Id));
+        Assert.Equal([OperationRequestStatus.Pending, OperationRequestStatus.Running], active.Select(operation => operation.Status));
+    }
+
+    [Fact]
+    public void Constructor_ShouldRejectAMissingCandidateRefreshQueue()
+    {
+        var repository = new InMemoryFontRepository();
+        var controller = CreateController(repository, Mock.Of<IFontOperationRequestDispatcher>());
+        var candidates = new FontRenameCandidateService(repository, new FontRenamePlanner(new PhysicalFontRenameDirectoryOperations()), () => new(FontNamingRules.DefaultFileNameTemplate, "", false), () => new FontDirectoryPolicyResolver(Path.GetTempPath(), null, null, false), TimeProvider.System, new PhysicalQuarantineFileSystem(), new PhysicalFontRenameDirectoryOperations(), new FontMaintenanceCoordinator());
+
+        Assert.NotNull(controller);
+        Assert.Equal("candidateRefreshQueue", Assert.Throws<ArgumentNullException>(() => new FontManagementController(
+            new FontManagementQuery(repository), new FontOperationRequestStore(repository, TimeProvider.System), repository,
+            Mock.Of<IFontOperationRequestDispatcher>(), Mock.Of<IFontRestoreRequestDispatcher>(), candidates, null!)).ParamName);
+    }
+
+    private static long[] AssertActiveConflict(ActionResult<OperationRequestDto> result)
+    {
+        var value = Assert.IsType<ConflictObjectResult>(result.Result).Value;
+        Assert.Equal("quarantine-already-active", ReadCode(value));
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(value));
+        return [.. json.RootElement.GetProperty("fileIds").EnumerateArray().Select(id => id.GetInt64())];
+    }
+
+    private static string? ReadCode(object? value)
+    {
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(value));
+        return json.RootElement.TryGetProperty("code", out var code) ? code.GetString() : null;
+    }
+
+    private static FontManagementController CreateController(InMemoryFontRepository repository, IFontOperationRequestDispatcher taskManager, IFontRestoreRequestDispatcher? restoreDispatcher = null, Func<FontNamingRules>? rules = null, FontRenameCandidateRefreshQueue? queue = null, IFontManagementReader? reader = null)
     {
         var requestStore = new FontOperationRequestStore(repository, TimeProvider.System);
         var candidates = new FontRenameCandidateService(repository, new FontRenamePlanner(new PhysicalFontRenameDirectoryOperations()), () => rules?.Invoke() ?? new(FontNamingRules.DefaultFileNameTemplate, "", false), () => new FontDirectoryPolicyResolver(Path.GetTempPath(), null, null, false), TimeProvider.System, new PhysicalQuarantineFileSystem(), new PhysicalFontRenameDirectoryOperations(), new FontMaintenanceCoordinator());
         var refreshQueue = queue ?? new FontRenameCandidateRefreshQueue(repository, () => rules?.Invoke() ?? new(FontNamingRules.DefaultFileNameTemplate, "", false), candidates.ReadRequirements, TimeProvider.System);
-        return new FontManagementController(new FontManagementQuery(repository), requestStore, repository, taskManager, restoreDispatcher ?? Mock.Of<IFontRestoreRequestDispatcher>(), candidates, refreshQueue);
+        return new FontManagementController(new FontManagementQuery(reader ?? repository), requestStore, reader ?? repository, taskManager, restoreDispatcher ?? Mock.Of<IFontRestoreRequestDispatcher>(), candidates, refreshQueue);
     }
 
     private static OperationRequestDto GetAccepted(ActionResult<OperationRequestDto> result)
@@ -364,7 +548,7 @@ public sealed class FontManagementControllerTests
         return batch.Id;
     }
 
-    private static async Task<MaintenanceBatch> SeedQuarantineBatchAsync(InMemoryFontRepository repository, long fileId)
+    private static async Task<MaintenanceBatch> SeedQuarantineBatchAsync(InMemoryFontRepository repository, long fileId, QuarantineItemStatus status = QuarantineItemStatus.Pending, DateTimeOffset? quarantinedUtc = null)
     {
         var operation = await repository.CreateOperationRequestAsync(new OperationRequest
         {
@@ -389,7 +573,9 @@ public sealed class FontManagementControllerTests
                     SourcePath = "source.ttf",
                     StagingPath = "staging.ttf",
                     QuarantinePath = "quarantine.ttf",
-                    Sha256 = new byte[] { 1 }
+                    Sha256 = new byte[] { 1 },
+                    Status = status,
+                    QuarantinedUtc = quarantinedUtc
                 }
             ]
         }, CancellationToken.None);

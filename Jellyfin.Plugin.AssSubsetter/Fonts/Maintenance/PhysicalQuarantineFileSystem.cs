@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
@@ -20,12 +22,23 @@ public sealed class PhysicalQuarantineFileSystem : IQuarantineFileSystem
     /// <returns><see langword="true"/> when the file exists.</returns>
     public bool FileExists(string path) => File.Exists(path);
 
-    /// <summary>Checks whether both paths resolve under the same mounted drive root.</summary>
+    /// <summary>Checks whether an exact directory path exists.</summary>
+    /// <param name="path">The exact directory path.</param>
+    /// <returns><see langword="true"/> when the directory exists.</returns>
+    public bool DirectoryExists(string path) => Directory.Exists(path);
+
+    /// <summary>Checks whether both paths resolve under the same mounted volume.</summary>
     /// <param name="sourcePath">The source path.</param>
     /// <param name="destinationPath">The destination path.</param>
-    /// <returns><see langword="true"/> when both paths share the same mounted drive root.</returns>
+    /// <returns><see langword="true"/> when both paths share the same mounted volume.</returns>
+    /// <remarks>
+    ///     On Windows the volume mount point comes from the system, so UNC shares and folders mounted inside a drive count as
+    ///     their own volumes; drive letters alone would miss both.
+    /// </remarks>
     public bool IsSameVolume(string sourcePath, string destinationPath)
-        => string.Equals(FindDrive(sourcePath).Name, FindDrive(destinationPath).Name, FontPathComparison.Comparison);
+        => OperatingSystem.IsWindows()
+            ? string.Equals(GetWindowsVolumePath(sourcePath), GetWindowsVolumePath(destinationPath), StringComparison.OrdinalIgnoreCase)
+            : string.Equals(FindDrive(sourcePath).Name, FindDrive(destinationPath).Name, FontPathComparison.Comparison);
 
     /// <summary>Checks every existing path component for filesystem redirection.</summary>
     /// <param name="path">The exact path whose existing ancestors are inspected.</param>
@@ -66,7 +79,7 @@ public sealed class PhysicalQuarantineFileSystem : IQuarantineFileSystem
     public Task<long> GetAvailableSpaceAsync(string destinationPath, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return Task.FromResult(FindDrive(destinationPath).AvailableFreeSpace);
+        return Task.FromResult(OperatingSystem.IsWindows() ? GetWindowsAvailableSpace(destinationPath) : FindDrive(destinationPath).AvailableFreeSpace);
     }
 
     /// <summary>Creates a generated batch-local directory.</summary>
@@ -204,6 +217,66 @@ public sealed class PhysicalQuarantineFileSystem : IQuarantineFileSystem
         File.Delete(path);
         return Task.CompletedTask;
     }
+
+    /// <summary>Deletes a plugin-owned quarantine or staging copy, clearing a read-only attribute it carried over on Windows.</summary>
+    /// <param name="path">The exact path of the owned copy.</param>
+    /// <param name="cancellationToken">A token that cancels before deletion.</param>
+    /// <returns>A completed task.</returns>
+    public Task DeleteOwnedCopyAsync(string path, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        // Windows refuses to delete a read-only file, and a same-volume move keeps the attribute of the user's file.
+        // Elsewhere deletion depends on the directory's permissions, not the file's.
+        if (OperatingSystem.IsWindows() && File.Exists(path))
+        {
+            var attributes = File.GetAttributes(path);
+            if ((attributes & FileAttributes.ReadOnly) != 0)
+            {
+                File.SetAttributes(path, attributes & ~FileAttributes.ReadOnly);
+            }
+        }
+
+        File.Delete(path);
+        return Task.CompletedTask;
+    }
+
+    private static string GetWindowsVolumePath(string path)
+    {
+        var fullPath = Path.GetFullPath(path);
+        var buffer = new char[Math.Max(fullPath.Length + 2, 261)];
+        if (!GetVolumePathName(fullPath, buffer, (uint)buffer.Length))
+        {
+            throw new IOException($"No mounted volume contains path '{fullPath}'.", new Win32Exception(Marshal.GetLastPInvokeError()));
+        }
+
+        return new string(buffer, 0, Array.IndexOf(buffer, '\0'));
+    }
+
+    private static long GetWindowsAvailableSpace(string path)
+    {
+        // The query needs an existing directory; a generated destination may not exist yet.
+        var directory = Path.GetFullPath(path);
+        while (!Directory.Exists(directory))
+        {
+            directory = Path.GetDirectoryName(directory)
+                ?? throw new IOException($"No existing directory contains path '{path}'.");
+        }
+
+        if (!GetDiskFreeSpaceEx(directory, out var available, out _, out _))
+        {
+            throw new IOException($"Free space for '{directory}' is unavailable.", new Win32Exception(Marshal.GetLastPInvokeError()));
+        }
+
+        return checked((long)available);
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "GetVolumePathNameW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetVolumePathName(string fileName, [Out] char[] volumePathName, uint bufferLength);
+
+    [DllImport("kernel32.dll", EntryPoint = "GetDiskFreeSpaceExW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetDiskFreeSpaceEx(string directoryName, out ulong freeBytesAvailable, out ulong totalNumberOfBytes, out ulong totalNumberOfFreeBytes);
 
     private static DriveInfo FindDrive(string path)
     {

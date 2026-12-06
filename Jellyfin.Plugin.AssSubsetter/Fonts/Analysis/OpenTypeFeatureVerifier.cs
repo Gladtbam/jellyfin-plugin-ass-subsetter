@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
@@ -13,7 +14,15 @@ internal static class OpenTypeFeatureVerifier
     private static readonly string[] _colorTags = ["COLR", "CPAL", "CBDT", "CBLC", "sbix", "SVG ", "EBDT", "EBLC"];
     private static readonly string[] _variationTags = ["fvar", "gvar", "CFF2", "avar", "HVAR", "VVAR", "MVAR", "STAT", "cvar"];
 
-    internal static FontVerificationStatus VerifyLayout(OpenTypeFace face)
+    /// <summary>
+    /// Validates every layout table HarfBuzz uses while libass shapes text (GDEF, GSUB, GPOS, kern) plus BASE and JSTF.
+    /// MATH and the Apple 'morx' and 'kerx' tables are not parsed and leave the result unknown.
+    /// </summary>
+    /// <param name="face">The parsed face.</param>
+    /// <param name="data">The complete font file, used to confirm HarfBuzz loads the same lookups; optional.</param>
+    /// <param name="cancellationToken">Cancels validation.</param>
+    /// <returns>The validation status.</returns>
+    internal static FontVerificationStatus VerifyLayout(OpenTypeFace face, byte[]? data = null, CancellationToken cancellationToken = default)
     {
         string[] present = [.. _layoutTags.Where(tag => Has(face, tag))];
         if (present.Length == 0)
@@ -21,29 +30,80 @@ internal static class OpenTypeFeatureVerifier
             return FontVerificationStatus.NotApplicable;
         }
 
-        var result = FontVerificationStatus.Passed;
         var glyphCount = GlyphCount(face);
+        if (glyphCount <= 0)
+        {
+            return FontVerificationStatus.Failed;
+        }
+
+        var glyphDefinitions = OpenTypeGlyphDefinitionSummary.Absent;
+        var statuses = new List<FontVerificationStatus>();
+        if (Has(face, "GDEF"))
+        {
+            statuses.Add(OpenTypeLayoutValidator.ValidateGlyphDefinitions(Get(face, "GDEF").Data, glyphCount, out glyphDefinitions, cancellationToken));
+        }
+
+        var lookupCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var tag in present)
         {
-            if (tag is not "GSUB" and not "GPOS")
+            switch (tag)
             {
-                result = FontVerificationStatus.Unknown;
-                continue;
-            }
-
-            var tableResult = ValidateLayoutTable(Get(face, tag).Data.Span, tag == "GSUB", glyphCount);
-            if (tableResult == FontVerificationStatus.Failed)
-            {
-                return FontVerificationStatus.Failed;
-            }
-
-            if (tableResult == FontVerificationStatus.Unknown)
-            {
-                result = FontVerificationStatus.Unknown;
+                case "GDEF":
+                    continue;
+                case "GSUB":
+                case "GPOS":
+                    statuses.Add(OpenTypeLayoutValidator.ValidateLookupTable(Get(face, tag).Data, tag == "GSUB", glyphCount, glyphDefinitions, out var lookups, cancellationToken));
+                    lookupCounts[tag] = lookups;
+                    break;
+                case "kern":
+                    statuses.Add(OpenTypeLayoutValidator.ValidateKerning(Get(face, tag).Data, glyphCount, cancellationToken));
+                    break;
+                case "BASE":
+                    statuses.Add(OpenTypeLayoutValidator.ValidateBaseline(Get(face, tag).Data, glyphCount, cancellationToken));
+                    break;
+                case "JSTF":
+                    // JstfModList entries index the GSUB and GPOS lookup lists, so JSTF is read after both.
+                    continue;
+                default:
+                    statuses.Add(FontVerificationStatus.Unknown);
+                    break;
             }
         }
 
-        return result;
+        if (Has(face, "JSTF"))
+        {
+            statuses.Add(OpenTypeLayoutValidator.ValidateJustification(
+                Get(face, "JSTF").Data,
+                glyphCount,
+                lookupCounts.GetValueOrDefault("GSUB"),
+                lookupCounts.GetValueOrDefault("GPOS"),
+                glyphDefinitions,
+                cancellationToken));
+        }
+
+        if (statuses.Contains(FontVerificationStatus.Failed))
+        {
+            return FontVerificationStatus.Failed;
+        }
+
+        var result = statuses.Contains(FontVerificationStatus.Unknown) ? FontVerificationStatus.Unknown : FontVerificationStatus.Passed;
+        if (result != FontVerificationStatus.Passed || data is null)
+        {
+            return result;
+        }
+
+        // HarfBuzz drops a whole table it rejects or blocklists. Withhold credit when it does not load what was
+        // validated, because libass would then shape with different layout data.
+        var loaded = HarfBuzzLayoutProbe.Read(data, face.FaceIndex);
+        if (loaded is null
+            || (lookupCounts.TryGetValue("GSUB", out var substitutions) && substitutions != loaded.SubstitutionLookupCount)
+            || (lookupCounts.TryGetValue("GPOS", out var positionings) && positionings != loaded.PositioningLookupCount)
+            || (glyphDefinitions.HasGlyphClasses && !loaded.HasGlyphClasses))
+        {
+            return FontVerificationStatus.Unknown;
+        }
+
+        return FontVerificationStatus.Passed;
     }
 
     internal static FontVerificationStatus VerifyColor(OpenTypeFace face)
@@ -200,353 +260,6 @@ internal static class OpenTypeFeatureVerifier
         // A nonempty glyph variation record also contains packed point and delta
         // streams. The header check above does not establish that those decode.
         return previous == 0 ? FontVerificationStatus.Passed : FontVerificationStatus.Unknown;
-    }
-
-    private static FontVerificationStatus ValidateLayoutTable(ReadOnlySpan<byte> table, bool substitution, int glyphCount)
-    {
-        var extensionType = substitution ? 7 : 9;
-        if (table.Length < 10 || Read32(table, 0) is not 0x00010000 and not 0x00010001)
-        {
-            return FontVerificationStatus.Failed;
-        }
-
-        var hasUnverifiedContent = table.Length >= 14 && Read32(table, 0) == 0x00010001 && Read32(table, 10) != 0;
-        if (Read32(table, 0) == 0x00010001
-            && (table.Length < 14
-                || !TryReadOffset(table, 10, out var variationsOffset)
-                || (variationsOffset != 0 && !Fits(table, variationsOffset, 4))))
-        {
-            return FontVerificationStatus.Failed;
-        }
-
-        int scriptOffset = Read16(table, 4);
-        int featureOffset = Read16(table, 6);
-        int lookupOffset = Read16(table, 8);
-        if (!Fits(table, scriptOffset, 2) || !Fits(table, featureOffset, 2) || !Fits(table, lookupOffset, 2))
-        {
-            return FontVerificationStatus.Failed;
-        }
-
-        int scriptCount = Read16(table, scriptOffset);
-        int featureCount = Read16(table, featureOffset);
-        int lookupCount = Read16(table, lookupOffset);
-        if (!Fits(table, scriptOffset + 2, scriptCount * 6)
-            || !Fits(table, featureOffset + 2, featureCount * 6)
-            || !Fits(table, lookupOffset + 2, lookupCount * 2))
-        {
-            return FontVerificationStatus.Failed;
-        }
-
-        for (var index = 0; index < scriptCount; index++)
-        {
-            var script = scriptOffset + Read16(table, scriptOffset + 2 + (index * 6) + 4);
-            if (!Fits(table, script, 4))
-            {
-                return FontVerificationStatus.Failed;
-            }
-
-            int languageCount = Read16(table, script + 2);
-            if (!Fits(table, script + 4, languageCount * 6))
-            {
-                return FontVerificationStatus.Failed;
-            }
-
-            int defaultLanguage = Read16(table, script);
-            if (defaultLanguage != 0 && !ValidateLanguage(table, script + defaultLanguage, featureCount))
-            {
-                return FontVerificationStatus.Failed;
-            }
-
-            for (var language = 0; language < languageCount; language++)
-            {
-                if (!ValidateLanguage(table, script + Read16(table, script + 4 + (language * 6) + 4), featureCount))
-                {
-                    return FontVerificationStatus.Failed;
-                }
-            }
-        }
-
-        for (var index = 0; index < featureCount; index++)
-        {
-            var feature = featureOffset + Read16(table, featureOffset + 2 + (index * 6) + 4);
-            if (!Fits(table, feature, 4))
-            {
-                return FontVerificationStatus.Failed;
-            }
-
-            int count = Read16(table, feature + 2);
-            if (!Fits(table, feature + 4, count * 2))
-            {
-                return FontVerificationStatus.Failed;
-            }
-
-            for (var lookup = 0; lookup < count; lookup++)
-            {
-                if (Read16(table, feature + 4 + (lookup * 2)) >= lookupCount)
-                {
-                    return FontVerificationStatus.Failed;
-                }
-            }
-        }
-
-        for (var index = 0; index < lookupCount; index++)
-        {
-            var lookup = lookupOffset + Read16(table, lookupOffset + 2 + (index * 2));
-            if (!Fits(table, lookup, 6))
-            {
-                return FontVerificationStatus.Failed;
-            }
-
-            int type = Read16(table, lookup);
-            int lookupFlags = Read16(table, lookup + 2);
-            int subtableCount = Read16(table, lookup + 4);
-            if (type == 0 || type > extensionType || !Fits(table, lookup + 6, subtableCount * 2))
-            {
-                return FontVerificationStatus.Failed;
-            }
-
-            if ((lookupFlags & 0x00E0) != 0
-                || ((lookupFlags & 0x0010) != 0 && !Fits(table, lookup + 6 + (subtableCount * 2), 2)))
-            {
-                return FontVerificationStatus.Failed;
-            }
-
-            if ((lookupFlags & 0xFF10) != 0)
-            {
-                // Mark attachment classes and filtering sets refer to GDEF data.
-                hasUnverifiedContent = true;
-            }
-
-            for (var subtableIndex = 0; subtableIndex < subtableCount; subtableIndex++)
-            {
-                int relativeOffset = Read16(table, lookup + 6 + (subtableIndex * 2));
-                var minimumOffset = 6 + (subtableCount * 2) + ((lookupFlags & 0x0010) != 0 ? 2 : 0);
-                var subtable = lookup + relativeOffset;
-                if (relativeOffset < minimumOffset || !Fits(table, subtable, type == extensionType ? 8 : 2))
-                {
-                    return FontVerificationStatus.Failed;
-                }
-
-                if (type == extensionType && (Read16(table, subtable) != 1
-                    || !TryReadOffset(table, subtable + 4, out var extensionOffset)
-                    || extensionOffset < 8
-                    || (long)subtable + extensionOffset > int.MaxValue
-                    || !Fits(table, subtable + extensionOffset, 2)))
-                {
-                    return FontVerificationStatus.Failed;
-                }
-
-                // All other lookup kinds, including extension lookups, need their own
-                // subtable parser before they can earn the completeness score.
-                if (type != 1 || glyphCount <= 0)
-                {
-                    hasUnverifiedContent = true;
-                    continue;
-                }
-
-                var subtableResult = substitution
-                    ? ValidateSingleSubstitution(table, subtable, glyphCount)
-                    : ValidateSinglePositioning(table, subtable, glyphCount);
-                if (subtableResult == FontVerificationStatus.Failed)
-                {
-                    return FontVerificationStatus.Failed;
-                }
-
-                if (subtableResult == FontVerificationStatus.Unknown)
-                {
-                    hasUnverifiedContent = true;
-                }
-            }
-        }
-
-        return hasUnverifiedContent ? FontVerificationStatus.Unknown : FontVerificationStatus.Passed;
-    }
-
-    private static FontVerificationStatus ValidateSingleSubstitution(ReadOnlySpan<byte> table, int offset, int glyphCount)
-    {
-        if (!Fits(table, offset, 6))
-        {
-            return FontVerificationStatus.Failed;
-        }
-
-        int format = Read16(table, offset);
-        int coverageOffset = Read16(table, offset + 2);
-        if (coverageOffset < (format == 2 ? 6 + (Read16(table, offset + 4) * 2) : 6)
-            || !Fits(table, offset + coverageOffset, 4))
-        {
-            return FontVerificationStatus.Failed;
-        }
-
-        var glyphs = ReadCoverage(table, offset + coverageOffset, glyphCount);
-        if (glyphs is null)
-        {
-            return FontVerificationStatus.Failed;
-        }
-
-        if (format == 1)
-        {
-            int delta = unchecked((short)Read16(table, offset + 4));
-            return glyphs.All(glyph => ((glyph + delta) & 0xFFFF) < glyphCount)
-                ? FontVerificationStatus.Passed
-                : FontVerificationStatus.Failed;
-        }
-
-        if (format != 2)
-        {
-            return FontVerificationStatus.Failed;
-        }
-
-        int count = Read16(table, offset + 4);
-        if (count != glyphs.Count || !Fits(table, offset + 6, count * 2))
-        {
-            return FontVerificationStatus.Failed;
-        }
-
-        for (var index = 0; index < count; index++)
-        {
-            if (Read16(table, offset + 6 + (index * 2)) >= glyphCount)
-            {
-                return FontVerificationStatus.Failed;
-            }
-        }
-
-        return FontVerificationStatus.Passed;
-    }
-
-    private static FontVerificationStatus ValidateSinglePositioning(ReadOnlySpan<byte> table, int offset, int glyphCount)
-    {
-        if (!Fits(table, offset, 6))
-        {
-            return FontVerificationStatus.Failed;
-        }
-
-        int format = Read16(table, offset);
-        int coverageOffset = Read16(table, offset + 2);
-        int valueFormat = Read16(table, offset + 4);
-        var valueSize = System.Numerics.BitOperations.PopCount((uint)(valueFormat & 0xF)) * 2;
-        var headerSize = format == 1 ? 6 + valueSize : 8;
-        if (coverageOffset < headerSize || !Fits(table, offset + coverageOffset, 4))
-        {
-            return FontVerificationStatus.Failed;
-        }
-
-        var glyphs = ReadCoverage(table, offset + coverageOffset, glyphCount);
-        if (glyphs is null)
-        {
-            return FontVerificationStatus.Failed;
-        }
-
-        if ((valueFormat & 0xFF00) != 0)
-        {
-            return FontVerificationStatus.Failed;
-        }
-
-        if ((valueFormat & 0xF0) != 0)
-        {
-            return FontVerificationStatus.Unknown;
-        }
-
-        if (format == 1)
-        {
-            return Fits(table, offset + 6, valueSize) ? FontVerificationStatus.Passed : FontVerificationStatus.Failed;
-        }
-
-        if (format != 2)
-        {
-            return FontVerificationStatus.Failed;
-        }
-
-        if (!Fits(table, offset + 6, 2))
-        {
-            return FontVerificationStatus.Failed;
-        }
-
-        int count = Read16(table, offset + 6);
-        if (coverageOffset < 8 + (count * valueSize))
-        {
-            return FontVerificationStatus.Failed;
-        }
-
-        return count == glyphs.Count && Fits(table, offset + 8, count * valueSize)
-            ? FontVerificationStatus.Passed
-            : FontVerificationStatus.Failed;
-    }
-
-    private static List<int>? ReadCoverage(ReadOnlySpan<byte> table, int offset, int glyphCount)
-    {
-        if (!Fits(table, offset, 4))
-        {
-            return null;
-        }
-
-        int format = Read16(table, offset);
-        int count = Read16(table, offset + 2);
-        var glyphs = new List<int>();
-        if (format == 1 && Fits(table, offset + 4, count * 2))
-        {
-            for (var index = 0; index < count; index++)
-            {
-                int glyph = Read16(table, offset + 4 + (index * 2));
-                if (glyph >= glyphCount || (glyphs.Count > 0 && glyph <= glyphs[^1]))
-                {
-                    return null;
-                }
-
-                glyphs.Add(glyph);
-            }
-
-            return glyphs;
-        }
-
-        if (format == 2 && Fits(table, offset + 4, count * 6))
-        {
-            for (var index = 0; index < count; index++)
-            {
-                var record = offset + 4 + (index * 6);
-                int start = Read16(table, record);
-                int end = Read16(table, record + 2);
-                int coverageIndex = Read16(table, record + 4);
-                if (start > end || end >= glyphCount || coverageIndex != glyphs.Count
-                    || (glyphs.Count > 0 && start <= glyphs[^1]))
-                {
-                    return null;
-                }
-
-                for (var glyph = start; glyph <= end; glyph++)
-                {
-                    glyphs.Add(glyph);
-                }
-            }
-
-            return glyphs;
-        }
-
-        return null;
-    }
-
-    private static bool ValidateLanguage(ReadOnlySpan<byte> table, int offset, int featureCount)
-    {
-        if (!Fits(table, offset, 6))
-        {
-            return false;
-        }
-
-        int requiredFeature = Read16(table, offset + 2);
-        int count = Read16(table, offset + 4);
-        if ((requiredFeature != 0xFFFF && requiredFeature >= featureCount) || !Fits(table, offset + 6, count * 2))
-        {
-            return false;
-        }
-
-        for (var index = 0; index < count; index++)
-        {
-            if (Read16(table, offset + 6 + (index * 2)) >= featureCount)
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     private static int GlyphCount(OpenTypeFace face)

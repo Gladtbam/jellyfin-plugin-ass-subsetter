@@ -308,6 +308,85 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
             cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    ///     Queues one analysis after a quarantine or restore moved fonts, so the catalog, the duplicate groups and the
+    ///     quarantine fences catch up without waiting for the next scheduled analysis. It costs one incremental scan, which
+    ///     rereads only changed files, plus one analysis. Nothing is queued when an analysis is already waiting, because that
+    ///     one sees the change too.
+    /// </summary>
+    /// <param name="request">The finished maintenance request.</param>
+    /// <param name="batch">The batch the request left behind.</param>
+    /// <param name="restoredBefore">The selected files the batch had already restored before this request ran.</param>
+    private async Task QueueRefreshAfterFileChangesAsync(OperationRequest request, MaintenanceBatch batch, IReadOnlySet<long> restoredBefore)
+    {
+        var changed = request.Kind switch
+        {
+            FontOperationKind.Quarantine => batch.Items.Any(item => item.Status == QuarantineItemStatus.Quarantined),
+            FontOperationKind.Restore => RestoredSelection(request, batch, restoredBefore),
+            _ => false
+        };
+        if (!changed)
+        {
+            return;
+        }
+
+        try
+        {
+            var refresh = await _requestStore.QueueFollowUpAnalysisAsync(
+                "maintenance-refresh:" + request.Id.ToString(CultureInfo.InvariantCulture),
+                CancellationToken.None).ConfigureAwait(false);
+            if (refresh is not null && _logger.IsEnabled(LogLevel.Information))
+            {
+                _logger.LogInformation(
+                    "[AssSubsetter] Queued a font analysis because {Kind} request {RequestId} moved fonts. AnalysisRequestId: {AnalysisRequestId}.",
+                    request.Kind,
+                    request.Id,
+                    refresh.Id);
+            }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            // The maintenance itself succeeded; the next scheduled analysis catches up instead.
+            _logger.LogWarning(exception, "[AssSubsetter] Could not queue a font analysis after {Kind} request {RequestId} moved fonts.", request.Kind, request.Id);
+        }
+    }
+
+    private static bool RestoredSelection(OperationRequest request, MaintenanceBatch batch, IReadOnlySet<long> restoredBefore)
+    {
+        var payload = JsonSerializer.Deserialize<FontOperationRequestPayload>(request.RequestJson, _jsonOptions);
+        return payload is not null
+            && batch.Items.Any(item => item.Status == QuarantineItemStatus.Restored
+                && payload.SelectedFileIds.Contains(item.FileId)
+                && !restoredBefore.Contains(item.FileId));
+    }
+
+    /// <summary>
+    ///     Reads which selected files a restore request's batch had already restored, so a retry that restores nothing new
+    ///     does not queue an analysis. When the batch cannot be read, nothing counts as restored before and the analysis is
+    ///     queued as it was before this check.
+    /// </summary>
+    private async Task<IReadOnlySet<long>> LoadRestoredBeforeAsync(OperationRequest request, CancellationToken cancellationToken)
+    {
+        if (request.Kind != FontOperationKind.Restore)
+        {
+            return new HashSet<long>();
+        }
+
+        try
+        {
+            var payload = JsonSerializer.Deserialize<FontOperationRequestPayload>(request.RequestJson, _jsonOptions);
+            var batch = payload is null ? null : await _repository.GetMaintenanceBatchAsync(payload.BatchId, cancellationToken).ConfigureAwait(false);
+            return batch is null
+                ? new HashSet<long>()
+                : batch.Items.Where(item => item.Status == QuarantineItemStatus.Restored).Select(item => item.FileId).ToHashSet();
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            _logger.LogWarning(exception, "[AssSubsetter] Could not read restore request {RequestId}'s batch before it ran.", request.Id);
+            return new HashSet<long>();
+        }
+    }
+
     /// <summary>Consumes at most one explicit restore request.</summary>
     /// <param name="cancellationToken">A token that cancels before or during restore.</param>
     /// <returns>The maintenance batch or safe-skip summary.</returns>
@@ -519,6 +598,7 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
         }
 
         var stopwatch = Stopwatch.StartNew();
+        var restoredBefore = await LoadRestoredBeforeAsync(request, cancellationToken).ConfigureAwait(false);
         var batch = await operation(request, cancellationToken).ConfigureAwait(false);
         var logLevel = batch.Status == MaintenanceBatchStatus.Complete ? LogLevel.Information : LogLevel.Warning;
         if (_logger.IsEnabled(logLevel))
@@ -552,6 +632,7 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
             requestStatus == OperationRequestStatus.Failed
                 ? batch.Status == MaintenanceBatchStatus.Running ? "The maintenance batch was interrupted; its durable manifest remains recoverable." : "The maintenance batch failed."
                 : null).ConfigureAwait(false);
+        await QueueRefreshAfterFileChangesAsync(request, batch, restoredBefore).ConfigureAwait(false);
         return new FontTaskExecutionResult(batch.Id, FontTaskExecutionResult.FromBatch(batch.Status), request.Id);
     }
 

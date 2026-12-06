@@ -8,7 +8,10 @@ using Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Api;
 
-/// <summary>Maps one consistent database status page without calculating or accessing files.</summary>
+/// <summary>
+///     Maps one consistent database status page without calculating candidates or reading fonts. Only a page with executable
+///     rows also reads the quarantine manifests, to hold back files that a quarantined copy still depends on.
+/// </summary>
 public sealed class FontRenameStateQuery
 {
     private readonly IFontRenameReader _repository;
@@ -45,7 +48,25 @@ public sealed class FontRenameStateQuery
                 state.GeneratedUtc,
                 state.OperationRequestId,
                 state.Error);
-        var rows = result.Items.Select(row => new RenameStateItemDto(row.Key, row.MaintenanceBatchId, row.OperationRequestId, row.GenerationId, row.FileId, row.CanExecute && current, row.CanRollback, ToDto(row.Item))).ToArray();
+        // A retained replacement backs a quarantined copy that purge and restore verify at its recorded path, so renaming it
+        // is refused. The row says so here instead of letting the administrator select it and have the whole request fail.
+        var retained = current && result.Items.Any(row => row.CanExecute)
+            ? await _candidates.LoadRetainedReplacementPathsAsync(cancellationToken).ConfigureAwait(false)
+            : null;
+        var rows = result.Items.Select(row =>
+        {
+            var item = ToDto(row.Item);
+            var held = row.CanExecute && retained is not null && retained.Contains(row.Item.OldPath);
+            return new RenameStateItemDto(
+                row.Key,
+                row.MaintenanceBatchId,
+                row.OperationRequestId,
+                row.GenerationId,
+                row.FileId,
+                row.CanExecute && current && !held,
+                row.CanRollback,
+                held ? item with { Error = item.Error ?? FontRenameCandidateService.RetainedReplacementReason } : item);
+        }).ToArray();
         var publication = result.Context.Publication;
         var refreshRequirements = _candidates.ReadRequirements();
         var canRefresh = publication is not null
@@ -56,5 +77,5 @@ public sealed class FontRenameStateQuery
     }
 
     internal static RenameItemDto ToDto(RenameItemRecord item)
-        => new(item.FileId, item.OldPath, item.NewPath, Convert.ToHexString(item.Evidence.Sha256.Span), item.SourceRoot, item.NamingEvidence, item.CollisionFingerprint, item.Status, item.Error) { InspectionError = item.Evidence.Error };
+        => new(item.FileId, item.OldPath, item.NewPath, Convert.ToHexStringLower(item.Evidence.Sha256.Span), item.SourceRoot, item.NamingEvidence, item.CollisionFingerprint, item.Status, item.Error) { InspectionError = item.Evidence.Error };
 }

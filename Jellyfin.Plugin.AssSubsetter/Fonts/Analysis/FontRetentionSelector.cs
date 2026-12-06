@@ -72,17 +72,10 @@ public sealed class FontRetentionSelector
         Dictionary<(long Left, long Right), FontRelationRecord> relationsByPair = relations
             .ToDictionary(relation => (relation.LeftFaceId, relation.RightFaceId));
 
-        var newestVersion = files.Values
-            .SelectMany(file => file.Faces)
-            .Select(face => face.Quality.Version)
-            .Where(version => version.HasValue)
-            .Max();
-        var newestModified = files.Count == 0
-            ? DateTimeOffset.MinValue
-            : files.Values.Max(file => file.ModifiedUtc);
+        var newest = NewestByComponent(files.Values, filesByFace, relations);
         var scores = files.Values.ToDictionary(
             file => file.FileId,
-            file => ScoreFile(file, newestVersion, newestModified));
+            file => ScoreFile(file, newest[file.FileId].Version, newest[file.FileId].Modified));
         var automaticNeighbors = BuildAutomaticNeighbors(files, filesByFace, relations);
 
         var potential = files.Values.ToDictionary(
@@ -603,18 +596,25 @@ public sealed class FontRetentionSelector
             reasons);
     }
 
-    internal static IReadOnlyDictionary<long, RetentionScore> ScoreFaces(DirectoryPolicySnapshot snapshot)
+    /// <summary>Scores every Face; the newest-version and newest-file bonuses compare only related files.</summary>
+    /// <param name="snapshot">The physical-file quality snapshot.</param>
+    /// <param name="relations">The analysis batch's relationships, which define the related files.</param>
+    /// <returns>The score of each Face.</returns>
+    internal static IReadOnlyDictionary<long, RetentionScore> ScoreFaces(DirectoryPolicySnapshot snapshot, IReadOnlyList<FontRelationRecord> relations)
     {
-        var newestVersion = snapshot.Files.SelectMany(file => file.Faces).Select(face => face.Quality.Version).Where(version => version.HasValue).Max();
-        var newestModified = snapshot.Files.Count == 0 ? DateTimeOffset.MinValue : snapshot.Files.Max(file => file.ModifiedUtc);
+        var files = ValidateSnapshot(snapshot);
+        var filesByFace = files.Values
+            .SelectMany(file => file.Faces.Select(face => new KeyValuePair<long, FontRetentionFile>(face.FaceId, file)))
+            .ToDictionary(pair => pair.Key, pair => pair.Value);
+        var newest = NewestByComponent(files.Values, filesByFace, relations);
         var scores = new Dictionary<long, RetentionScore>();
         foreach (var file in snapshot.Files)
         {
             foreach (var face in file.Faces)
             {
-                var score = ScoreFace(face, newestVersion);
+                var score = ScoreFace(face, newest[file.FileId].Version);
                 var reasons = new Dictionary<string, int>(score.Subreasons, StringComparer.Ordinal);
-                var modified = file.ModifiedUtc == newestModified ? 5 : 0;
+                var modified = file.ModifiedUtc == newest[file.FileId].Modified ? 5 : 0;
                 if (modified > 0)
                 {
                     reasons["Modified.Newest"] = modified;
@@ -625,6 +625,71 @@ public sealed class FontRetentionSelector
         }
 
         return scores;
+    }
+
+    /// <summary>
+    /// The newest version and modification time within each duplicate group: the files connected by automatic
+    /// relationships, as <see cref="BuildAutomaticComponents"/> groups them. A file's bonuses then depend only on the
+    /// copies it competes with, not on unrelated fonts elsewhere in the library, so they are the same from run to run
+    /// while the group is unchanged.
+    /// </summary>
+    private static Dictionary<long, (decimal? Version, DateTimeOffset Modified)> NewestByComponent(
+        IEnumerable<FontRetentionFile> files,
+        Dictionary<long, FontRetentionFile> filesByFace,
+        IReadOnlyList<FontRelationRecord> relations)
+    {
+        var parents = new Dictionary<long, long>();
+        long Find(long fileId)
+        {
+            var root = fileId;
+            while (parents.TryGetValue(root, out var parent) && parent != root)
+            {
+                root = parent;
+            }
+
+            while (fileId != root)
+            {
+                var next = parents[fileId];
+                parents[fileId] = root;
+                fileId = next;
+            }
+
+            return root;
+        }
+
+        FontRetentionFile[] all = [.. files];
+        foreach (var file in all)
+        {
+            parents[file.FileId] = file.FileId;
+        }
+
+        foreach (var relation in relations)
+        {
+            if (_automaticKinds.Contains(relation.RelationshipKind)
+                && filesByFace.TryGetValue(relation.LeftFaceId, out var left)
+                && filesByFace.TryGetValue(relation.RightFaceId, out var right))
+            {
+                var leftRoot = Find(left.FileId);
+                var rightRoot = Find(right.FileId);
+                if (leftRoot != rightRoot)
+                {
+                    parents[Math.Max(leftRoot, rightRoot)] = Math.Min(leftRoot, rightRoot);
+                }
+            }
+        }
+
+        var newest = new Dictionary<long, (decimal? Version, DateTimeOffset Modified)>();
+        foreach (var component in all.GroupBy(file => Find(file.FileId)))
+        {
+            var version = component.SelectMany(file => file.Faces).Select(face => face.Quality.Version).Where(value => value.HasValue).Max();
+            var modified = component.Max(file => file.ModifiedUtc);
+            foreach (var file in component)
+            {
+                newest[file.FileId] = (version, modified);
+            }
+        }
+
+        return newest;
     }
 
     private static RetentionScore ScoreFace(FontRetentionFace face, decimal? newestVersion)

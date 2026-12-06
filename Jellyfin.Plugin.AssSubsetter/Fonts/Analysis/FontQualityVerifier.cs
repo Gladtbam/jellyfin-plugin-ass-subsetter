@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Native;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -18,7 +19,8 @@ internal static class FontQualityVerifier
         InspectedFontFace inspected,
         bool skiaSucceeded,
         Func<byte[], int, InspectedFontFace, FontVerificationStatus>? verifyFreeType = null,
-        Func<byte[], InspectedFontFace, FontVerificationStatus>? verifyLibass = null)
+        Func<byte[], InspectedFontFace, FontVerificationStatus>? verifyLibass = null,
+        CancellationToken cancellationToken = default)
     {
         return new Dictionary<string, FontVerificationStatus>(StringComparer.Ordinal)
         {
@@ -28,7 +30,7 @@ internal static class FontQualityVerifier
             ["harfbuzz"] = VerifyHarfBuzz(data, face.FaceIndex, inspected),
             ["freetype"] = (verifyFreeType ?? FreeTypeFontVerifier.Verify)(data, face.FaceIndex, inspected),
             ["libass"] = (verifyLibass ?? LibassFontVerifier.Verify)(data, inspected),
-            ["layout"] = OpenTypeFeatureVerifier.VerifyLayout(face),
+            ["layout"] = OpenTypeFeatureVerifier.VerifyLayout(face, data, cancellationToken),
             ["vertical"] = VerifyVertical(face),
             ["color"] = OpenTypeFeatureVerifier.VerifyColor(face),
             ["axes"] = OpenTypeFeatureVerifier.VerifyAxes(face, inspected)

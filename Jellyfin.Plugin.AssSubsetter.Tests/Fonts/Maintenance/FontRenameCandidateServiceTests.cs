@@ -22,11 +22,12 @@ public sealed class FontRenameCandidateServiceTests : IDisposable
     [InlineData(QuarantineItemStatus.Staged, true)]
     [InlineData(QuarantineItemStatus.Purged, false)]
     [InlineData(QuarantineItemStatus.Restored, false)]
-    public async Task ScheduledRenamePreservesRetainedPathsOfActiveQuarantines(QuarantineItemStatus status, bool protectedPath)
+    [InlineData(QuarantineItemStatus.Quarantined, true, true)]
+    public async Task ScheduledRenamePreservesRetainedPathsOfActiveQuarantines(QuarantineItemStatus status, bool protectedPath, bool anotherManifestDamaged = false)
     {
         var token = TestContext.Current.CancellationToken;
         var manifests = new InMemoryQuarantineManifestStore();
-        var service = await PrepareAsync(includeSecondFile: true, quarantineManifests: manifests);
+        var service = await PrepareAsync(includeSecondFile: true, quarantineManifests: anotherManifestDamaged ? new UnreadableManifestStore(manifests) : manifests);
         var snapshot = await service.GetCurrentAsync(token);
         var retained = snapshot.Items.Single(item => item.File.Id == 1).File;
         var quarantinePath = Path.Combine(_root, "quarantine");
@@ -56,6 +57,57 @@ public sealed class FontRenameCandidateServiceTests : IDisposable
 
         Assert.Equal(protectedPath ? 1 : 2, paths.Length);
         Assert.Equal(!protectedPath, paths.Contains(retained.Path));
+    }
+
+    [Theory]
+    [InlineData(QuarantineItemStatus.Quarantined, true, true)]
+    [InlineData(QuarantineItemStatus.ReplacementMissing, true, true)]
+    [InlineData(QuarantineItemStatus.EvidenceDrift, true, true)]
+    [InlineData(QuarantineItemStatus.DestinationOccupied, true, true)]
+    [InlineData(QuarantineItemStatus.FailedIo, false, false)]
+    [InlineData(QuarantineItemStatus.Restored, true, false)]
+    [InlineData(QuarantineItemStatus.Quarantined, true, true, true)]
+    [InlineData(QuarantineItemStatus.Restored, true, false, true)]
+    public async Task ManualRenameRefusesRetainedPathOfQuarantineThatStillHoldsACopy(QuarantineItemStatus status, bool copyExists, bool refused, bool anotherManifestDamaged = false)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var manifests = new InMemoryQuarantineManifestStore();
+        var service = await PrepareAsync(includeSecondFile: true, quarantineManifests: anotherManifestDamaged ? new UnreadableManifestStore(manifests) : manifests);
+        var saved = await PersistCurrentAsync(service);
+        var retained = saved.Items.Single(item => item.File.Id == 1).File;
+        var quarantineDirectory = Path.Combine(_root, "quarantine");
+        var copyPath = Path.Combine(quarantineDirectory, "duplicate.ttf");
+        if (copyExists)
+        {
+            Directory.CreateDirectory(quarantineDirectory);
+            await File.WriteAllBytesAsync(copyPath, [1], token);
+        }
+
+        await manifests.SaveAsync(new QuarantineManifest
+        {
+            Version = 2,
+            EvidenceVersion = FontDuplicateAnalyzer.CurrentEvidenceVersion,
+            BatchId = 100,
+            AnalysisBatchId = saved.AnalysisBatchId + 100,
+            OperationIdempotencyKey = "previous-quarantine",
+            OperationRequestJson = "{}",
+            Items = [new QuarantineManifestItem
+            {
+                SourcePath = Path.Combine(_root, "duplicate.ttf"),
+                SourcePhysicalIdentity = "duplicate",
+                StagingPath = Path.Combine(quarantineDirectory, "staging"),
+                QuarantinePath = copyPath,
+                Sha256 = retained.Sha256,
+                Replacements = [new QuarantineReplacementEvidence(retained.Id + 100, retained.Path, retained.Size, retained.Sha256)],
+                FaceReplacementProofs = [],
+                Status = status
+            }]
+        }, token);
+
+        var thrown = await Record.ExceptionAsync(() => SelectAsync(service, saved, "manual-retained"));
+
+        Assert.Equal(refused, thrown is InvalidOperationException { Message: var message } && message.Contains("retained-replacement", StringComparison.Ordinal));
+        Assert.Equal(refused, thrown is not null);
     }
 
     [Fact]
@@ -293,6 +345,21 @@ public sealed class FontRenameCandidateServiceTests : IDisposable
     private FontAnalysisInputSnapshot Input() => FontInventoryInputComparer.Capture([], Policy(), PhysicalFontAnalysisEvidenceSource.AnalysisCompatibilityKey);
     private static Task<OperationRequest> SelectAsync(FontRenameCandidateService service, FontRenameSnapshot current, string key)
         => service.CreateRequestAsync(current.GenerationId, current.AnalysisBatchId, current.RuleFingerprint, [1], key, CancellationToken.None);
+
+    /// <summary>Reports one damaged manifest beside the readable ones, and fails a strict read, as a damaged journal does.</summary>
+    internal sealed class UnreadableManifestStore(InMemoryQuarantineManifestStore inner) : IQuarantineManifestStore
+    {
+        public Task SaveAsync(QuarantineManifest manifest, CancellationToken cancellationToken) => inner.SaveAsync(manifest, cancellationToken);
+
+        public Task<IReadOnlyList<QuarantineManifest>> LoadAllAsync(CancellationToken cancellationToken)
+            => throw new InvalidDataException("A quarantine manifest is damaged.");
+
+        public Task<IReadOnlyList<QuarantineManifest>> LoadReadableAsync(Action<string, Exception> onUnreadable, CancellationToken cancellationToken)
+        {
+            onUnreadable("damaged/manifest.json", new InvalidDataException("A quarantine manifest is damaged."));
+            return inner.LoadAllAsync(cancellationToken);
+        }
+    }
 
     private async Task<FontRenameCandidateService> PrepareAsync(int evidenceVersion = FontDuplicateAnalyzer.CurrentEvidenceVersion, bool includeSecondFile = false, IQuarantineManifestStore? quarantineManifests = null)
     {

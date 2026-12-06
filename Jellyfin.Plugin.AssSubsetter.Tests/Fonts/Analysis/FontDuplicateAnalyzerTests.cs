@@ -47,6 +47,7 @@ public sealed class FontDuplicateAnalyzerTests
             FileHash = Bytes("left-file"),
             StrictFingerprint = Bytes("left-face"),
             UnicodeCoverage = [new UnicodeRange(0x41, 0xa4)],
+            GlyphMap = GlyphMap(0x41, 0xa4),
             CharacterFingerprints = characters,
             SemanticFingerprints = new Dictionary<FontSemanticGroup, ReadOnlyMemory<byte>>
             {
@@ -159,7 +160,7 @@ public sealed class FontDuplicateAnalyzerTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task AnalyzeAsync_ShouldRequireGlyphsOnlyForNonExactComparisons(bool includeNonExact)
+    public async Task AnalyzeAsync_ShouldLoadGlyphFingerprintsOnlyForReportOnlyComparisons(bool includeReportOnly)
     {
         var deepLeft = Evidence(1, 10, "left.ttf", 100);
         var deepRight = Evidence(2, 20, "right.ttf", 200) with
@@ -172,12 +173,17 @@ public sealed class FontDuplicateAnalyzerTests
             RetentionFile(10, "left.ttf", 100, 1),
             RetentionFile(20, "right.ttf", 200, 2)
         };
-        if (includeNonExact)
+        if (includeReportOnly)
         {
+            // Only the layout differs, so the pair can reach LayoutOnlyDifference, which compares rendered glyphs.
             deepFaces.Add(Evidence(3, 30, "third.ttf", 300) with
             {
                 FileHash = Bytes("third-file"),
-                StrictFingerprint = Bytes("third-face")
+                StrictFingerprint = Bytes("third-face"),
+                SemanticFingerprints = new Dictionary<FontSemanticGroup, ReadOnlyMemory<byte>>
+                {
+                    [FontSemanticGroup.Layout] = Bytes("third-layout")
+                }
             });
             retentionFiles.Add(RetentionFile(30, "third.ttf", 300, 3));
         }
@@ -201,11 +207,39 @@ public sealed class FontDuplicateAnalyzerTests
 
         var result = await analyzer.AnalyzeAsync(42, null, TestContext.Current.CancellationToken);
 
-        Assert.Equal(includeNonExact ? [10L, 20L, 30L] : new long[] { 10, 20 }, source.LoadedFileIds);
-        Assert.Equal(includeNonExact ? [1L, 2L, 3L] : Array.Empty<long>(), source.RequiredGlyphFaceIds.Order());
-        Assert.Equal(includeNonExact ? 3 : 1, result.Relations.Count);
+        Assert.Equal(includeReportOnly ? [10L, 20L, 30L] : new long[] { 10, 20 }, source.LoadedFileIds);
+        Assert.Equal(includeReportOnly ? [1L, 2L, 3L] : Array.Empty<long>(), source.RequiredGlyphFaceIds.Order());
+        Assert.Equal(includeReportOnly ? 3 : 1, result.Relations.Count);
         Assert.Equal(FontRelationshipKind.StrictFaceDuplicate, result.Relations[0].RelationshipKind);
+        Assert.All(result.Relations.Skip(1), relation => Assert.Equal(FontRelationshipKind.LayoutOnlyDifference, relation.RelationshipKind));
         Assert.Contains(result.FaceScores, face => face.IsRuntimePreferred);
+    }
+
+    [Fact]
+    public async Task AnalyzeAsync_ShouldKeepScannedRuntimeValuesForFacesItNeverInspected()
+    {
+        // A lone font in a preferred directory has no candidate pair, so analysis learns nothing new about it.
+        var first = Evidence(1, 10, "first.ttf", 100);
+        var second = Evidence(2, 20, "second.ttf", 100);
+        var lone = Renamed(Evidence(3, 30, "lone.ttf", 100), "LONE") with { ScannedRuntimePreferred = true, ScannedRetentionScore = 37 };
+        FontAnalysisSnapshot deep = new(
+            [first, second, lone],
+            new DirectoryPolicySnapshot(
+            [
+                RetentionFile(10, "first.ttf", 100, 1),
+                RetentionFile(20, "second.ttf", 100, 2),
+                RetentionFile(30, "lone.ttf", 100, 3) with { DirectoryPolicy = FontDirectoryPolicy.Preferred }
+            ]));
+        var source = new LazyEvidenceSource(Lightweight(deep), deep);
+        var analyzer = new FontDuplicateAnalyzer(source, new FontRelationshipClassifier(), new FontRetentionSelector(), TimeProvider.System);
+
+        var result = await analyzer.AnalyzeAsync(42, null, TestContext.Current.CancellationToken);
+
+        Assert.DoesNotContain(30L, source.LoadCalls.SelectMany(call => call));
+        var loneScore = Assert.Single(result.FaceScores, face => face.FaceId == 3);
+        Assert.True(loneScore.IsRuntimePreferred);
+        Assert.Equal(37, loneScore.RetentionScore);
+        Assert.Contains(result.FaceScores, face => face.FaceId is 1 or 2 && face.IsRuntimePreferred);
     }
 
     [Fact]
@@ -281,6 +315,35 @@ public sealed class FontDuplicateAnalyzerTests
             call => call.Contains(relation.LeftFaceId) && call.Contains(relation.RightFaceId)));
     }
 
+    [Fact]
+    public async Task AnalyzeAsync_ShouldBoundDeepLoadsInsideOneLargeCandidateGroup()
+    {
+        // Eighty copies of one family form one connected candidate group, larger than one deep load may hold.
+        const int Files = 80;
+        var deepFaces = new List<FontFaceEvidence>();
+        var retentionFiles = new List<FontRetentionFile>();
+        for (long id = 1; id <= Files; id++)
+        {
+            var path = "copy" + id.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".ttf";
+            deepFaces.Add(Evidence(id, id, path, 100) with { FileHash = Bytes(path) });
+            retentionFiles.Add(RetentionFile(id, path, 100, id));
+        }
+
+        FontAnalysisSnapshot deep = new(deepFaces, new DirectoryPolicySnapshot(retentionFiles));
+        var source = new LazyEvidenceSource(Lightweight(deep), deep);
+        var analyzer = new FontDuplicateAnalyzer(source, new FontRelationshipClassifier(), new FontRetentionSelector(), TimeProvider.System);
+
+        var result = await analyzer.AnalyzeAsync(42, null, TestContext.Current.CancellationToken);
+
+        Assert.NotEmpty(result.Relations);
+        Assert.All(result.Relations, relation => Assert.Equal(FontRelationshipKind.StrictFaceDuplicate, relation.RelationshipKind));
+        Assert.All(source.LoadCalls, call => Assert.True(call.Count <= 64, $"One deep load held {call.Count} files."));
+        Assert.All(result.Relations, relation => Assert.Contains(
+            source.LoadCalls,
+            call => call.Contains(relation.LeftFaceId) && call.Contains(relation.RightFaceId)));
+        Assert.Equal(Files - 1, Assert.Single(result.Groups).Members.Count(member => member.Decision == DuplicateGroupMemberDecision.QuarantineCandidate));
+    }
+
     private static FontAnalysisSnapshot Lightweight(FontAnalysisSnapshot deep)
         => deep with
         {
@@ -291,35 +354,30 @@ public sealed class FontDuplicateAnalyzerTests
         };
 
     private static FontFaceEvidence GroupFace(FontFaceEvidence face, string family)
-        => face with
+        => Renamed(face, family);
+
+    private static FontFaceEvidence OtherFamily(FontFaceEvidence face)
+        => Renamed(face, "OTHER");
+
+    private static FontFaceEvidence Renamed(FontFaceEvidence face, string family)
+    {
+        var identity = face.Identity with
+        {
+            PostScriptName = family + "-REGULAR",
+            FamilyName = family,
+            FullName = family + " REGULAR",
+            UniqueId = "TEST:" + family,
+            PrimaryIdentity = family + "-REGULAR",
+            AllNames = new HashSet<string> { family, family + " REGULAR", family + "-REGULAR" }
+        };
+        return face with
         {
             FileHash = Bytes(family + "-file"),
             StrictFingerprint = Bytes(family + "-face"),
-            Identity = face.Identity with
-            {
-                PostScriptName = family + "-REGULAR",
-                FamilyName = family,
-                FullName = family + " REGULAR",
-                UniqueId = "TEST:" + family,
-                PrimaryIdentity = family + "-REGULAR",
-                AllNames = new HashSet<string> { family, family + " REGULAR", family + "-REGULAR" }
-            }
+            Identity = Names(identity, family)
         };
-    private static FontFaceEvidence OtherFamily(FontFaceEvidence face)
-        => face with
-        {
-            FileHash = Bytes("other-file"),
-            StrictFingerprint = Bytes("other-face"),
-            Identity = face.Identity with
-            {
-                PostScriptName = "OTHER-REGULAR",
-                FamilyName = "OTHER",
-                FullName = "OTHER REGULAR",
-                UniqueId = "TEST:OTHER",
-                PrimaryIdentity = "OTHER-REGULAR",
-                AllNames = new HashSet<string> { "OTHER", "OTHER REGULAR", "OTHER-REGULAR" }
-            }
-        };
+    }
+
     private static FontAnalysisSnapshot Snapshot()
     {
         var left = Evidence(1, 10, "left.ttf", 100);
@@ -336,11 +394,13 @@ public sealed class FontDuplicateAnalyzerTests
     private static FontFaceEvidence Evidence(long faceId, long fileId, string path, long size)
     {
         var glyph = Bytes("glyph");
-        return new FontFaceEvidence
+        var face = new FontFaceEvidence
         {
             FaceId = faceId,
             FileId = fileId,
             IsClassifiable = true,
+            IsLoadVerified = true,
+            IsFunctionallyVerified = true,
             IsDeepEvidenceComplete = true,
             PhysicalFileId = path,
             FaceIndex = 0,
@@ -365,8 +425,34 @@ public sealed class FontDuplicateAnalyzerTests
             Technology = "TrueType",
             UnitsPerEm = 1000,
             UnicodeCoverage = [new UnicodeRange(0x41, 0x41)],
+            GlyphMap = GlyphMap(0x41, 0x41),
             CharacterFingerprints = new Dictionary<uint, ReadOnlyMemory<byte>> { [0x41] = glyph }
         };
+        return face with { Identity = Names(face.Identity, "EXAMPLE") };
+    }
+
+    // The role-aware names runtime lookup indexes, matching what FontIdentityResolver.WithLookupNames records.
+    private static FontIdentityEvidence Names(FontIdentityEvidence identity, string family)
+        => identity with
+        {
+            FamilyNames = new HashSet<string> { family },
+            FullNames = new HashSet<string> { family + " REGULAR" },
+            PostScriptNames = new HashSet<string> { family + "-REGULAR" },
+            LookupNames = new HashSet<string>(identity.AllNames),
+            RuntimeStyle = family + "|REGULAR",
+            HasLookupNames = true
+        };
+
+    // One glyph ID per scalar of the inclusive range, in coverage order.
+    private static ReadOnlyMemory<byte> GlyphMap(uint start, uint end)
+    {
+        var map = new byte[checked((int)(end - start + 1) * 2)];
+        for (var value = start; value <= end; value++)
+        {
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(map.AsSpan((int)(value - start) * 2), (ushort)(value - start + 1));
+        }
+
+        return map;
     }
 
     private static FontRetentionFile RetentionFile(long fileId, string path, long size, long faceId)

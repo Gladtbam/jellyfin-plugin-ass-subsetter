@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 
@@ -10,6 +11,9 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 public sealed class FontRelationshipClassifier
 {
     private const int MaxSmallGlyphDifferences = 16;
+
+    // Per-Face derived data, computed once per evidence instance however many pairs it takes part in.
+    private static readonly ConditionalWeakTable<FontFaceEvidence, GlyphIndex> _glyphIndexes = [];
 
     private static readonly FontSemanticGroup[] _functionalGroups =
     [
@@ -36,18 +40,59 @@ public sealed class FontRelationshipClassifier
             return Result(FontRelationshipKind.Unclassifiable, false, false, "classification.incomplete");
         }
 
-        var exactMatch = ExactMatch(left, right);
-        if (exactMatch == FontRelationshipKind.IdenticalFileHash)
+        // Two paths of one physical file, or two Faces inside one file, can never stand in for each other: removing
+        // the file removes both.
+        var samePhysicalFile = string.Equals(left.PhysicalFileId, right.PhysicalFileId, StringComparison.Ordinal);
+        if (ExactMatch(left, right) is { } exact)
         {
-            return Result(FontRelationshipKind.IdenticalFileHash, true, true, "container.sha256", "face.index");
+            return ExactResult(exact, left, right, samePhysicalFile);
         }
 
-        if (exactMatch == FontRelationshipKind.StrictFaceDuplicate)
+        if (!left.IsFunctionallyVerified || !right.IsFunctionallyVerified)
         {
-            return Result(FontRelationshipKind.StrictFaceDuplicate, true, true, "face.strict-fingerprint");
+            return Result(FontRelationshipKind.Unclassifiable, false, false, "verification.incomplete");
         }
 
-        if (!DeepCharacterEvidenceComplete(left) || !DeepCharacterEvidenceComplete(right))
+        var result = ClassifyVerified(left, right);
+        return samePhysicalFile && (result.LeftCanReplaceRight || result.RightCanReplaceLeft)
+            ? result with { LeftCanReplaceRight = false, RightCanReplaceLeft = false, EvidenceKeys = [.. result.EvidenceKeys, "file.same-physical"] }
+            : result;
+    }
+
+    private static FontRelationshipResult ExactResult(
+        FontRelationshipKind kind,
+        FontFaceEvidence left,
+        FontFaceEvidence right,
+        bool samePhysicalFile)
+    {
+        // Exact content renders identically, so only the copy that stays has to load. Directory policy, protected
+        // and linked files and whole-file replacement are still enforced by retention and quarantine.
+        var leftReplaces = !samePhysicalFile && left.IsLoadVerified;
+        var rightReplaces = !samePhysicalFile && right.IsLoadVerified;
+        List<string> keys = kind == FontRelationshipKind.IdenticalFileHash
+            ? ["container.sha256", "face.index"]
+            : ["face.strict-fingerprint"];
+        if (samePhysicalFile)
+        {
+            keys.Add("file.same-physical");
+        }
+        else if (!left.IsLoadVerified || !right.IsLoadVerified)
+        {
+            keys.Add("verification.load-incomplete");
+        }
+
+        return Result(kind, leftReplaces, rightReplaces, [.. keys]);
+    }
+
+    private static FontRelationshipResult ClassifyVerified(FontFaceEvidence left, FontFaceEvidence right)
+    {
+        // Every relationship before the name conflicts needs equal structural fields; check them before any glyphs.
+        if (!StructuralFieldsEqual(left, right))
+        {
+            return NameRelationship(left, right);
+        }
+
+        if (!GlyphMapComplete(left) || !GlyphMapComplete(right))
         {
             return Result(FontRelationshipKind.Unclassifiable, false, false, "glyphs.incomplete");
         }
@@ -68,6 +113,19 @@ public sealed class FontRelationshipClassifier
         if (superset is not null)
         {
             return superset;
+        }
+
+        if (!SameIdentity(left, right))
+        {
+            return NameRelationship(left, right);
+        }
+
+        // The report-only relationships below compare rendered glyphs; Faces load those fingerprints only when a
+        // pair can reach one of them.
+        if (ReportComparesRenderedGlyphs(left, right)
+            && (!DeepCharacterEvidenceComplete(left) || !DeepCharacterEvidenceComplete(right)))
+        {
+            return Result(FontRelationshipKind.Unclassifiable, false, false, "glyphs.incomplete");
         }
 
         if (CoverageVariant(left, right))
@@ -96,8 +154,7 @@ public sealed class FontRelationshipClassifier
             return Result(FontRelationshipKind.HintingOnlyDifference, false, false, "semantics.hinting");
         }
 
-        if (SameIdentity(left, right)
-            && left.Identity.Version.IsReliable
+        if (left.Identity.Version.IsReliable
             && right.Identity.Version.IsReliable
             && left.Identity.Version.Value.HasValue
             && right.Identity.Version.Value.HasValue
@@ -106,11 +163,21 @@ public sealed class FontRelationshipClassifier
             return Result(FontRelationshipKind.VersionConflict, false, false, "identity.same", "version.orderable");
         }
 
-        if (SameIdentity(left, right))
-        {
-            return Result(FontRelationshipKind.SameIdentityContentConflict, false, false, "identity.same", "semantics.conflict");
-        }
+        return Result(FontRelationshipKind.SameIdentityContentConflict, false, false, "identity.same", "semantics.conflict");
+    }
 
+    /// <summary>
+    /// Whether a same-identity pair could be a coverage variant, a small glyph difference, or a layout-only or
+    /// hinting-only difference. Each needs every semantic group but one to match.
+    /// </summary>
+    private static bool ReportComparesRenderedGlyphs(FontFaceEvidence left, FontFaceEvidence right)
+        => SemanticGroupsEqual(left, right, _functionalGroups.Where(group => group != FontSemanticGroup.Mapping))
+            || SemanticGroupsEqual(left, right, _functionalGroups.Where(group => group != FontSemanticGroup.OutlinesAndMetrics))
+            || SemanticGroupsEqual(left, right, Enum.GetValues<FontSemanticGroup>().Where(group => group != FontSemanticGroup.Layout))
+            || SemanticGroupsEqual(left, right, Enum.GetValues<FontSemanticGroup>().Where(group => group != FontSemanticGroup.Hinting));
+
+    private static FontRelationshipResult NameRelationship(FontFaceEvidence left, FontFaceEvidence right)
+    {
         if (SameValue(left.Identity.PostScriptName, right.Identity.PostScriptName))
         {
             return Result(FontRelationshipKind.PostScriptNameConflict, false, false, "name.postscript");
@@ -143,46 +210,53 @@ public sealed class FontRelationshipClassifier
             : null;
     }
 
+    // With every outline, metric, hinting and variation group equal, equal glyph IDs render equal glyphs, so these
+    // two compare the verified cmap glyph IDs rather than rendered fingerprints.
     private static bool RenderingAndLayoutEquivalent(FontFaceEvidence left, FontFaceEvidence right)
     {
-        return StructuralFieldsEqual(left, right)
-            && SemanticGroupsEqual(left, right, Enum.GetValues<FontSemanticGroup>())
-            && CoverageEqual(left, right)
-            && SelectorsEqual(left, right)
-            && CharacterEvidenceEqual(left, right);
+        return SemanticGroupsEqual(left, right, Enum.GetValues<FontSemanticGroup>())
+            && GlyphMapsEqual(left, right)
+            && VariationGlyphsEqual(left, right);
     }
 
     private static bool MetadataOnlyDifference(FontFaceEvidence left, FontFaceEvidence right)
     {
-        return StructuralFieldsEqual(left, right)
-            && !SemanticGroupEqual(left, right, FontSemanticGroup.Metadata)
+        return !SemanticGroupEqual(left, right, FontSemanticGroup.Metadata)
             && SemanticGroupsEqual(left, right, _functionalGroups)
-            && CoverageEqual(left, right)
-            && SelectorsEqual(left, right)
-            && CharacterEvidenceEqual(left, right);
+            && GlyphMapsEqual(left, right)
+            && VariationGlyphsEqual(left, right);
     }
 
     private static FontRelationshipResult? CoverageSuperset(FontFaceEvidence left, FontFaceEvidence right)
     {
         if (!SameIdentity(left, right)
-            || !SemanticGroupsEqual(left, right, _functionalGroups.Where(group => group != FontSemanticGroup.Mapping))
-            || !CommonCharactersEqual(left, right))
+            || !SemanticGroupsEqual(left, right, _functionalGroups.Where(group => group != FontSemanticGroup.Mapping)))
         {
             return null;
         }
 
-        var leftContains = right.CharacterFingerprints.Keys.All(left.CharacterFingerprints.ContainsKey)
+        // Layout lookups and kerning are keyed by glyph ID, so a shared character must map to the very same glyph,
+        // not merely to a glyph that looks the same.
+        (var common, var commonGlyphsEqual) = CompareGlyphMaps(Glyphs(left), Glyphs(right));
+        if (!commonGlyphsEqual)
+        {
+            return null;
+        }
+
+        var leftCount = Glyphs(left).Count;
+        var rightCount = Glyphs(right).Count;
+        var leftContains = common == rightCount
             && left.VariationSelectors.IsSupersetOf(right.VariationSelectors)
-            && VariationsContain(left, right)
-            && (left.CharacterFingerprints.Count > right.CharacterFingerprints.Count
+            && VariationGlyphsContain(left, right)
+            && (leftCount > rightCount
                 || left.VariationSelectors.Count > right.VariationSelectors.Count
-                || left.VariationFingerprints.Count > right.VariationFingerprints.Count);
-        var rightContains = left.CharacterFingerprints.Keys.All(right.CharacterFingerprints.ContainsKey)
+                || left.VariationGlyphs.Count > right.VariationGlyphs.Count);
+        var rightContains = common == leftCount
             && right.VariationSelectors.IsSupersetOf(left.VariationSelectors)
-            && VariationsContain(right, left)
-            && (right.CharacterFingerprints.Count > left.CharacterFingerprints.Count
+            && VariationGlyphsContain(right, left)
+            && (rightCount > leftCount
                 || right.VariationSelectors.Count > left.VariationSelectors.Count
-                || right.VariationFingerprints.Count > left.VariationFingerprints.Count);
+                || right.VariationGlyphs.Count > left.VariationGlyphs.Count);
         if (!leftContains && !rightContains)
         {
             return null;
@@ -283,8 +357,9 @@ public sealed class FontRelationshipClassifier
         FontFaceEvidence left,
         FontFaceEvidence right)
     {
-        var leftReplaces = left.Identity.AllNames.IsSupersetOf(right.Identity.AllNames);
-        var rightReplaces = right.Identity.AllNames.IsSupersetOf(left.Identity.AllNames);
+        // Role by role, every name runtime lookup finds the removed Face by must find the kept Face.
+        var leftReplaces = FontIdentityResolver.CoversLookupNames(left.Identity, right.Identity);
+        var rightReplaces = FontIdentityResolver.CoversLookupNames(right.Identity, left.Identity);
         return (leftReplaces, rightReplaces);
     }
 
@@ -334,42 +409,62 @@ public sealed class FontRelationshipClassifier
     }
 
     private static bool DeepCharacterEvidenceComplete(FontFaceEvidence face)
+        => face.IsDeepEvidenceComplete && Glyphs(face).FingerprintsComplete(face);
+
+    private static bool GlyphMapComplete(FontFaceEvidence face) => Glyphs(face).IsComplete;
+
+    private static GlyphIndex Glyphs(FontFaceEvidence face) => _glyphIndexes.GetValue(face, static evidence => new GlyphIndex(evidence));
+
+    private static bool GlyphMapsEqual(FontFaceEvidence left, FontFaceEvidence right)
     {
-        if (!face.IsDeepEvidenceComplete)
-        {
-            return false;
-        }
-
-        ulong scalarCount = 0;
-        uint? previousEnd = null;
-        foreach (var range in face.UnicodeCoverage)
-        {
-            if (range.Start > range.End
-                || range.End > 0x10ffff
-                || (previousEnd.HasValue && range.Start <= previousEnd.Value))
-            {
-                return false;
-            }
-
-            scalarCount += (ulong)range.End - range.Start + 1;
-            if (scalarCount > int.MaxValue)
-            {
-                return false;
-            }
-
-            for (var codePoint = range.Start; codePoint <= range.End; codePoint++)
-            {
-                if (!face.CharacterFingerprints.ContainsKey(codePoint))
-                {
-                    return false;
-                }
-            }
-
-            previousEnd = range.End;
-        }
-
-        return (ulong)face.CharacterFingerprints.Count == scalarCount;
+        var first = Glyphs(left);
+        var second = Glyphs(right);
+        return first.Count == second.Count && CompareGlyphMaps(first, second) is (var common, true) && common == first.Count;
     }
+
+    /// <summary>Counts the shared characters and checks that each maps to the same glyph ID in both Faces.</summary>
+    private static (int Common, bool Equal) CompareGlyphMaps(GlyphIndex left, GlyphIndex right)
+    {
+        var common = 0;
+        var leftRange = 0;
+        var rightRange = 0;
+        while (leftRange < left.Starts.Length && rightRange < right.Starts.Length)
+        {
+            var start = Math.Max(left.Starts[leftRange], right.Starts[rightRange]);
+            var end = Math.Min(left.Ends[leftRange], right.Ends[rightRange]);
+            if (start <= end)
+            {
+                var length = checked((int)(end - start + 1));
+                var leftGlyphs = left.Map.Slice(checked((int)(left.Offsets[leftRange] + (start - left.Starts[leftRange])) * 2), length * 2);
+                var rightGlyphs = right.Map.Slice(checked((int)(right.Offsets[rightRange] + (start - right.Starts[rightRange])) * 2), length * 2);
+                if (!leftGlyphs.Span.SequenceEqual(rightGlyphs.Span))
+                {
+                    return (common, false);
+                }
+
+                common += length;
+            }
+
+            if (left.Ends[leftRange] <= right.Ends[rightRange])
+            {
+                leftRange++;
+            }
+            else
+            {
+                rightRange++;
+            }
+        }
+
+        return (common, true);
+    }
+
+    private static bool VariationGlyphsEqual(FontFaceEvidence left, FontFaceEvidence right)
+        => left.VariationSelectors.SetEquals(right.VariationSelectors)
+            && left.VariationGlyphs.Count == right.VariationGlyphs.Count
+            && VariationGlyphsContain(left, right);
+
+    private static bool VariationGlyphsContain(FontFaceEvidence replacement, FontFaceEvidence removed)
+        => removed.VariationGlyphs.All(pair => replacement.VariationGlyphs.TryGetValue(pair.Key, out var glyph) && glyph == pair.Value);
 
     private static bool CoverageEqual(FontFaceEvidence left, FontFaceEvidence right)
         => left.CharacterFingerprints.Count == right.CharacterFingerprints.Count
@@ -378,11 +473,8 @@ public sealed class FontRelationshipClassifier
     private static bool SelectorsEqual(FontFaceEvidence left, FontFaceEvidence right)
         => left.VariationSelectors.SetEquals(right.VariationSelectors)
             && left.VariationFingerprints.Count == right.VariationFingerprints.Count
-            && VariationsContain(left, right);
-
-    private static bool VariationsContain(FontFaceEvidence replacement, FontFaceEvidence removed)
-        => removed.VariationFingerprints.All(pair => replacement.VariationFingerprints.TryGetValue(pair.Key, out var value)
-            && Equal(pair.Value, value));
+            && right.VariationFingerprints.All(pair => left.VariationFingerprints.TryGetValue(pair.Key, out var value)
+                && Equal(pair.Value, value));
 
     private static bool SemanticGroupsEqual(
         FontFaceEvidence left,
@@ -422,4 +514,69 @@ public sealed class FontRelationshipClassifier
         bool rightCanReplaceLeft,
         params string[] evidenceKeys)
         => new(kind, leftCanReplaceRight, rightCanReplaceLeft, evidenceKeys, []);
+
+    /// <summary>A Face's coverage ranges with the position of each range in its glyph map.</summary>
+    private sealed class GlyphIndex
+    {
+        private bool? _fingerprintsComplete;
+
+        public GlyphIndex(FontFaceEvidence face)
+        {
+            var ranges = face.UnicodeCoverage;
+            Starts = new uint[ranges.Count];
+            Ends = new uint[ranges.Count];
+            Offsets = new long[ranges.Count];
+            Map = face.GlyphMap;
+            long count = 0;
+            var valid = true;
+            for (var index = 0; index < ranges.Count; index++)
+            {
+                var range = ranges[index];
+                if (range.Start > range.End || range.End > 0x10FFFF || (index > 0 && range.Start <= Ends[index - 1]))
+                {
+                    valid = false;
+                }
+
+                Starts[index] = range.Start;
+                Ends[index] = range.End;
+                Offsets[index] = count;
+                count += (long)range.End - range.Start + 1;
+            }
+
+            Count = valid && count <= int.MaxValue / 2 ? (int)count : -1;
+            IsComplete = Count >= 0 && Map.Length == Count * 2L;
+        }
+
+        public uint[] Starts { get; }
+
+        public uint[] Ends { get; }
+
+        public long[] Offsets { get; }
+
+        public ReadOnlyMemory<byte> Map { get; }
+
+        public int Count { get; }
+
+        public bool IsComplete { get; }
+
+        public bool FingerprintsComplete(FontFaceEvidence face)
+        {
+            return _fingerprintsComplete ??= Count >= 0
+                && face.CharacterFingerprints.Count == Count
+                && Enumerable.Range(0, Starts.Length).All(index => EveryScalar(Starts[index], Ends[index], face.CharacterFingerprints.ContainsKey));
+        }
+
+        private static bool EveryScalar(uint start, uint end, Func<uint, bool> predicate)
+        {
+            for (var codePoint = start; codePoint <= end; codePoint++)
+            {
+                if (!predicate(codePoint))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+    }
 }

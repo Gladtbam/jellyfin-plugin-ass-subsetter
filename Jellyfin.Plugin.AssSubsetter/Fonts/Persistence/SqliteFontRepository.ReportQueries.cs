@@ -13,13 +13,19 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 
 public sealed partial class SqliteFontRepository
 {
-    /// <summary>How long the metadata of the last report read stays in memory after its last page was read.</summary>
+    /// <summary>How many reports keep their metadata at once; reading another releases the least recently read.</summary>
+    internal const int ReportMetadataCapacity = 3;
+
+    /// <summary>The most Face scores kept for one report; a larger report reads each page's scores again.</summary>
+    internal const int MaximumCachedReportScores = 50_000;
+
+    /// <summary>How long the metadata of a report stays in memory after its last page was read.</summary>
     internal static readonly TimeSpan ReportMetadataIdleLifetime = TimeSpan.FromMinutes(2);
 
-    // An analysis does not change while it exists: its relations and groups are written and deleted with it, and its
-    // generation's files cannot be pruned before it. Paging through one report therefore reuses what the first page read,
-    // until no page has been read for the idle lifetime.
-    private ReportMetadata? _reportMetadata;
+    // An analysis does not change while it exists: its relations, groups and score summary are written and deleted with it,
+    // and its generation's files cannot be pruned before it. Paging through a report therefore reuses what the first page
+    // read, until no page has been read for the idle lifetime. Most recently read first.
+    private readonly List<ReportMetadata> _reportMetadata = [];
 
     async Task<TResult> IFontManagementReader.ReadReportAsync<TResult>(
         long? analysisBatchId, Func<FontReportSnapshot?, Task<TResult>> readPage, CancellationToken cancellationToken)
@@ -40,27 +46,62 @@ public sealed partial class SqliteFontRepository
         }
 
         var readTimestamp = _database.TimeProvider.GetTimestamp();
-        var metadata = Volatile.Read(ref _reportMetadata);
-        if (metadata?.Batch == batch)
+        var metadata = FindReportMetadata(batch, readTimestamp);
+        if (metadata is null)
         {
-            metadata.MarkRead(readTimestamp);
-        }
-        else
-        {
-            metadata = await ReadReportMetadataAsync(context, batch, readTimestamp, cancellationToken).ConfigureAwait(false);
-            Volatile.Write(ref _reportMetadata, metadata);
-            _ = ReleaseWhenIdleAsync(metadata);
+            metadata = KeepReportMetadata(await ReadReportMetadataAsync(context, batch, readTimestamp, cancellationToken).ConfigureAwait(false));
         }
 
+        var kept = metadata;
         return await readPage(new FontReportSnapshot(
             batch.Id,
             metadata.Relations,
             metadata.Groups,
             metadata.Files,
-            (relationIds, scoreFaceIds, token) => ReadReportEvidenceAsync(context, batch.Id, batch.GenerationId, relationIds, scoreFaceIds, token))
+            (relationIds, scoreFaceIds, token) => ReadReportEvidenceAsync(context, kept, relationIds, scoreFaceIds, token))
         {
             MetadataKey = metadata
         }).ConfigureAwait(false);
+    }
+
+    private ReportMetadata? FindReportMetadata(ReportBatch batch, long readTimestamp)
+    {
+        lock (_reportMetadata)
+        {
+            var index = _reportMetadata.FindIndex(candidate => candidate.Batch == batch);
+            if (index < 0)
+            {
+                return null;
+            }
+
+            var metadata = _reportMetadata[index];
+            _reportMetadata.RemoveAt(index);
+            _reportMetadata.Insert(0, metadata);
+            metadata.MarkRead(readTimestamp);
+            return metadata;
+        }
+    }
+
+    // Keeps newly read metadata, unless a concurrent read of the same report kept its own first.
+    private ReportMetadata KeepReportMetadata(ReportMetadata metadata)
+    {
+        lock (_reportMetadata)
+        {
+            if (_reportMetadata.Find(candidate => candidate.Batch == metadata.Batch) is { } existing)
+            {
+                existing.MarkRead(metadata.LastRead);
+                return existing;
+            }
+
+            _reportMetadata.Insert(0, metadata);
+            if (_reportMetadata.Count > ReportMetadataCapacity)
+            {
+                _reportMetadata.RemoveAt(_reportMetadata.Count - 1);
+            }
+        }
+
+        _ = ReleaseWhenIdleAsync(metadata);
+        return metadata;
     }
 
     private static async Task<ReportMetadata> ReadReportMetadataAsync(
@@ -99,7 +140,7 @@ public sealed partial class SqliteFontRepository
             readTimestamp);
     }
 
-    // Lets the metadata go once it has gone unread for the idle lifetime, unless another report has replaced it already.
+    // Lets the metadata go once it has gone unread for the idle lifetime, if it is still kept at all.
     private async Task ReleaseWhenIdleAsync(ReportMetadata metadata)
     {
         var clock = _database.TimeProvider;
@@ -109,7 +150,10 @@ public sealed partial class SqliteFontRepository
             await Task.Delay(ReportMetadataIdleLifetime - idle, clock).ConfigureAwait(false);
         }
 
-        Interlocked.CompareExchange(ref _reportMetadata, null, metadata);
+        lock (_reportMetadata)
+        {
+            _reportMetadata.Remove(metadata);
+        }
     }
 
     private static async Task<FontReportFile[]> ReadReportFilesAsync(
@@ -142,8 +186,10 @@ public sealed partial class SqliteFontRepository
     }
 
     private static async Task<FontReportEvidence> ReadReportEvidenceAsync(
-        FontDbContext context, long batchId, long generationId, long[] relationIds, long[] scoreFaceIds, CancellationToken cancellationToken)
+        FontDbContext context, ReportMetadata report, long[] relationIds, long[] scoreFaceIds, CancellationToken cancellationToken)
     {
+        var batchId = report.Batch.Id;
+        var generationId = report.Batch.GenerationId;
         FontRelationRecord[] relations = [];
         FontFaceRecord[] faces = [];
         if (relationIds.Length > 0)
@@ -176,8 +222,43 @@ public sealed partial class SqliteFontRepository
 
         var scores = scoreFaceIds.Length == 0
             ? []
-            : await ReadReportScoresAsync(context, batchId, scoreFaceIds, cancellationToken).ConfigureAwait(false);
+            : await ReadCachedReportScoresAsync(context, report, scoreFaceIds, cancellationToken).ConfigureAwait(false);
         return new FontReportEvidence(relations, faces, scores);
+    }
+
+    // Parses the report's score summary once and keeps it with the report's metadata, so later pages, filters and
+    // refreshes of the same report do not make SQLite walk the whole summary document again.
+    private static async Task<FontFaceAnalysisRecord[]> ReadCachedReportScoresAsync(
+        FontDbContext context, ReportMetadata metadata, long[] faceIds, CancellationToken cancellationToken)
+    {
+        var scores = await metadata.GetScoresAsync(
+            async token =>
+            {
+                var rows = await context.Database.SqlQuery<string>($"""
+                    SELECT score.value AS Value
+                    FROM analysis_batch AS batch
+                    CROSS JOIN json_each(batch.summary_json, '$.faceScores') AS score
+                    WHERE batch.id = {metadata.Batch.Id} AND score.type = 'object'
+                    LIMIT {MaximumCachedReportScores + 1}
+                    """).ToListAsync(token).ConfigureAwait(false);
+                if (rows.Count > MaximumCachedReportScores)
+                {
+                    return null;
+                }
+
+                var parsed = new Dictionary<long, FontFaceAnalysisRecord>(rows.Count);
+                foreach (var row in rows)
+                {
+                    var score = JsonSerializer.Deserialize<FontFaceAnalysisRecord>(row, JsonSerializerOptions.Web)!;
+                    parsed[score.FaceId] = score;
+                }
+
+                return parsed;
+            },
+            cancellationToken).ConfigureAwait(false);
+        return scores is null
+            ? await ReadReportScoresAsync(context, metadata.Batch.Id, faceIds, cancellationToken).ConfigureAwait(false)
+            : [.. faceIds.Distinct().Where(scores.ContainsKey).Select(faceId => scores[faceId])];
     }
 
     private static async Task<FontFaceAnalysisRecord[]> ReadReportScoresAsync(
@@ -211,7 +292,9 @@ public sealed partial class SqliteFontRepository
         IReadOnlyList<FontReportFile> files,
         long readTimestamp)
     {
+        private readonly Lock _scoreLock = new();
         private long _lastRead = readTimestamp;
+        private Task<Dictionary<long, FontFaceAnalysisRecord>?>? _scores;
 
         public ReportBatch Batch { get; } = batch;
 
@@ -224,5 +307,39 @@ public sealed partial class SqliteFontRepository
         public long LastRead => Volatile.Read(ref _lastRead);
 
         public void MarkRead(long timestamp) => Volatile.Write(ref _lastRead, timestamp);
+
+        // Reads the scores once and shares the read; null when the report has too many to keep. A read that was canceled
+        // or failed is started again by the next reader, so one canceled page cannot break the report for others.
+        public async Task<Dictionary<long, FontFaceAnalysisRecord>?> GetScoresAsync(
+            Func<CancellationToken, Task<Dictionary<long, FontFaceAnalysisRecord>?>> read, CancellationToken cancellationToken)
+        {
+            while (true)
+            {
+                Task<Dictionary<long, FontFaceAnalysisRecord>?> scores;
+                var own = false;
+                lock (_scoreLock)
+                {
+                    if (_scores is null || _scores.IsCanceled || _scores.IsFaulted)
+                    {
+                        _scores = read(cancellationToken);
+                        own = true;
+                    }
+
+                    scores = _scores;
+                }
+
+                try
+                {
+                    // A reader waits for its own read to end, since that read uses the reader's database context.
+                    return own
+                        ? await scores.ConfigureAwait(false)
+                        : await scores.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!own && !cancellationToken.IsCancellationRequested)
+                {
+                    // The reader that started the shared read was canceled; read again.
+                }
+            }
+        }
     }
 }

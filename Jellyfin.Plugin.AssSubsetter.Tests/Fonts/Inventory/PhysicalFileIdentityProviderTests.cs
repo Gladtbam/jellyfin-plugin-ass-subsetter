@@ -64,7 +64,7 @@ public sealed class PhysicalFileIdentityProviderTests : IDisposable
         }
     }
 
-    private static void CreateHardLink(string newPath, string existingPath)
+    internal static void CreateHardLink(string newPath, string existingPath)
     {
         var result = OperatingSystem.IsWindows()
             ? CreateHardLinkWindows(newPath, existingPath, IntPtr.Zero) ? 0 : Marshal.GetLastPInvokeError()

@@ -203,6 +203,7 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
 
         progress?.Report(5);
         var cancelled = false;
+        var listings = new DirectoryListings(_fileSystem);
         // Progress advances only after an item reaches a persisted result, including safe skips.
         for (var index = 0; index < manifest.Batch.RenameItems.Count; index++, progress?.Report(5 + (index * 85d / manifest.Batch.RenameItems.Count)))
         {
@@ -251,7 +252,7 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
             {
                 try
                 {
-                    if (item.Status != RenameItemStatus.Pending && !ExactExists(source) && await MatchesAsync(item, destination).ConfigureAwait(false))
+                    if (item.Status != RenameItemStatus.Pending && !listings.ExactExists(source) && await MatchesAsync(item, destination).ConfigureAwait(false))
                     {
                         _coordinator.SetRenamePathAvailable(source, false);
                         _coordinator.SetRenamePathAvailable(destination, true);
@@ -269,6 +270,11 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
                         if (!await MatchesAsync(item, current).ConfigureAwait(false))
                         {
                             item = item with { Status = RenameItemStatus.EvidenceDrift, Error = "source-evidence-changed" };
+                        }
+                        else if (current == source && FontRenamePlanner.IsAlreadyNormalized(source, destination, _directories.IsCaseInsensitive(destination)))
+                        {
+                            // Only the case of a folder differs, which a move cannot change on this volume.
+                            item = item with { Status = RenameItemStatus.Skipped, Error = "already-normalized" };
                         }
                         else if (Occupied(destination) && !(current == source && IsCaseOnly(source, destination)))
                         {
@@ -311,6 +317,7 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
                                     throw new IOException("The generated temporary filename is occupied.");
                                 }
 
+                                listings.Invalidate(source, item.TemporaryPath);
                                 await _fileSystem.MoveAsync(source, item.TemporaryPath, CancellationToken.None).ConfigureAwait(false);
                                 current = item.TemporaryPath;
                                 item = item with { Status = RenameItemStatus.Temporary };
@@ -330,6 +337,7 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
                                 throw new IOException(probe.Error ?? "unsafe-target-directory");
                             }
 
+                            listings.Invalidate(current, destination);
                             await _fileSystem.MoveAsync(current, destination, CancellationToken.None).ConfigureAwait(false);
                             manifest = manifest with { RefreshRequired = true };
                             _coordinator.SetRenamePathAvailable(destination, true);
@@ -341,7 +349,7 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                 {
-                    item = item with { Status = item.Status == RenameItemStatus.Pending ? RenameItemStatus.FailedIo : item.Status, Error = exception.Message };
+                    (manifest, item) = await StabilizeFailedMoveAsync(manifest, item, source, destination, rollback, exception, listings).ConfigureAwait(false);
                     manifest = WithItem(manifest, index, item);
                 }
 
@@ -494,7 +502,81 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
 
     private bool Occupied(string path) => _fileSystem.FileExists(path) || Directory.Exists(path);
 
-    private bool ExactExists(string path) => _fileSystem.FileExists(path) && Directory.EnumerateFiles(Path.GetDirectoryName(path)!).Any(candidate => string.Equals(candidate, path, StringComparison.Ordinal));
+    /// <summary>
+    ///     Settles an item whose move failed, from what is on disk, so a locked or denied file does not leave it Moving or
+    ///     Temporary until a later recovery: still at its source, it fails; already at its destination, it is renamed; and a
+    ///     temporary copy is moved back when its source name is free.
+    /// </summary>
+    private async Task<(RenameManifest Manifest, RenameItemRecord Item)> StabilizeFailedMoveAsync(
+        RenameManifest manifest,
+        RenameItemRecord item,
+        string source,
+        string destination,
+        bool rollback,
+        Exception exception,
+        DirectoryListings listings)
+    {
+        if (item.Status == RenameItemStatus.Pending)
+        {
+            return (manifest, item with { Status = RenameItemStatus.FailedIo, Error = exception.Message });
+        }
+
+        try
+        {
+            if (listings.ExactExists(source) && !_fileSystem.FileExists(item.TemporaryPath) && await MatchesAsync(item, source, hashContent: false).ConfigureAwait(false))
+            {
+                return (manifest, item with { Status = RenameItemStatus.FailedIo, Error = exception.Message });
+            }
+
+            if (!listings.ExactExists(source) && await MatchesAsync(item, destination).ConfigureAwait(false))
+            {
+                _coordinator.SetRenamePathAvailable(destination, true);
+                return (manifest with { RefreshRequired = true }, item with { Status = rollback ? RenameItemStatus.RolledBack : RenameItemStatus.Renamed, Error = null });
+            }
+
+            if (_fileSystem.FileExists(item.TemporaryPath) && !Occupied(source) && await MatchesAsync(item, item.TemporaryPath).ConfigureAwait(false))
+            {
+                listings.Invalidate(item.TemporaryPath, source);
+                await _fileSystem.MoveAsync(item.TemporaryPath, source, CancellationToken.None).ConfigureAwait(false);
+                return (manifest with { RefreshRequired = true }, item with { Status = RenameItemStatus.FailedIo, Error = exception.Message });
+            }
+        }
+        catch (Exception stabilization) when (stabilization is IOException or UnauthorizedAccessException)
+        {
+            // Recovery inspects the item again later.
+        }
+
+        return (manifest, item with { Error = exception.Message });
+    }
 
     private static bool IsCaseOnly(string source, string destination) => OperatingSystem.IsWindows() && !string.Equals(source, destination, StringComparison.Ordinal) && string.Equals(source, destination, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Lists each directory at most once per run to find exact-case file names, until a move changes it.</summary>
+    private sealed class DirectoryListings(IQuarantineFileSystem fileSystem)
+    {
+        private readonly Dictionary<string, HashSet<string>> _files = new(StringComparer.Ordinal);
+
+        public bool ExactExists(string path)
+        {
+            if (!fileSystem.FileExists(path))
+            {
+                return false;
+            }
+
+            var directory = Path.GetDirectoryName(path)!;
+            if (!_files.TryGetValue(directory, out var files))
+            {
+                files = Directory.EnumerateFiles(directory).ToHashSet(StringComparer.Ordinal);
+                _files[directory] = files;
+            }
+
+            return files.Contains(path);
+        }
+
+        public void Invalidate(string from, string to)
+        {
+            _files.Remove(Path.GetDirectoryName(from)!);
+            _files.Remove(Path.GetDirectoryName(to)!);
+        }
+    }
 }

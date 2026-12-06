@@ -624,6 +624,58 @@ public class FontFilenameNormalizerTests
     }
 
     [Fact]
+    public async Task FailedMoveAfterMovingIsSettledFromTheDiskInsteadOfStayingMoving()
+    {
+        await using var fixture = await RenameFixture.CreateAsync();
+        fixture.Rules = new("{family}-{style}", "organized", true);
+        var source = await fixture.AddAsync(1, Path.Combine("old", "a", "font.ttf"));
+        await fixture.PublishAsync([source]);
+        await fixture.SaveAnalysisAsync();
+        await fixture.Candidates.GetCurrentAsync(CancellationToken.None);
+        var request = (await fixture.Normalizer.CreateCurrentRequestAsync(CancellationToken.None))!;
+        fixture.FileSystem.BeforeMove = () => throw new IOException("The process cannot access the file because it is being used by another process.");
+
+        var batch = await fixture.Normalizer.ExecuteAsync(request, CancellationToken.None);
+
+        var item = batch.RenameItems.Single();
+        Assert.Equal(RenameItemStatus.FailedIo, item.Status);
+        Assert.Contains("another process", item.Error, StringComparison.Ordinal);
+        Assert.NotEqual(MaintenanceBatchStatus.Running, batch.Status);
+        Assert.True(System.IO.File.Exists(source.Path));
+        Assert.True(fixture.Coordinator.IsPathAvailable(source.Path));
+    }
+
+    [Fact]
+    public async Task FolderThatDiffersOnlyInCaseOnACaseInsensitiveVolumeIsNotMoved()
+    {
+        await using var fixture = await RenameFixture.CreateAsync();
+        fixture.Directories.CaseInsensitive = true;
+        var source = await fixture.AddAsync(1, Path.Combine("Organized", "Example-Regular.ttf"));
+        await fixture.PublishAsync([source]);
+        await fixture.SaveAnalysisAsync();
+        var snapshot = await fixture.Candidates.GetCurrentAsync(CancellationToken.None);
+        var evidence = snapshot.Items.Single().File;
+        var target = Path.Combine(fixture.Root, "organized", "Example-Regular.ttf");
+        RenameItemRecord[] items = [new RenameItemRecord { FileId = 1, Evidence = evidence, OldPath = evidence.Path, NewPath = target, SourceRoot = fixture.Root }];
+        var request = await fixture.Repository.CreateOperationRequestAsync(
+            new OperationRequest
+            {
+                Kind = FontOperationKind.NormalizeNames,
+                IdempotencyKey = "folder-case",
+                RequestJson = FontOperationRequestPayloadCodec.CreateRenameExecutionJson(new(snapshot.GenerationId, snapshot.AnalysisBatchId, snapshot.Rules, snapshot.RuleFingerprint, items))
+            },
+            CancellationToken.None);
+
+        var batch = await fixture.Normalizer.ExecuteAsync(request, CancellationToken.None);
+
+        var item = batch.RenameItems.Single();
+        Assert.Equal(RenameItemStatus.Skipped, item.Status);
+        Assert.Equal("already-normalized", item.Error);
+        Assert.Equal(0, fixture.FileSystem.MoveCount);
+        Assert.True(System.IO.File.Exists(source.Path));
+    }
+
+    [Fact]
     public async Task CancellationKeepsCompletedItemsAndCleansUnusedCreatedDirectories()
     {
         await using var fixture = await RenameFixture.CreateAsync();
@@ -921,6 +973,8 @@ public class FontFilenameNormalizerTests
         public Action? BeforeCreate { get; set; }
         public Action? AfterCreate { get; set; }
         public Action<string>? BeforeRemove { get; set; }
+        public bool? CaseInsensitive { get; set; }
+        public bool IsCaseInsensitive(string path) => CaseInsensitive ?? OperatingSystem.IsWindows();
         public FontRenameDirectoryProbe Probe(string file, string root, string target) => _physical.Probe(file, root, target);
         public async Task<FontRenameDirectoryResult> CreateDirectoryAsync(string path, string root, FontDirectoryPolicyResolver policy, CancellationToken token)
         {

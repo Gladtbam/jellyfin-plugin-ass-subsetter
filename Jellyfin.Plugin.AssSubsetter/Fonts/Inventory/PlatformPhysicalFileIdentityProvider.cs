@@ -46,35 +46,22 @@ public sealed class PlatformPhysicalFileIdentityProvider : IPhysicalFileIdentity
     }
 
     /// <summary>Returns a native physical file identity, falling back conservatively to the normalized path.</summary>
+    /// <remarks>
+    /// On Windows the file is opened for its attributes only, which neither needs read access nor conflicts with how
+    /// another process shares it, so a locked font still has its identity. A file system that reports no usable
+    /// identifier gets the path, which never merges two paths.
+    /// </remarks>
     /// <param name="path">An existing physical font path.</param>
     /// <returns>The platform volume/device and file/inode identity.</returns>
-    public string GetIdentity(string path)
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            if (GetFileInformationByHandle(handle, out var information))
-            {
-                var fileIndex = ((ulong)information._fileIndexHigh << 32) | information._fileIndexLow;
-                return $"win:{information._volumeSerialNumber:x8}:{fileIndex:x16}";
-            }
-        }
-        else if (OperatingSystem.IsLinux())
-        {
-            StatxBuffer information = default;
-            if (Statx(AtFileDescriptorCurrentWorkingDirectory, path, 0, StatxBasicStats, out information) == 0)
-            {
-                return $"unix:{information._deviceMajor:x8}:{information._deviceMinor:x8}:{information._inode:x16}";
-            }
-        }
-        else if (OperatingSystem.IsMacOS())
-        {
-            if (MacStat(path, out var information) == 0)
-            {
-                return $"mac:{information._device:x8}:{information._inode:x16}";
-            }
-        }
+    public string GetIdentity(string path) => GetPhysicalIdentity(path) ?? Path.GetFullPath(path);
 
-        return Path.GetFullPath(path);
+    /// <summary>Returns the identity of the file an open handle refers to, which on Windows is read from the handle itself.</summary>
+    /// <param name="handle">An open handle to the file.</param>
+    /// <param name="path">The path the handle was opened from.</param>
+    /// <returns>The platform volume/device and file/inode identity.</returns>
+    public string GetIdentity(SafeFileHandle handle, string path)
+    {
+        ArgumentNullException.ThrowIfNull(handle);
+        return OperatingSystem.IsWindows() ? GetWindowsIdentity(handle) ?? Path.GetFullPath(path) : GetIdentity(path);
     }
 }

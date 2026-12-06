@@ -98,11 +98,19 @@ public sealed class FontOperationRequestScheduler : BackgroundService, IFontOper
         }
 
         var retry = false;
+        var failures = 0;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                if (retry)
+                if (failures > 0)
+                {
+                    // A failed run still releases the execution slot, which signals this loop. Waiting out the delay and
+                    // dropping that signal keeps a persistent failure from retrying in a tight loop.
+                    await Task.Delay(FailureDelay(_retryDelay, failures), stoppingToken).ConfigureAwait(false);
+                    _signal.Wait(0, CancellationToken.None);
+                }
+                else if (retry)
                 {
                     await _signal.WaitAsync(_retryDelay, stoppingToken).ConfigureAwait(false);
                 }
@@ -112,6 +120,7 @@ public sealed class FontOperationRequestScheduler : BackgroundService, IFontOper
                 }
 
                 retry = await SchedulePendingAsync(stoppingToken).ConfigureAwait(false);
+                failures = 0;
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -120,9 +129,22 @@ public sealed class FontOperationRequestScheduler : BackgroundService, IFontOper
             catch (Exception exception)
             {
                 retry = true;
+                failures++;
                 _logger.LogError(exception, "Failed to schedule pending font requests.");
             }
         }
+    }
+
+    /// <summary>Doubles the retry delay for each consecutive failure, up to five minutes.</summary>
+    /// <param name="retryDelay">The delay after the first failure.</param>
+    /// <param name="failures">The number of consecutive failures, at least one.</param>
+    /// <returns>The delay before the next attempt.</returns>
+    internal static TimeSpan FailureDelay(TimeSpan retryDelay, int failures)
+    {
+        var maximum = TimeSpan.FromMinutes(5);
+        var exponent = Math.Min(failures - 1, 16);
+        var delay = retryDelay * (1L << exponent);
+        return delay > maximum ? maximum : delay;
     }
 
     /// <summary>Unsubscribes from Jellyfin task completion and disposes the dispatcher and its wake signal.</summary>

@@ -11,12 +11,17 @@ using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.Naming;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 
 /// <summary>Prepares persisted candidates and authorizes exact selected evidence.</summary>
 public sealed class FontRenameCandidateService
 {
+    /// <summary>The reason a candidate is refused when a quarantined copy still names its file as the replacement.</summary>
+    internal const string RetainedReplacementReason = "retained-replacement";
+
     private readonly IFontRepository _repository;
     private readonly FontRenamePlanner _planner;
     private readonly Func<FontNamingRules> _rules;
@@ -26,6 +31,7 @@ public sealed class FontRenameCandidateService
     private readonly IFontRenameDirectoryOperations _directories;
     private readonly FontMaintenanceCoordinator _coordinator;
     private readonly IQuarantineManifestStore? _quarantineManifests;
+    private readonly ILogger _logger;
 
     /// <summary>Initializes a new instance of the <see cref="FontRenameCandidateService"/> class.</summary>
     /// <param name="repository">Publication, candidates and durable requests.</param>
@@ -36,9 +42,11 @@ public sealed class FontRenameCandidateService
     /// <param name="files">Fresh selected file evidence.</param>
     /// <param name="directories">Uncached selected directory checks.</param>
     /// <param name="coordinator">Shared runtime file leases.</param>
-    /// <param name="quarantineManifests">Provides retained paths for active quarantine items during scheduled rename selection.</param>
-    public FontRenameCandidateService(IFontRepository repository, FontRenamePlanner planner, Func<FontNamingRules> rules, Func<FontDirectoryPolicyResolver> policy, TimeProvider time, IQuarantineFileSystem files, IFontRenameDirectoryOperations directories, FontMaintenanceCoordinator coordinator, IQuarantineManifestStore? quarantineManifests = null)
+    /// <param name="quarantineManifests">Provides the retained replacement paths of quarantine items that still hold a copy.</param>
+    /// <param name="logger">Reports quarantine manifests that cannot be read; discarded when omitted.</param>
+    public FontRenameCandidateService(IFontRepository repository, FontRenamePlanner planner, Func<FontNamingRules> rules, Func<FontDirectoryPolicyResolver> policy, TimeProvider time, IQuarantineFileSystem files, IFontRenameDirectoryOperations directories, FontMaintenanceCoordinator coordinator, IQuarantineManifestStore? quarantineManifests = null, ILogger<FontRenameCandidateService>? logger = null)
     {
+        _logger = (ILogger?)logger ?? NullLogger.Instance;
         _repository = repository;
         _planner = planner;
         _rules = rules;
@@ -185,9 +193,12 @@ public sealed class FontRenameCandidateService
             throw new ArgumentException("Unknown selected file.", nameof(selectedFileIds));
         }
 
+        var retainedPaths = await LoadRetainedReplacementPathsAsync(cancellationToken).ConfigureAwait(false);
         foreach (var candidate in selected.Items)
         {
-            var reason = candidate.SkipReason ?? await GetLiveExclusionAsync(candidate, cancellationToken).ConfigureAwait(false);
+            var reason = candidate.SkipReason
+                ?? (retainedPaths.Contains(candidate.File.Path) ? RetainedReplacementReason : null)
+                ?? await GetLiveExclusionAsync(candidate, cancellationToken).ConfigureAwait(false);
             if (reason is not null)
             {
                 throw new InvalidOperationException("A selected file is no longer eligible: " + reason);
@@ -213,14 +224,7 @@ public sealed class FontRenameCandidateService
         var current = await GetCurrentAsync(cancellationToken).ConfigureAwait(false);
         var active = await _repository.LoadActiveRenameRequestsAsync(cancellationToken).ConfigureAwait(false);
         var reserved = active.SelectMany(request => FontOperationRequestPayloadCodec.ParseRenameExecution(request.RequestJson).Items).ToArray();
-        // Expiry validates replacement evidence at the paths recorded in the durable manifests.
-        var retainedPaths = _quarantineManifests is null
-            ? new HashSet<string>(FontPathComparison.Comparer)
-            : (await _quarantineManifests.LoadAllAsync(cancellationToken).ConfigureAwait(false))
-                .SelectMany(manifest => manifest.Items)
-                .Where(item => item.Status is QuarantineItemStatus.Staged or QuarantineItemStatus.Promoted or QuarantineItemStatus.Quarantined)
-                .SelectMany(item => item.Replacements.Select(replacement => replacement.Path))
-                .ToHashSet(FontPathComparison.Comparer);
+        var retainedPaths = await LoadRetainedReplacementPathsAsync(cancellationToken).ConfigureAwait(false);
         var eligible = new List<FontRenameCandidate>();
         foreach (var candidate in current.Items.Where(item => item.SkipReason is null))
         {
@@ -246,6 +250,31 @@ public sealed class FontRenameCandidateService
         var key = lastAttempt == 0 ? baseKey : baseKey + ":attempt:" + lastAttempt;
         return await CreateRequestAsync(current.GenerationId, current.AnalysisBatchId, current.RuleFingerprint, [.. eligible.Select(item => item.File.Id)], key, cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>
+    ///     Loads the replacement paths that expiry and restore still check. Purge and recovery verify replacements at the paths
+    ///     recorded in the durable manifests, so renaming one would strand its quarantine copy. That holds for every item that
+    ///     is not yet restored or purged and still has a staging or quarantine copy, whatever its status.
+    /// </summary>
+    /// <remarks>
+    ///     A manifest that cannot be read is logged and skipped, so one damaged journal does not stop every rename. Restore and
+    ///     recovery refuse that manifest anyway until it is repaired.
+    /// </remarks>
+    /// <param name="cancellationToken">Cancels the manifest reads.</param>
+    /// <returns>The retained replacement paths, compared as the platform compares font paths.</returns>
+    internal async Task<HashSet<string>> LoadRetainedReplacementPathsAsync(CancellationToken cancellationToken)
+        => _quarantineManifests is null
+            ? new HashSet<string>(FontPathComparison.Comparer)
+            : (await _quarantineManifests.LoadReadableAsync(
+                    (path, exception) => _logger.LogWarning(exception, "[AssSubsetter] Rename skipped an unreadable quarantine manifest while checking retained replacements. Path: {ManifestPath}.", path),
+                    cancellationToken).ConfigureAwait(false))
+                .SelectMany(manifest => manifest.Items)
+                .Where(item => QuarantineManifestItem.IsRestorable(item.Status)
+                    && (item.Status is QuarantineItemStatus.Staged or QuarantineItemStatus.Promoted or QuarantineItemStatus.Quarantined or QuarantineItemStatus.Restoring
+                        || _files.FileExists(item.QuarantinePath)
+                        || _files.FileExists(item.StagingPath)))
+                .SelectMany(item => item.Replacements.Select(replacement => replacement.Path))
+                .ToHashSet(FontPathComparison.Comparer);
 
     private async Task<FontRenameCandidatePreparation> PrepareAsync(AnalysisBatch analysis, long? requestId, CancellationToken cancellationToken)
     {

@@ -49,6 +49,38 @@ public sealed record QuarantineManifestItem
     /// <summary>Gets the successful restore time.</summary>
     public DateTimeOffset? RestoredUtc { get; init; }
 
+    /// <summary>
+    ///     Gets the path a restore writes the font to when it is not <see cref="SourcePath"/>, because a different file
+    ///     occupies the original path. It is recorded before the file moves, so an interrupted restore finishes at the same
+    ///     path; <see langword="null"/> means the original path.
+    /// </summary>
+    public string? RestoredPath { get; init; }
+
     /// <summary>Gets the durable diagnostic.</summary>
     public string? Error { get; init; }
+
+    /// <summary>
+    ///     Checks whether an item in a given state may still hold the only copy of its font, so that a restore may be
+    ///     requested for it. This is every state except <see cref="QuarantineItemStatus.Restored"/> and
+    ///     <see cref="QuarantineItemStatus.Purged"/>: a failed purge, restore or recovery leaves the quarantine copy in
+    ///     place under its failure state. A restore acts only when the quarantine copy also still matches the manifest's
+    ///     size and SHA-256; otherwise it changes nothing.
+    /// </summary>
+    /// <param name="status">The item's durable state.</param>
+    /// <returns><see langword="true"/> when a restore may be requested.</returns>
+    public static bool IsRestorable(QuarantineItemStatus status)
+        => status is not (QuarantineItemStatus.Restored or QuarantineItemStatus.Purged);
+
+    /// <summary>
+    ///     Checks whether a restore request may act on an item in a given state. Items a quarantine is still working on, or
+    ///     stopped while working on (<see cref="QuarantineItemStatus.Pending"/>, <see cref="QuarantineItemStatus.Staged"/>,
+    ///     <see cref="QuarantineItemStatus.Promoted"/> and <see cref="QuarantineItemStatus.Cancelled"/>), still have their
+    ///     original in place and are settled by the quarantine or by recovery, so a restore leaves them alone; every other
+    ///     state that may hold a copy can be restored.
+    /// </summary>
+    /// <param name="status">The item's durable state.</param>
+    /// <returns><see langword="true"/> when a restore may act on the item.</returns>
+    public static bool CanRequestRestore(QuarantineItemStatus status)
+        => IsRestorable(status)
+            && status is not (QuarantineItemStatus.Pending or QuarantineItemStatus.Staged or QuarantineItemStatus.Promoted or QuarantineItemStatus.Cancelled);
 }

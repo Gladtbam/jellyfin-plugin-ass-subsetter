@@ -202,6 +202,58 @@ public sealed class FontOperationRequestSchedulerTests
         await scheduler.StopAsync(token);
     }
 
+    [Fact]
+    public async Task PersistentFailureShouldWaitForTheRetryDelayDespiteTheReleaseSignal()
+    {
+        var repository = new InMemoryFontRepository();
+        await CreateRequest(repository, FontOperationKind.Analyze, "analyze-pending");
+        var reconciles = 0;
+        var normalizer = new RecordingFilenameNormalizer
+        {
+            Recovery = () =>
+            {
+                Interlocked.Increment(ref reconciles);
+                throw new IOException("The process cannot access the file because it is being used by another process.");
+            }
+        };
+        FontOperationRequestScheduler? scheduler = null;
+        using var executor = new FontMaintenanceTaskExecutor(
+            repository,
+            new FontOperationRequestStore(repository, TimeProvider.System),
+            TimeProvider.System,
+            normalizer,
+            (_, _, _) => Task.FromResult(new Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontInventoryScanResult(1, true, Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [])),
+            (id, _, _) => Task.FromResult(new AnalysisBatch { Id = id, GenerationId = id, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" }),
+            (request, _, _) => Task.FromResult(new MaintenanceBatch { Id = 1, OperationRequestId = request.Id, Kind = request.Kind, Status = MaintenanceBatchStatus.Complete, SummaryJson = "{}" }),
+            (request, _) => Task.FromResult(new MaintenanceBatch { Id = 1, OperationRequestId = request.Id, Kind = request.Kind, Status = MaintenanceBatchStatus.Complete, SummaryJson = "{}" }),
+            (_, _) => Task.FromResult(0),
+            (batch, _, _) => Task.FromResult(batch with { Id = 1 }),
+            signalPendingRequests: () => scheduler?.Signal());
+        using var created = CreateScheduler(
+            repository,
+            Manager(executor).Object,
+            () => executor.IsBusy,
+            (kind, token) => executor.ExecutePendingOperationAsync(kind, new Progress<double>(), token),
+            TimeSpan.FromMilliseconds(300));
+        scheduler = created;
+
+        await scheduler.StartAsync(CancellationToken.None);
+        await Task.Delay(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
+        await scheduler.StopAsync(CancellationToken.None);
+
+        // Attempts at 0 ms, then after 300 ms and 600 ms of backoff; a tight loop would make thousands.
+        Assert.InRange(Volatile.Read(ref reconciles), 1, 3);
+    }
+
+    [Theory]
+    [InlineData(1, 5)]
+    [InlineData(2, 10)]
+    [InlineData(4, 40)]
+    [InlineData(7, 300)]
+    [InlineData(1000, 300)]
+    public void FailureDelayShouldDoubleUpToFiveMinutes(int failures, int expectedSeconds)
+        => Assert.Equal(TimeSpan.FromSeconds(expectedSeconds), FontOperationRequestScheduler.FailureDelay(TimeSpan.FromSeconds(5), failures));
+
     private static Task<OperationRequest> CreateRequest(InMemoryFontRepository repository, FontOperationKind kind, string key)
         => repository.CreateOperationRequestAsync(new OperationRequest { Kind = kind, IdempotencyKey = key, RequestJson = "{}" }, CancellationToken.None);
 

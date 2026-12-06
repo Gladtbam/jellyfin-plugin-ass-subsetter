@@ -29,6 +29,8 @@ public sealed class FileQuarantineManifestStore : IQuarantineManifestStore
     private static readonly JsonSerializerOptions _lineOptions = new(JsonSerializerDefaults.Web) { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     private readonly string _manifestRoot;
     private readonly string _quarantineRoot;
+    private readonly Lock _cacheSync = new();
+    private Dictionary<string, Cached> _cache = new(StringComparer.Ordinal);
     private Stored? _written;
 
     /// <summary>Initializes a new instance of the <see cref="FileQuarantineManifestStore"/> class.</summary>
@@ -59,6 +61,17 @@ public sealed class FileQuarantineManifestStore : IQuarantineManifestStore
         var directory = ManifestBatchDirectory(manifest.BatchId);
         var manifestPath = Path.Combine(directory, ManifestFileName);
         var journalPath = Path.Combine(directory, JournalFileName);
+        lock (_cacheSync)
+        {
+            // Loads read the map without the lock, so it is replaced rather than changed.
+            if (_cache.ContainsKey(manifestPath))
+            {
+                var cache = new Dictionary<string, Cached>(_cache, StringComparer.Ordinal);
+                cache.Remove(manifestPath);
+                _cache = cache;
+            }
+        }
+
         var written = _written;
         if (written is null
             || written.Manifest.BatchId != manifest.BatchId
@@ -95,21 +108,80 @@ public sealed class FileQuarantineManifestStore : IQuarantineManifestStore
     /// <summary>Loads and validates every manifest stored at a generated batch path, with its journaled item states applied.</summary>
     /// <param name="cancellationToken">A token that cancels enumeration.</param>
     /// <returns>The valid manifests ordered by batch identifier.</returns>
-    public async Task<IReadOnlyList<QuarantineManifest>> LoadAllAsync(CancellationToken cancellationToken)
+    /// <exception cref="InvalidDataException">A stored manifest or journal is damaged or unsupported.</exception>
+    public Task<IReadOnlyList<QuarantineManifest>> LoadAllAsync(CancellationToken cancellationToken)
+        => LoadCoreAsync(null, cancellationToken);
+
+    /// <summary>Loads every manifest that can be read and validated, reporting each damaged or unsupported one instead of failing.</summary>
+    /// <param name="onUnreadable">Receives the manifest path and the error of each batch that was left out.</param>
+    /// <param name="cancellationToken">A token that cancels enumeration.</param>
+    /// <returns>The readable manifests ordered by batch identifier.</returns>
+    public Task<IReadOnlyList<QuarantineManifest>> LoadReadableAsync(Action<string, Exception> onUnreadable, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(onUnreadable);
+        return LoadCoreAsync(onUnreadable, cancellationToken);
+    }
+
+    // A batch is parsed again only when its manifest or journal changed since the last load, so the many loads that each
+    // maintenance step makes cost one directory listing and two file lookups per batch.
+    private async Task<IReadOnlyList<QuarantineManifest>> LoadCoreAsync(Action<string, Exception>? onUnreadable, CancellationToken cancellationToken)
     {
         if (!Directory.Exists(_manifestRoot))
         {
             return [];
         }
 
+        Dictionary<string, Cached> previous;
+        lock (_cacheSync)
+        {
+            previous = _cache;
+        }
+
+        var current = new Dictionary<string, Cached>(StringComparer.Ordinal);
         var manifests = new List<QuarantineManifest>();
-        foreach (var path in Directory.EnumerateFiles(_manifestRoot, ManifestFileName, SearchOption.AllDirectories))
+        // Only a generated batch directory directly under the root can hold a valid manifest.
+        foreach (var directory in Directory.EnumerateDirectories(_manifestRoot))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var stored = await LoadBatchAsync(path, cancellationToken).ConfigureAwait(false);
+            var path = Path.Combine(directory, ManifestFileName);
+            var manifestStamp = FileStamp.Read(path);
+            if (!manifestStamp.Exists)
+            {
+                continue;
+            }
+
+            var journalStamp = FileStamp.Read(Path.Combine(directory, JournalFileName));
+            if (previous.TryGetValue(path, out var cached) && cached.Manifest == manifestStamp && cached.Journal == journalStamp)
+            {
+                current.Add(path, cached);
+                manifests.Add(cached.Stored.Manifest);
+                continue;
+            }
+
+            Stored? stored;
+            try
+            {
+                stored = await LoadBatchAsync(path, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (onUnreadable is not null && exception is not OperationCanceledException)
+            {
+                onUnreadable(path, exception);
+                continue;
+            }
+
             if (stored is not null)
             {
+                current.Add(path, new Cached(manifestStamp, journalStamp, stored));
                 manifests.Add(stored.Manifest);
+            }
+        }
+
+        lock (_cacheSync)
+        {
+            // A save that ran during this load removed its entry from the previous map; dropping the whole map keeps it removed.
+            if (ReferenceEquals(_cache, previous))
+            {
+                _cache = current;
             }
         }
 
@@ -151,6 +223,7 @@ public sealed class FileQuarantineManifestStore : IQuarantineManifestStore
                     QuarantinedUtc = state.QuarantinedUtc,
                     ExpiresUtc = state.ExpiresUtc,
                     RestoredUtc = state.RestoredUtc,
+                    RestoredPath = state.RestoredPath,
                     Error = state.Error
                 };
             }
@@ -362,6 +435,7 @@ public sealed class FileQuarantineManifestStore : IQuarantineManifestStore
             QuarantinedUtc = after.QuarantinedUtc,
             ExpiresUtc = after.ExpiresUtc,
             RestoredUtc = after.RestoredUtc,
+            RestoredPath = after.RestoredPath,
             Error = after.Error
         };
         return scalars == after
@@ -378,7 +452,7 @@ public sealed class FileQuarantineManifestStore : IQuarantineManifestStore
                     && pair.First.Sha256.Span.SequenceEqual(pair.Second.Sha256.Span)));
 
     private static ItemState State(int index, QuarantineManifestItem item)
-        => new(index, item.FileId, item.Status, item.QuarantinedUtc, item.ExpiresUtc, item.RestoredUtc, item.Error);
+        => new(index, item.FileId, item.Status, item.QuarantinedUtc, item.ExpiresUtc, item.RestoredUtc, item.Error) { RestoredPath = item.RestoredPath };
 
     private static void ValidateGeneratedItemPaths(QuarantineManifest manifest, string batchDirectory)
     {
@@ -408,6 +482,16 @@ public sealed class FileQuarantineManifestStore : IQuarantineManifestStore
         return Path.Combine(_quarantineRoot, batchId.ToString("D20", CultureInfo.InvariantCulture));
     }
 
+    /// <summary>The length and last write time that identify one version of a file, or a missing file.</summary>
+    private readonly record struct FileStamp(bool Exists, long Length, DateTime LastWriteUtc)
+    {
+        public static FileStamp Read(string path)
+        {
+            var info = new FileInfo(path);
+            return info.Exists ? new(true, info.Length, info.LastWriteTimeUtc) : default;
+        }
+    }
+
     /// <summary>A batch as stored: its latest manifest, and the stored file lengths and manifest digest that identify it.</summary>
     private sealed record Stored(QuarantineManifest Manifest, long ManifestLength, string ManifestSha256, long JournalLength);
 
@@ -419,7 +503,14 @@ public sealed class FileQuarantineManifestStore : IQuarantineManifestStore
         DateTimeOffset? QuarantinedUtc,
         DateTimeOffset? ExpiresUtc,
         DateTimeOffset? RestoredUtc,
-        string? Error);
+        string? Error)
+    {
+        /// <summary>Gets the restore destination when it is not the source path. Journals written before it existed omit it.</summary>
+        public string? RestoredPath { get; init; }
+    }
+
+    /// <summary>A loaded batch and the file stamps it was loaded from.</summary>
+    private sealed record Cached(FileStamp Manifest, FileStamp Journal, Stored Stored);
 
     /// <summary>A journal line: the first names the manifest the journal extends, and each later one holds the states one save changed.</summary>
     private sealed record JournalLine

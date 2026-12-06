@@ -242,6 +242,91 @@ public sealed class FileQuarantineManifestStoreTests
         }
     }
 
+    [Fact]
+    public async Task LoadReadableAsync_ShouldReportADamagedBatchAndLoadTheOthers()
+    {
+        var root = TemporaryRoot();
+        try
+        {
+            var token = TestContext.Current.CancellationToken;
+            var store = new FileQuarantineManifestStore(root);
+            await store.SaveAsync(Manifest(root), token);
+            var damaged = Path.Combine(root, "00000000000000000099", "manifest.json");
+            Directory.CreateDirectory(Path.GetDirectoryName(damaged)!);
+            await File.WriteAllTextAsync(damaged, "{ not json", token);
+            var reported = new List<string>();
+
+            var loaded = await store.LoadReadableAsync((path, exception) => reported.Add(path + ":" + exception.GetType().Name), token);
+
+            Assert.Equal(7, Assert.Single(loaded).BatchId);
+            Assert.StartsWith(damaged + ":", Assert.Single(reported), StringComparison.Ordinal);
+            await Assert.ThrowsAnyAsync<Exception>(() => store.LoadAllAsync(token));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task LoadAllAsync_ShouldParseABatchAgainOnlyAfterItsFilesChange()
+    {
+        var root = TemporaryRoot();
+        try
+        {
+            var token = TestContext.Current.CancellationToken;
+            var store = new FileQuarantineManifestStore(root);
+            var manifest = Manifest(root, 2);
+            await store.SaveAsync(manifest, token);
+            await store.SaveAsync(WithItem(manifest, 0, item => item with { Status = QuarantineItemStatus.Staged }), token);
+            var first = Assert.Single(await store.LoadAllAsync(token));
+            var journal = JournalPath(root);
+            var written = File.GetLastWriteTimeUtc(journal);
+            var length = new FileInfo(journal).Length;
+            await File.WriteAllBytesAsync(journal, [.. Enumerable.Repeat((byte)'x', (int)length)], token);
+            File.SetLastWriteTimeUtc(journal, written);
+
+            // Same length and write time: the batch is not parsed again.
+            Assert.Same(first, Assert.Single(await store.LoadAllAsync(token)));
+
+            File.SetLastWriteTimeUtc(journal, written.AddSeconds(2));
+            Assert.NotSame(first, Assert.Single(await store.LoadAllAsync(token)));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SaveAsync_ShouldKeepTheRestorePathThroughAnotherStore()
+    {
+        var root = TemporaryRoot();
+        try
+        {
+            var token = TestContext.Current.CancellationToken;
+            var store = new FileQuarantineManifestStore(root);
+            var manifest = Manifest(root);
+            await store.SaveAsync(manifest, token);
+            var beside = Path.Combine(root, "..", "source (restored).ttf");
+            manifest = WithItem(manifest, 0, item => item with { Status = QuarantineItemStatus.Restoring, RestoredPath = beside });
+            await store.SaveAsync(manifest, token);
+
+            var other = new FileQuarantineManifestStore(root);
+            Assert.Equal(beside, Assert.Single(Assert.Single(await other.LoadAllAsync(token)).Items).RestoredPath);
+            manifest = WithItem(manifest, 0, item => item with { Status = QuarantineItemStatus.Restored, RestoredUtc = DateTimeOffset.UnixEpoch });
+            await other.SaveAsync(manifest, token);
+
+            var restored = Assert.Single(Assert.Single(await new FileQuarantineManifestStore(root).LoadAllAsync(token)).Items);
+            Assert.Equal(QuarantineItemStatus.Restored, restored.Status);
+            Assert.Equal(beside, restored.RestoredPath);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("{\"items\":[{\"index\":2,\"fileId\":44,\"status\":1}]}")]
     [InlineData("{\"items\":[{\"index\":-1,\"fileId\":42,\"status\":1}]}")]

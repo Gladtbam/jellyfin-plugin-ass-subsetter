@@ -265,7 +265,7 @@ public sealed partial class SqliteFontRepositoryTests
         Assert.Equal(1, summaries.TotalCount);
         Assert.Empty(summaries.Items);
         Assert.Empty((await fixture.Repository.LoadMaintenanceBatchPageAsync(long.MaxValue, 10, null, CancellationToken.None)).Items);
-        Assert.Empty((await fixture.Repository.LoadQuarantineItemPageAsync(long.MaxValue, 10, new HashSet<QuarantineItemStatus> { QuarantineItemStatus.Quarantined }, CancellationToken.None)).Items);
+        Assert.Empty((await fixture.Repository.LoadQuarantineItemPageAsync(long.MaxValue, 10, new HashSet<QuarantineItemStatus> { QuarantineItemStatus.Quarantined }, false, CancellationToken.None)).Items);
     }
 
 
@@ -380,7 +380,7 @@ public sealed partial class SqliteFontRepositoryTests
     }
 
     [Fact]
-    public async Task DuplicateGroupReads_ShouldPageBeforeLoadingMembersAndScopeDetailToItsOwnGroup()
+    public async Task DuplicateGroupDetail_ShouldScopeDetailToItsOwnGroup()
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
         var token = TestContext.Current.CancellationToken;
@@ -428,19 +428,7 @@ public sealed partial class SqliteFontRepositoryTests
         var commands = new List<string>();
         using var queries = new EfQueryListener(fixture.Database.DatabasePath, onCommand: command => commands.Add(command.CommandText));
         var query = new FontManagementQuery(fixture.Repository);
-        var page = await query.GetGroupsAsync(new FontGroupQuery(2, 1, null, null, "reclaimableBytes"), token);
-        var filtered = await query.GetGroupsAsync(new FontGroupQuery(1, 1, report.Id, "quarantineCandidate", null), token);
-
-        Assert.Equal(2, page.TotalCount);
-        Assert.Equal(1, filtered.TotalCount);
-        var selected = Assert.Single(page.Items);
-        Assert.Equal(selected.Id, Assert.Single(filtered.Items).Id);
-        Assert.Equal(20, selected.ReclaimableBytes);
-        Assert.Equal([retained.Id, duplicate.Id], selected.Members.Select(member => member.FileId));
-        Assert.DoesNotContain(commands, sql => sql.Contains("\"font_relation\"", StringComparison.Ordinal)
-            || sql.Contains("\"evidence_json\"", StringComparison.Ordinal));
-        Assert.Contains(commands, sql => sql.Contains("LIMIT", StringComparison.OrdinalIgnoreCase)
-            && sql.Contains("duplicate_group", StringComparison.Ordinal));
+        var selected = Assert.Single((await fixture.Repository.GetAnalysisBatchAsync(report.Id, token))!.Groups, group => group.ReclaimableBytes == 20);
 
         commands.Clear();
         var detail = await query.GetGroupDetailAsync(report.Id, selected.Id, token);
@@ -517,58 +505,6 @@ public sealed partial class SqliteFontRepositoryTests
     }
 
     [Fact]
-    public async Task MaintenanceHistory_ShouldCountItemsWithoutLoadingEvidence()
-    {
-        await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        var token = TestContext.Current.CancellationToken;
-        var quarantine = await CreateBatchAsync(FontOperationKind.Quarantine, DateTimeOffset.UnixEpoch.AddDays(2));
-        var source = Path.Join(fixture.RootPath, "source.ttf");
-        await fixture.Repository.UpdateMaintenanceBatchAsync(quarantine with
-        {
-            Items = [new QuarantineItemRecord { FileId = 1, SourcePath = source, StagingPath = source + ".staged", QuarantinePath = source + ".quarantined", Sha256 = new byte[] { 1 } }]
-        }, token);
-        var rollback = await CreateBatchAsync(FontOperationKind.RollbackNames, DateTimeOffset.UnixEpoch.AddDays(1));
-        await fixture.Repository.UpdateMaintenanceBatchAsync(rollback with
-        {
-            RenameItems =
-            [
-                new RenameItemRecord { FileId = 1, Evidence = CreateFile(source, "First"), OldPath = source, NewPath = source + ".renamed" },
-                new RenameItemRecord { FileId = 2, Evidence = CreateFile(source + "2", "Second"), OldPath = source + "2", NewPath = source + "2.renamed" }
-            ]
-        }, token);
-
-        var commands = new List<string>();
-        using var queries = new EfQueryListener(fixture.Database.DatabasePath, onCommand: command => commands.Add(command.CommandText));
-        var query = new FontManagementQuery(fixture.Repository);
-        var all = await query.GetMaintenanceBatchesAsync(1, 10, null, token);
-        var filtered = await query.GetMaintenanceBatchesAsync(1, 1, new HashSet<FontOperationKind> { FontOperationKind.RollbackNames }, token);
-        var empty = await query.GetMaintenanceBatchesAsync(1, 1, new HashSet<FontOperationKind>(), token);
-
-        Assert.Equal(2, all.TotalCount);
-        Assert.Equal([quarantine.Id, rollback.Id], all.Items.Select(batch => batch.Id));
-        Assert.Equal([1, 2], all.Items.Select(batch => batch.ItemCount));
-        Assert.Equal(1, filtered.TotalCount);
-        Assert.Equal(rollback.OperationRequestId, Assert.Single(filtered.Items).OperationRequestId);
-        Assert.Equal(0, empty.TotalCount);
-        Assert.DoesNotContain(commands, sql => sql.Contains("\"item_json\"", StringComparison.Ordinal)
-            || sql.Contains("\"summary_json\"", StringComparison.Ordinal) || sql.Contains("\"sha256\"", StringComparison.Ordinal));
-
-        async Task<MaintenanceBatch> CreateBatchAsync(FontOperationKind kind, DateTimeOffset completed)
-        {
-            var request = await fixture.Repository.CreateOperationRequestAsync(new OperationRequest
-            {
-                Kind = kind, Status = OperationRequestStatus.Complete, IdempotencyKey = kind.ToString(),
-                RequestJson = "{}", CreatedUtc = DateTimeOffset.UnixEpoch
-            }, token);
-            return await fixture.Repository.SaveMaintenanceBatchAsync(new MaintenanceBatch
-            {
-                OperationRequestId = request.Id, Kind = kind, Status = MaintenanceBatchStatus.Complete,
-                StartedUtc = DateTimeOffset.UnixEpoch, CompletedUtc = completed, SummaryJson = "{}"
-            }, token);
-        }
-    }
-
-    [Fact]
     public async Task QuarantinePageCount_ShouldRankHistoryWithoutCorrelatedScans()
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
@@ -608,12 +544,231 @@ public sealed partial class SqliteFontRepositoryTests
             }
         });
         var page = await fixture.Repository.LoadQuarantineItemPageAsync(0, 10,
-            new HashSet<QuarantineItemStatus> { QuarantineItemStatus.Quarantined }, CancellationToken.None);
+            new HashSet<QuarantineItemStatus> { QuarantineItemStatus.Quarantined }, false, CancellationToken.None);
         Assert.Equal(40, page.TotalCount);
         Assert.Equal(10, page.Items.Count);
         Assert.NotNull(countSql);
         var plans = await ExplainAsync(fixture, countSql, parameters, TestContext.Current.CancellationToken);
         Assert.DoesNotContain(plans, plan => plan.Contains("CORRELATED", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task QuarantinePage_ShouldKeepOlderRowsThatStillHoldACopyAndReadPageAndTotalInOneQuery()
+    {
+        await using var fixture = await SqliteRepositoryFixture.CreateAsync();
+        var token = TestContext.Current.CancellationToken;
+        var held = DateTimeOffset.UnixEpoch.AddDays(1);
+        // Older rows first: a later failure or no-op for the same path must not hide a copy only the older row can restore.
+        var olderCopy = await AddQuarantineItemAsync(fixture, "older", 1, "a.ttf", QuarantineItemStatus.Quarantined, held, token);
+        var olderFailure = await AddQuarantineItemAsync(fixture, "older-failure", 3, "c.ttf", QuarantineItemStatus.FailedIo, null, token);
+        var failedRestore = await AddQuarantineItemAsync(fixture, "failed-restore", 4, "d.ttf", QuarantineItemStatus.DestinationOccupied, held, token);
+        var laterDrift = await AddQuarantineItemAsync(fixture, "later-drift", 1, "a.ttf", QuarantineItemStatus.EvidenceDrift, null, token);
+        var laterCopy = await AddQuarantineItemAsync(fixture, "later-copy", 3, "c.ttf", QuarantineItemStatus.Quarantined, held, token);
+        var laterFailure = await AddQuarantineItemAsync(fixture, "later-failure", 4, "d.ttf", QuarantineItemStatus.FailedVerification, null, token);
+        var commands = new List<string>();
+        using var queries = new EfQueryListener(fixture.Database.DatabasePath, onCommand: command => commands.Add(command.CommandText));
+        var query = new FontManagementQuery(fixture.Repository);
+
+        var quarantined = await query.GetQuarantineItemsPageAsync(1, 50, "quarantined", token);
+        var pageQueries = commands.Count(sql => sql.Contains("quarantine_item", StringComparison.Ordinal));
+        var failed = await query.GetQuarantineItemsPageAsync(1, 50, "failed", token);
+        var pastEnd = await query.GetQuarantineItemsPageAsync(3, 1, "quarantined", token);
+
+        Assert.Equal([laterCopy, olderCopy], quarantined.Items.Select(item => item.MaintenanceBatchId));
+        Assert.Equal(2, quarantined.TotalCount);
+        Assert.All(quarantined.Items, item => Assert.True(item.CanRestore));
+        Assert.Equal(1, pageQueries);
+        Assert.Equal([laterFailure, laterDrift, failedRestore], failed.Items.Select(item => item.MaintenanceBatchId));
+        Assert.DoesNotContain(olderFailure, failed.Items.Select(item => item.MaintenanceBatchId));
+        Assert.All(failed.Items, item => Assert.False(item.CanRestore));
+        Assert.Empty(pastEnd.Items);
+        Assert.Equal(2, pastEnd.TotalCount);
+    }
+
+    [Fact]
+    public async Task ActiveQuarantineFiles_ShouldIncludeHeldCopiesWorkInProgressAndQueuedSelections()
+    {
+        await using var fixture = await SqliteRepositoryFixture.CreateAsync();
+        var token = TestContext.Current.CancellationToken;
+        var held = DateTimeOffset.UnixEpoch.AddDays(1);
+        await AddQuarantineItemAsync(fixture, "quarantined", 1, "1.ttf", QuarantineItemStatus.Quarantined, held, token);
+        await AddQuarantineItemAsync(fixture, "restored", 2, "2.ttf", QuarantineItemStatus.Restored, held, token);
+        await AddQuarantineItemAsync(fixture, "failed", 3, "3.ttf", QuarantineItemStatus.FailedIo, null, token);
+        await AddQuarantineItemAsync(fixture, "failed-restore", 4, "4.ttf", QuarantineItemStatus.DestinationOccupied, held, token);
+        await AddQuarantineItemAsync(fixture, "pending", 5, "5.ttf", QuarantineItemStatus.Pending, null, token, OperationRequestStatus.Running);
+        await AddQuarantineItemAsync(fixture, "purged", 10, "10.ttf", QuarantineItemStatus.Purged, held, token);
+        await AddRequestAsync("queued", FontOperationKind.Quarantine, OperationRequestStatus.Pending, "{\"batchId\":1,\"selectedFileIds\":[6]}");
+        await AddRequestAsync("finished", FontOperationKind.Quarantine, OperationRequestStatus.Complete, "{\"batchId\":1,\"selectedFileIds\":[7]}");
+        await AddRequestAsync("restore", FontOperationKind.Restore, OperationRequestStatus.Pending, "{\"batchId\":1,\"selectedFileIds\":[8]}");
+        await AddRequestAsync("running", FontOperationKind.Quarantine, OperationRequestStatus.Running, "{\"batchId\":1,\"selectedFileIds\":[9]}");
+        await AddRequestAsync("unreadable", FontOperationKind.Quarantine, OperationRequestStatus.Pending, "not json");
+
+        var active = await fixture.Repository.LoadActiveQuarantineFileIdsAsync([10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 1], token);
+
+        Assert.Equal([1L, 4L, 5L, 6L, 9L], active);
+        Assert.Empty(await fixture.Repository.LoadActiveQuarantineFileIdsAsync([], token));
+
+        Task AddRequestAsync(string key, FontOperationKind kind, OperationRequestStatus status, string json)
+            => fixture.Repository.CreateOperationRequestAsync(new OperationRequest
+            {
+                Kind = kind, Status = status, IdempotencyKey = key, RequestJson = json, CreatedUtc = DateTimeOffset.UnixEpoch
+            }, token);
+    }
+
+    [Theory]
+    [InlineData(OperationRequestStatus.Cancelled)]
+    [InlineData(OperationRequestStatus.Failed)]
+    [InlineData(OperationRequestStatus.Complete)]
+    public async Task ActiveQuarantineFiles_ShouldReleaseFilesLeftInProgressByARequestThatEnded(OperationRequestStatus ended)
+    {
+        await using var fixture = await SqliteRepositoryFixture.CreateAsync();
+        var token = TestContext.Current.CancellationToken;
+        var held = DateTimeOffset.UnixEpoch.AddDays(1);
+        // A cancelled quarantine, or one failed as interrupted at startup, leaves its items as they were; nothing resumes them.
+        await AddQuarantineItemAsync(fixture, "ended-pending", 1, "1.ttf", QuarantineItemStatus.Pending, null, token, ended);
+        await AddQuarantineItemAsync(fixture, "ended-staged", 2, "2.ttf", QuarantineItemStatus.Staged, null, token, ended);
+        await AddQuarantineItemAsync(fixture, "ended-promoted", 3, "3.ttf", QuarantineItemStatus.Promoted, null, token, ended);
+        await AddQuarantineItemAsync(fixture, "ended-cancelled", 4, "4.ttf", QuarantineItemStatus.Cancelled, null, token, ended);
+        await AddQuarantineItemAsync(fixture, "ended-quarantined", 5, "5.ttf", QuarantineItemStatus.Quarantined, held, token, ended);
+        await AddQuarantineItemAsync(fixture, "ended-restoring", 6, "6.ttf", QuarantineItemStatus.Restoring, held, token, ended);
+        await AddQuarantineItemAsync(fixture, "running-pending", 7, "7.ttf", QuarantineItemStatus.Pending, null, token, OperationRequestStatus.Running);
+        await AddQuarantineItemAsync(fixture, "queued-cancelled", 8, "8.ttf", QuarantineItemStatus.Cancelled, null, token, OperationRequestStatus.Pending);
+
+        var active = await fixture.Repository.LoadActiveQuarantineFileIdsAsync([1, 2, 3, 4, 5, 6, 7, 8], token);
+
+        Assert.Equal([5L, 6L, 7L, 8L], active);
+    }
+
+    [Fact]
+    public async Task QuarantinePage_ShouldListItemsOfAnEndedRequestAsStoppedWithTheFailuresUntilANewerRowReplacesThem()
+    {
+        await using var fixture = await SqliteRepositoryFixture.CreateAsync();
+        var token = TestContext.Current.CancellationToken;
+        var held = DateTimeOffset.UnixEpoch.AddDays(1);
+        var waiting = await AddQuarantineItemAsync(fixture, "waiting", 1, "a.ttf", QuarantineItemStatus.Pending, null, token, OperationRequestStatus.Running);
+        var cancelled = await AddQuarantineItemAsync(fixture, "cancelled", 2, "b.ttf", QuarantineItemStatus.Cancelled, null, token, OperationRequestStatus.Cancelled);
+        await AddQuarantineItemAsync(fixture, "interrupted", 3, "c.ttf", QuarantineItemStatus.Pending, null, token, OperationRequestStatus.Failed);
+        var failure = await AddQuarantineItemAsync(fixture, "failure", 4, "d.ttf", QuarantineItemStatus.FailedIo, null, token);
+        // The file of the interrupted request was selected again and quarantined, so its stopped row is history.
+        var requarantined = await AddQuarantineItemAsync(fixture, "requarantined", 3, "c.ttf", QuarantineItemStatus.Quarantined, held, token);
+        var query = new FontManagementQuery(fixture.Repository);
+
+        var pending = await query.GetQuarantineItemsPageAsync(1, 50, "pending", token);
+        var failed = await query.GetQuarantineItemsPageAsync(1, 50, "failed", token);
+        var quarantined = await query.GetQuarantineItemsPageAsync(1, 50, "quarantined", token);
+        var pastEnd = await query.GetQuarantineItemsPageAsync(3, 1, "failed", token);
+
+        Assert.Equal([waiting], pending.Items.Select(item => item.MaintenanceBatchId));
+        Assert.False(Assert.Single(pending.Items).Stopped);
+        Assert.Equal([failure, cancelled], failed.Items.Select(item => item.MaintenanceBatchId));
+        Assert.Equal([false, true], failed.Items.Select(item => item.Stopped));
+        Assert.Equal(2, failed.TotalCount);
+        Assert.Equal([requarantined], quarantined.Items.Select(item => item.MaintenanceBatchId));
+        Assert.Empty(pastEnd.Items);
+        Assert.Equal(2, pastEnd.TotalCount);
+    }
+
+    [Fact]
+    public async Task AnalysisSelectionReads_ShouldReadOnlyCandidatesAndCountOnlyFilesThatCanStillBeSelected()
+    {
+        await using var fixture = await SqliteRepositoryFixture.CreateAsync();
+        var token = TestContext.Current.CancellationToken;
+        var generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+        await fixture.Repository.WriteInventoryAsync(generation, [CreateFile("keep.ttf", "Same"), CreateFile("copy.ttf", "Same"), CreateFile("other.ttf", "Same")], token);
+        var inventory = await fixture.Repository.LoadInventoryAsync(generation, token);
+        var report = await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch
+        {
+            GenerationId = generation,
+            Status = AnalysisBatchStatus.Complete,
+            SummaryJson = "{\"faceScores\":[]}",
+            Groups =
+            [
+                new DuplicateGroupRecord
+                {
+                    RetainedFaceId = inventory[0].Faces[0].Id,
+                    EvidenceJson = "{}",
+                    Members =
+                    [
+                        GroupMember(inventory[0], DuplicateGroupMemberDecision.Retained),
+                        GroupMember(inventory[1], DuplicateGroupMemberDecision.QuarantineCandidate),
+                        GroupMember(inventory[2], DuplicateGroupMemberDecision.QuarantineCandidate)
+                    ]
+                }
+            ]
+        }, token);
+        long[] candidates = [inventory[1].Id, inventory[2].Id];
+
+        Assert.Equal(candidates, await fixture.Repository.LoadQuarantineCandidateFileIdsAsync(report.Id, null, token));
+        Assert.Equal([inventory[2].Id], await fixture.Repository.LoadQuarantineCandidateFileIdsAsync(report.Id, [inventory[0].Id, inventory[2].Id, 999], token));
+        Assert.Empty(await fixture.Repository.LoadQuarantineCandidateFileIdsAsync(0, null, token));
+        var summary = await fixture.Repository.GetAnalysisSummaryAsync(report.Id, token);
+        Assert.Equal((report.Id, generation, 1), (summary!.Id, summary.GenerationId, summary.GroupCount));
+        Assert.Null(await fixture.Repository.GetAnalysisSummaryAsync(0, token));
+        Assert.Null(await fixture.Repository.GetAnalysisSummaryAsync(report.Id + 1, token));
+        Assert.Equal(2, (await fixture.Repository.GetLatestCompleteAnalysisSummaryAsync(token))!.Value.EligibleQuarantineCount);
+
+        await AddQuarantineItemAsync(fixture, "taken", inventory[1].Id, inventory[1].Path, QuarantineItemStatus.Quarantined, DateTimeOffset.UnixEpoch, token);
+
+        Assert.Equal(1, (await fixture.Repository.GetLatestCompleteAnalysisSummaryAsync(token))!.Value.EligibleQuarantineCount);
+    }
+
+    [Fact]
+    public async Task ActiveOperations_ShouldListBoundedNewestPendingAndRunningRequestsWithoutPayloads()
+    {
+        await using var fixture = await SqliteRepositoryFixture.CreateAsync();
+        var token = TestContext.Current.CancellationToken;
+        var ids = new List<long>();
+        foreach (var (kind, status) in new[]
+        {
+            (FontOperationKind.Analyze, OperationRequestStatus.Running),
+            (FontOperationKind.Quarantine, OperationRequestStatus.Pending),
+            (FontOperationKind.Purge, OperationRequestStatus.Complete),
+            (FontOperationKind.Analyze, OperationRequestStatus.Pending),
+            (FontOperationKind.Restore, OperationRequestStatus.Failed)
+        })
+        {
+            ids.Add((await fixture.Repository.CreateOperationRequestAsync(new OperationRequest
+            {
+                Kind = kind, Status = status, IdempotencyKey = "active-" + ids.Count, RequestJson = "{\"selectedFileIds\":[1]}", CreatedUtc = DateTimeOffset.UnixEpoch
+            }, token)).Id);
+        }
+
+        var all = await fixture.Repository.LoadActiveOperationRequestsAsync(null, 10, token);
+        var analyze = await fixture.Repository.LoadActiveOperationRequestsAsync(new HashSet<FontOperationKind> { FontOperationKind.Analyze }, 1, token);
+
+        Assert.Equal([ids[3], ids[1], ids[0]], all.Select(request => request.Id));
+        Assert.All(all, request => Assert.Empty(request.RequestJson));
+        Assert.Equal([ids[3]], analyze.Select(request => request.Id));
+        Assert.Empty(await fixture.Repository.LoadActiveOperationRequestsAsync(new HashSet<FontOperationKind>(), 10, token));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => fixture.Repository.LoadActiveOperationRequestsAsync(null, 0, token));
+    }
+
+    private static async Task<long> AddQuarantineItemAsync(
+        SqliteRepositoryFixture fixture, string key, long fileId, string path, QuarantineItemStatus status, DateTimeOffset? quarantinedUtc, CancellationToken token,
+        OperationRequestStatus requestStatus = OperationRequestStatus.Complete)
+    {
+        var request = await fixture.Repository.CreateOperationRequestAsync(new OperationRequest
+        {
+            Kind = FontOperationKind.Quarantine, Status = requestStatus,
+            IdempotencyKey = "quarantine-item-" + key, RequestJson = "{}", CreatedUtc = DateTimeOffset.UnixEpoch
+        }, token);
+        var batch = await fixture.Repository.SaveMaintenanceBatchAsync(new MaintenanceBatch
+        {
+            OperationRequestId = request.Id, Kind = FontOperationKind.Quarantine,
+            Status = MaintenanceBatchStatus.Complete, StartedUtc = DateTimeOffset.UnixEpoch, SummaryJson = "{}"
+        }, token);
+        await fixture.Repository.UpdateMaintenanceBatchAsync(batch with
+        {
+            Items =
+            [
+                new QuarantineItemRecord
+                {
+                    FileId = fileId, SourcePath = path, StagingPath = "staging-" + key, QuarantinePath = "quarantine-" + key,
+                    Sha256 = new byte[] { 1 }, Status = status, QuarantinedUtc = quarantinedUtc
+                }
+            ]
+        }, token);
+        return batch.Id;
     }
 
     private static async Task<IReadOnlyList<string>> ExplainAsync(

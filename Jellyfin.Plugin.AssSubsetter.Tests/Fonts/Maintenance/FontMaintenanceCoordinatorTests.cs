@@ -35,4 +35,55 @@ public sealed class FontMaintenanceCoordinatorTests
         await using var exclusiveLease = await exclusiveTask.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         Assert.True(exclusiveTask.IsCompletedSuccessfully);
     }
+
+    [Fact]
+    public async Task SharedMaintenanceLease_ShouldLetReadersInButKeepWritersOut()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var coordinator = new FontMaintenanceCoordinator();
+        RuntimeFontFace face = new(1, "/fonts/retained.ttf", 0, "Example", "Regular", ["Example"], 400, 5, 0, false, false, "TrueType", 0, false);
+        var verifying = await coordinator.AcquireAsync(["/fonts/quarantined.ttf"], [face.Path], token);
+
+        // A subtitle read and another verification of the same replacement go ahead while it is verified.
+        await using (await coordinator.AcquireReadAsync(face, token).WaitAsync(TimeSpan.FromSeconds(5), token))
+        {
+            await using var second = await coordinator.AcquireAsync([], [face.Path], token).WaitAsync(TimeSpan.FromSeconds(5), token);
+        }
+
+        // A maintenance operation that would change the replacement still waits.
+        var writer = coordinator.AcquireExclusiveAsync([face.Path], token);
+        Assert.False(writer.IsCompleted);
+        await verifying.DisposeAsync();
+        await using var written = await writer.WaitAsync(TimeSpan.FromSeconds(5), token);
+    }
+
+    [Fact]
+    public async Task Coordinator_ShouldForgetPathsOnceTheirLeasesEnd()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var coordinator = new FontMaintenanceCoordinator();
+        for (var index = 0; index < 100; index++)
+        {
+            RuntimeFontFace face = new(index, "/fonts/font-" + index + ".ttf", 0, "Example", "Regular", ["Example"], 400, 5, 0, false, false, "TrueType", 0, false);
+            await using (await coordinator.AcquireReadAsync(face, token))
+            {
+            }
+
+            await using (await coordinator.AcquireAsync(["/fonts/moved-" + index + ".ttf"], [face.Path], token))
+            {
+            }
+
+            Assert.False(coordinator.IsInUse(face.Path));
+        }
+
+        using var cancelled = new CancellationTokenSource();
+        await using (await coordinator.AcquireExclusiveAsync(["/fonts/held.ttf"], token))
+        {
+            var waiting = coordinator.AcquireExclusiveAsync(["/fonts/held.ttf"], cancelled.Token);
+            await cancelled.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+        }
+
+        Assert.Equal(0, coordinator.TrackedPathCount);
+    }
 }

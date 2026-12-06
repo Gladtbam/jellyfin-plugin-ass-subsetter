@@ -32,4 +32,15 @@ public interface IFontOperationRepository : IFontOperationReader
     /// <param name="cancellationToken">A token that cancels the update.</param>
     /// <returns>A task representing the update.</returns>
     Task UpdateOperationAsync(OperationRequest request, CancellationToken cancellationToken);
+
+    /// <summary>
+    ///     Closes requests that a previous process left running, after startup recovery and before new work is claimed.
+    ///     They are not run again: a request whose batch finished takes the batch's outcome, and any other request fails
+    ///     with <paramref name="error"/> and fails its running batch, which releases its rename reservations.
+    /// </summary>
+    /// <remarks>Rename candidate refreshes, and analyses that are still generating rename candidates, have their own recovery and are left alone.</remarks>
+    /// <param name="error">The error recorded on each failed request.</param>
+    /// <param name="cancellationToken">Cancels the write.</param>
+    /// <returns>The number of requests closed.</returns>
+    Task<int> FailInterruptedOperationsAsync(string error, CancellationToken cancellationToken);
 }

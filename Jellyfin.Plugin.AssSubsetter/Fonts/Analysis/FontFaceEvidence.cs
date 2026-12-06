@@ -14,13 +14,29 @@ public sealed record FontFaceEvidence
     /// <summary>Gets the persisted containing-file identifier.</summary>
     public long FileId { get; init; }
 
-    /// <summary>Gets a value indicating whether parsing produced complete safe evidence.</summary>
+    /// <summary>
+    /// Gets a value indicating whether the evidence can be trusted: the file was re-hashed against the inventory and the
+    /// Face was parsed and fingerprinted completely. Exact-content relationships need only this.
+    /// </summary>
     public bool IsClassifiable { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether the Face loads: Skia and HarfBuzz passed and no available native or structural
+    /// verifier failed. A verifier that could not run (Unknown) does not count against it. An exact-content copy may
+    /// replace another only when the copy that stays loads.
+    /// </summary>
+    public bool IsLoadVerified { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether every native loader passed and every optional capability passed or is absent.
+    /// Relationships between Faces whose content differs need this on both sides.
+    /// </summary>
+    public bool IsFunctionallyVerified { get; init; }
 
     /// <summary>Gets the reason evidence is incomplete.</summary>
     public string? ClassificationError { get; init; }
 
-    /// <summary>Gets a value indicating whether every encoded character has complete rendering evidence.</summary>
+    /// <summary>Gets a value indicating whether the Face is functionally verified and every encoded character has rendering evidence.</summary>
     public bool IsDeepEvidenceComplete { get; init; }
 
     /// <summary>Gets the stable identity of the containing physical file.</summary>
@@ -61,6 +77,15 @@ public sealed record FontFaceEvidence
     public IReadOnlyDictionary<ulong, ReadOnlyMemory<byte>> VariationFingerprints { get; init; }
         = new Dictionary<ulong, ReadOnlyMemory<byte>>();
 
+    /// <summary>
+    /// Gets the glyph each encoded character maps to: one big-endian 16-bit glyph ID per scalar, in
+    /// <see cref="UnicodeCoverage"/> order. Empty when the mapping was not verified.
+    /// </summary>
+    public ReadOnlyMemory<byte> GlyphMap { get; init; }
+
+    /// <summary>Gets the glyph of every Unicode variation sequence, keyed by selector shifted 21 bits plus base scalar.</summary>
+    public IReadOnlyDictionary<ulong, ushort> VariationGlyphs { get; init; } = new Dictionary<ulong, ushort>();
+
     /// <summary>Gets normalized rendering fingerprints for every comparable encoded character.</summary>
     public IReadOnlyDictionary<uint, ReadOnlyMemory<byte>> CharacterFingerprints { get; init; }
         = new Dictionary<uint, ReadOnlyMemory<byte>>();
@@ -69,4 +94,12 @@ public sealed record FontFaceEvidence
     [JsonInclude]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     internal bool IsMappingOnlyEvidence { get; init; }
+
+    /// <summary>Gets or initializes a value indicating whether the inventory scan recorded runtime preference; analysis keeps it for a Face it does not inspect.</summary>
+    [JsonIgnore]
+    internal bool ScannedRuntimePreferred { get; init; }
+
+    /// <summary>Gets the retention score the inventory scan recorded; analysis keeps it for a Face it does not inspect.</summary>
+    [JsonIgnore]
+    internal int ScannedRetentionScore { get; init; }
 }

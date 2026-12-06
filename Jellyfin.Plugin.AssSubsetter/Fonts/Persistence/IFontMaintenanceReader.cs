@@ -34,7 +34,11 @@ public interface IFontMaintenanceReader
     /// <param name="offset">The zero-based row offset.</param>
     /// <param name="pageSize">The bounded page size.</param>
     /// <param name="statuses">The item states included in this view.</param>
+    /// <param name="includeStopped">
+    ///     Whether the view lists stopped items: items left pending, staged, promoted or cancelled by a quarantine request
+    ///     that is no longer pending or running. Such an item never matches <paramref name="statuses"/>.
+    /// </param>
     /// <param name="cancellationToken">Cancels the query.</param>
     /// <returns>The matching items and exact total count.</returns>
-    Task<FontRepositoryPage<QuarantineItemRecord>> LoadQuarantineItemPageAsync(long offset, int pageSize, IReadOnlySet<QuarantineItemStatus> statuses, CancellationToken cancellationToken);
+    Task<FontRepositoryPage<QuarantineItemRecord>> LoadQuarantineItemPageAsync(long offset, int pageSize, IReadOnlySet<QuarantineItemStatus> statuses, bool includeStopped, CancellationToken cancellationToken);
 }

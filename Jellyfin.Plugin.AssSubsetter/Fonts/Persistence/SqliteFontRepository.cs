@@ -495,6 +495,84 @@ public sealed partial class SqliteFontRepository : IFontRepository
             cancellationToken);
     }
 
+    /// <inheritdoc/>
+    public Task<int> FailInterruptedOperationsAsync(string error, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(error);
+        return _database.WriteAsync(
+            async (connection, token) =>
+            {
+                var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
+                await using var transactionScope = transaction.ConfigureAwait(false);
+                var interrupted = new List<(long RequestId, MaintenanceBatchStatus? BatchStatus)>();
+                var select = connection.CreateCommand();
+                await using (select.ConfigureAwait(false))
+                {
+                    select.Transaction = transaction;
+                    select.CommandText = """
+                        SELECT r.id, b.status
+                        FROM operation_request r
+                        LEFT JOIN maintenance_batch b ON b.operation_request_id = r.id
+                        WHERE r.status = $running
+                          AND r.operation_kind <> $refreshKind
+                          AND NOT (r.operation_kind = $analyzeKind AND r.id IN (
+                              SELECT operation_request_id FROM rename_candidate_state
+                              WHERE operation_request_id IS NOT NULL AND status IN ($statePending, $stateRunning)));
+                        """;
+                    select.Parameters.AddWithValue("$running", (int)OperationRequestStatus.Running);
+                    select.Parameters.AddWithValue("$refreshKind", (int)FontOperationKind.RefreshRenameCandidates);
+                    select.Parameters.AddWithValue("$analyzeKind", (int)FontOperationKind.Analyze);
+                    select.Parameters.AddWithValue("$statePending", (int)FontRenameCandidateGenerationStatus.Pending);
+                    select.Parameters.AddWithValue("$stateRunning", (int)FontRenameCandidateGenerationStatus.Running);
+                    var reader = await select.ExecuteReaderAsync(token).ConfigureAwait(false);
+                    await using var readerScope = reader.ConfigureAwait(false);
+                    while (await reader.ReadAsync(token).ConfigureAwait(false))
+                    {
+                        interrupted.Add((reader.GetInt64(0), await reader.IsDBNullAsync(1, token).ConfigureAwait(false) ? null : (MaintenanceBatchStatus)reader.GetInt32(1)));
+                    }
+                }
+
+                var completedUtc = FormatDate(DateTimeOffset.UtcNow);
+                foreach (var (requestId, batchStatus) in interrupted)
+                {
+                    var (status, requestError) = InterruptedOutcome(batchStatus, error);
+                    var update = connection.CreateCommand();
+                    await using var updateScope = update.ConfigureAwait(false);
+                    update.Transaction = transaction;
+                    update.CommandText = """
+                        UPDATE operation_request SET status = $status, completed_utc = $completedUtc, error = $error
+                        WHERE id = $id AND status = $running;
+                        UPDATE maintenance_batch SET status = $batchFailed, completed_utc = $completedUtc
+                        WHERE operation_request_id = $id AND status = $batchRunning;
+                        """;
+                    update.Parameters.AddWithValue("$status", (int)status);
+                    update.Parameters.AddWithValue("$completedUtc", completedUtc);
+                    update.Parameters.AddWithValue("$error", (object?)requestError ?? DBNull.Value);
+                    update.Parameters.AddWithValue("$id", requestId);
+                    update.Parameters.AddWithValue("$running", (int)OperationRequestStatus.Running);
+                    update.Parameters.AddWithValue("$batchFailed", (int)MaintenanceBatchStatus.Failed);
+                    update.Parameters.AddWithValue("$batchRunning", (int)MaintenanceBatchStatus.Running);
+                    await update.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                }
+
+                await transaction.CommitAsync(token).ConfigureAwait(false);
+                return interrupted.Count;
+            },
+            cancellationToken);
+    }
+
+    /// <summary>Chooses how an interrupted request is closed: with its batch's outcome when the batch finished, else as failed.</summary>
+    /// <param name="batchStatus">The status of the request's batch, or <see langword="null"/> when it has none.</param>
+    /// <param name="error">The error for a request that did not finish.</param>
+    /// <returns>The request's final status and error.</returns>
+    internal static (OperationRequestStatus Status, string? Error) InterruptedOutcome(MaintenanceBatchStatus? batchStatus, string error)
+        => batchStatus switch
+        {
+            MaintenanceBatchStatus.Complete or MaintenanceBatchStatus.Partial => (OperationRequestStatus.Complete, null),
+            MaintenanceBatchStatus.Cancelled => (OperationRequestStatus.Cancelled, null),
+            _ => (OperationRequestStatus.Failed, error)
+        };
+
     /// <summary>Persists a new durable maintenance batch linked one-to-one with its immutable operation request.</summary>
     /// <param name="batch">The unpersisted maintenance batch.</param>
     /// <param name="cancellationToken">A token that cancels persistence.</param>

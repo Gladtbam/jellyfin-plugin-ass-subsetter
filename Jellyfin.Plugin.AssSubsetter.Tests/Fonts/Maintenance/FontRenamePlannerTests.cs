@@ -315,6 +315,26 @@ public sealed class FontRenamePlannerTests : IDisposable
         Assert.Equal(Path.Combine(_root, "Aparajita-Bold.ttf"), result.NewPath);
     }
 
+    [Theory]
+    [InlineData("Fonts/A.ttf", "Fonts/A.ttf", false, true)]
+    [InlineData("fonts/A.ttf", "Fonts/A.ttf", true, true)]
+    [InlineData("fonts/A.ttf", "Fonts/A.ttf", false, false)]
+    [InlineData("Fonts/a.ttf", "Fonts/A.ttf", true, false)]
+    [InlineData("fonts/a.ttf", "Fonts/A.ttf", true, false)]
+    public void OnlyAFolderCaseDifferenceCountsAsNormalizedOnACaseInsensitiveVolume(string path, string candidate, bool ignoreCase, bool expected)
+        => Assert.Equal(expected, FontRenamePlanner.IsAlreadyNormalized(Path.Combine(_root, path), Path.Combine(_root, candidate), ignoreCase));
+
+    [Fact]
+    public void FolderCaseDifferenceIsAlreadyNormalizedOnWindows()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows paths compare without regard to case.");
+        var source = Source(Path.Combine(_root, "fonts", "Aparajita-Bold.ttf"));
+
+        var result = Build([source], new(FontNamingRules.DefaultFileNameTemplate, "Fonts", false)).Items.Single();
+
+        Assert.Equal("already-normalized", result.SkipReason);
+    }
+
     [Fact]
     public void TruncationCannotCreateUnsafeDeviceName()
     {

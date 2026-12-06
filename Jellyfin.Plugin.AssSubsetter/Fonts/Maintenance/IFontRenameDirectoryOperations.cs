@@ -1,3 +1,4 @@
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
@@ -10,6 +11,12 @@ public interface IFontRenameDirectoryOperations
     /// <summary>Creates a read-only scope whose evidence may be reused for one preview calculation.</summary>
     /// <returns>A fresh preview scope. Execution must use the original uncached operations.</returns>
     IFontRenameDirectoryOperations CreatePreviewScope() => this;
+
+    /// <summary>Reports whether the volume holding a path matches names without regard to case.</summary>
+    /// <remarks>Windows volumes count as case-insensitive, matching how font paths are compared on Windows.</remarks>
+    /// <param name="path">A path on the volume.</param>
+    /// <returns><see langword="true"/> when names that differ only in case name the same file.</returns>
+    bool IsCaseInsensitive(string path) => OperatingSystem.IsWindows();
 
     /// <summary>Checks actual filesystem capabilities without creating directories.</summary>
     /// <param name="sourceFile">The existing source font.</param>

@@ -8,6 +8,13 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 /// <summary>Provides the immutable recovery document stored beside a quarantine batch.</summary>
 public sealed record QuarantineManifest
 {
+    /// <summary>
+    ///     The oldest analysis evidence version whose manifests are still read, so copies quarantined before an evidence
+    ///     upgrade can be restored and recovered. Expiry deletes such a copy only when every Face was an exact copy of
+    ///     its replacement, because older evidence may have judged other relationships wrongly.
+    /// </summary>
+    internal const int OldestSupportedEvidenceVersion = 3;
+
     /// <summary>Gets the manifest schema version.</summary>
     public required int Version { get; init; }
 
@@ -42,7 +49,7 @@ public sealed record QuarantineManifest
             throw new InvalidDataException($"Unsupported quarantine manifest version {Version}.");
         }
 
-        if (EvidenceVersion != FontDuplicateAnalyzer.CurrentEvidenceVersion)
+        if (EvidenceVersion is < OldestSupportedEvidenceVersion or > FontDuplicateAnalyzer.CurrentEvidenceVersion)
         {
             throw new InvalidDataException($"Unsupported quarantine evidence version {EvidenceVersion}.");
         }

@@ -14,4 +14,15 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Api;
 /// <param name="ExpiresUtc">The fixed expiry time.</param>
 /// <param name="RestoredUtc">The successful restore time.</param>
 /// <param name="Error">The safe durable item diagnostic.</param>
-public sealed record QuarantineItemDto(long Id, long MaintenanceBatchId, long FileId, QuarantineItemStatus Status, string SourcePath, string QuarantinePath, DateTimeOffset? QuarantinedUtc, DateTimeOffset? ExpiresUtc, DateTimeOffset? RestoredUtc, string? Error);
+public sealed record QuarantineItemDto(long Id, long MaintenanceBatchId, long FileId, QuarantineItemStatus Status, string SourcePath, string QuarantinePath, DateTimeOffset? QuarantinedUtc, DateTimeOffset? ExpiresUtc, DateTimeOffset? RestoredUtc, string? Error)
+{
+    /// <summary>Gets a value indicating whether the page may offer this item for restore.</summary>
+    public bool CanRestore { get; init; }
+
+    /// <summary>
+    ///     Gets a value indicating whether the item is stopped: its quarantine request ended (cancelled, failed, or
+    ///     interrupted) before the item finished, so the request no longer carries it on. Its source font is still in its
+    ///     folder and may be selected again; recovery may still finish a copy that was already staged or promoted.
+    /// </summary>
+    public bool Stopped { get; init; }
+}

@@ -125,7 +125,8 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
             provider.GetRequiredService<IQuarantineFileSystem>(),
             provider.GetRequiredService<IFontRenameDirectoryOperations>(),
             provider.GetRequiredService<FontMaintenanceCoordinator>(),
-            provider.GetRequiredService<IQuarantineManifestStore>()));
+            provider.GetRequiredService<IQuarantineManifestStore>(),
+            provider.GetService<ILogger<FontRenameCandidateService>>()));
         serviceCollection.AddSingleton<IFontFilenameNormalizationExecutor>(provider => new FontFilenameNormalizer(
             provider.GetRequiredService<IFontRepository>(),
             provider.GetRequiredService<FontMaintenanceCoordinator>(),
@@ -171,10 +172,19 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<IFontRestoreRequestDispatcher>(provider => provider.GetRequiredService<FontRestoreRequestWorker>());
         serviceCollection.AddSingleton<IHostedService>(provider => provider.GetRequiredService<FontRestoreRequestWorker>());
 
-        serviceCollection.AddSingleton(provider => new RuntimeFontLibrary(
-            provider.GetRequiredService<IFontRepository>(),
-            provider.GetRequiredService<FontInventoryScanner>(),
-            provider.GetRequiredService<FontMaintenanceCoordinator>()));
+        serviceCollection.AddSingleton(provider =>
+        {
+            // Resolved on first publication, so the library does not need the manifest storage paths to be constructed.
+            var quarantineFences = new Lazy<QuarantineFenceCalculator>(() => new QuarantineFenceCalculator(
+                provider.GetRequiredService<IQuarantineManifestStore>(),
+                provider.GetRequiredService<IFontRepository>(),
+                provider.GetRequiredService<ILogger<RuntimeFontLibrary>>()));
+            return new RuntimeFontLibrary(
+                provider.GetRequiredService<IFontRepository>(),
+                provider.GetRequiredService<FontInventoryScanner>(),
+                provider.GetRequiredService<FontMaintenanceCoordinator>(),
+                token => quarantineFences.Value.ComputeAsync(token));
+        });
         serviceCollection.AddHostedService<FontRuntimeSnapshotStartupService>();
         serviceCollection.AddSingleton<AssDocumentParser>();
 

@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Fixtures;
+using SkiaSharp;
 
 namespace Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Inventory;
 
@@ -229,6 +230,77 @@ public sealed class FontFaceInspectorTests
 
         Assert.False(inspected.IsClassifiable);
         Assert.Contains("cmap format 4", inspected.Error, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(200)]
+    public void Inspect_ShouldCutAFormat4LengthThatRunsPastTheCmapTableAsFreeTypeAndHarfBuzzDo(int excess)
+    {
+        // One format 4 subtable mapping U+0020-U+0023 to glyphs 1-4, whose declared length may overrun the table.
+        var cmap = new byte[44];
+        BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(2), 1);
+        BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(4), 3);
+        BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(6), 1);
+        BinaryPrimitives.WriteUInt32BigEndian(cmap.AsSpan(8), 12);
+        var subtable = cmap.AsSpan(12);
+        BinaryPrimitives.WriteUInt16BigEndian(subtable, 4);
+        BinaryPrimitives.WriteUInt16BigEndian(subtable[2..], (ushort)(32 + excess));
+        BinaryPrimitives.WriteUInt16BigEndian(subtable[6..], 4);
+        BinaryPrimitives.WriteUInt16BigEndian(subtable[8..], 4);
+        BinaryPrimitives.WriteUInt16BigEndian(subtable[10..], 1);
+        BinaryPrimitives.WriteUInt16BigEndian(subtable[14..], 0x23);
+        BinaryPrimitives.WriteUInt16BigEndian(subtable[16..], 0xFFFF);
+        BinaryPrimitives.WriteUInt16BigEndian(subtable[20..], 0x20);
+        BinaryPrimitives.WriteUInt16BigEndian(subtable[22..], 0xFFFF);
+        BinaryPrimitives.WriteUInt16BigEndian(subtable[24..], unchecked((ushort)(1 - 0x20)));
+        BinaryPrimitives.WriteUInt16BigEndian(subtable[26..], 1);
+
+        var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(GeneratedAnalysisFont.Create(cmap)).Faces[0]);
+
+        Assert.True(inspected.IsClassifiable, inspected.Error);
+        Assert.Equal([new UnicodeRange(0x20, 0x23)], inspected.UnicodeCoverage);
+        Assert.Equal((ushort)4, inspected.UnicodeMappings[0x23]);
+    }
+
+    [Fact]
+    public void InspectForInventory_ShouldStoreTheSameEvidenceAsAFullInspection()
+    {
+        byte[] defaultFont;
+        using (var stream = SKTypeface.Default.OpenStream())
+        using (var data = SKData.Create(stream))
+        {
+            defaultFont = data.ToArray();
+        }
+
+        byte[][] fonts =
+        [
+            defaultFont,
+            TestFontBuilder.Sfnt().WithName("Format 4").WithCmapFormat4(0x20, 0x7e).Build(),
+            TestFontBuilder.Sfnt().WithName("Symbol").WithCmapFormat4(0xF020, 0xF07E).Build(),
+            TestFontBuilder.Sfnt().WithName("Format 12").WithCmapFormat12(0x41, 0x1F600).Build(),
+            TestFontBuilder.Sfnt().WithName("Variation").WithCmapFormat12And14(0x41, 0x42, 0xfe0f).Build()
+        ];
+        foreach (var font in fonts)
+        {
+            using var data = SKData.CreateCopy(font);
+            var face = OpenTypeFontReader.Read(font).Faces[0];
+
+            var full = FontFaceInspector.Inspect(data, face);
+            var inventory = FontFaceInspector.InspectForInventory(data, face);
+
+            Assert.Equal(full.IsClassifiable, inventory.IsClassifiable);
+            Assert.Equal(full.Error, inventory.Error);
+            Assert.Equal(full.FamilyName, inventory.FamilyName);
+            Assert.Equal(full.StyleName, inventory.StyleName);
+            Assert.Equal(full.Names, inventory.Names);
+            Assert.Equal(full.NameRecords, inventory.NameRecords);
+            Assert.Equal(full.UnicodeCoverage, inventory.UnicodeCoverage);
+            Assert.Equal(full.VariationSelectors, inventory.VariationSelectors);
+            Assert.Equal(full.IsMappingComplete, inventory.IsMappingComplete);
+            Assert.Equal(full.ValidCmapCount, inventory.ValidCmapCount);
+            Assert.Equal((full.Weight, full.Width, full.IsItalic, full.Technology, full.UnitsPerEm, full.Version), (inventory.Weight, inventory.Width, inventory.IsItalic, inventory.Technology, inventory.UnitsPerEm, inventory.Version));
+        }
     }
 
     private static byte[] NameTable(params (ushort PlatformId, ushort EncodingId, ushort LanguageId, ushort NameId, byte[] Data)[] records)

@@ -21,6 +21,11 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Api;
 [TypeFilter(typeof(FontCatalogReadinessFilter))]
 public sealed class FontManagementController : ControllerBase
 {
+    /// <summary>The most operations the active-operation list returns.</summary>
+    internal const int MaximumActiveOperations = 20;
+
+    private const string StaleSelectionError = "The selected analysis batch or file selection is missing, invalid, or stale.";
+    private const string StaleAllVerifiedError = "The analysis batch is missing, stale, or has no verified quarantine candidates.";
     private readonly FontManagementQuery _query;
     private readonly FontOperationRequestStore _requestStore;
     private readonly FontRenameCandidateService _renameCandidates;
@@ -45,7 +50,7 @@ public sealed class FontManagementController : ControllerBase
         _operationDispatcher = operationDispatcher ?? throw new ArgumentNullException(nameof(operationDispatcher));
         _restoreDispatcher = restoreDispatcher ?? throw new ArgumentNullException(nameof(restoreDispatcher));
         _renameCandidates = renameCandidates ?? throw new ArgumentNullException(nameof(renameCandidates));
-        _candidateRefreshQueue = candidateRefreshQueue;
+        _candidateRefreshQueue = candidateRefreshQueue ?? throw new ArgumentNullException(nameof(candidateRefreshQueue));
     }
 
     /// <summary>Gets the persisted font inventory overview.</summary>
@@ -61,27 +66,6 @@ public sealed class FontManagementController : ControllerBase
     /// <returns>The bounded analysis-report page.</returns>
     [HttpGet("analysis-batches")]
     public Task<PagedResult<AnalysisBatchDto>> GetAnalysisBatchesAsync(int page = 1, int pageSize = 50, CancellationToken cancellationToken = default) => _query.GetAnalysisBatchesAsync(page, pageSize, cancellationToken);
-
-    /// <summary>Gets pageable duplicate groups from a persisted analysis report.</summary>
-    /// <param name="page">The requested one-based page.</param>
-    /// <param name="pageSize">The requested page size.</param>
-    /// <param name="analysisBatchId">The optional source analysis report.</param>
-    /// <param name="decision">The allowlisted member decision filter.</param>
-    /// <param name="sort">The allowlisted group sort field.</param>
-    /// <param name="cancellationToken">A token that cancels the read.</param>
-    /// <returns>The bounded group page.</returns>
-    [HttpGet("groups")]
-    public async Task<ActionResult<PagedResult<FontGroupDto>>> GetGroupsAsync(int page = 1, int pageSize = 50, long? analysisBatchId = null, string? decision = null, string? sort = null, CancellationToken cancellationToken = default)
-    {
-        try
-        {
-            return await _query.GetGroupsAsync(new FontGroupQuery(page, pageSize, analysisBatchId, decision, sort), cancellationToken).ConfigureAwait(false);
-        }
-        catch (ArgumentException exception)
-        {
-            return BadRequest(new { error = exception.Message });
-        }
-    }
 
     /// <summary>Gets pageable persisted relationship and unclassifiable-state report rows.</summary>
     /// <param name="page">The requested one-based page.</param>
@@ -126,17 +110,14 @@ public sealed class FontManagementController : ControllerBase
     [HttpGet("analysis-batches/{analysisBatchId:long}/groups/{groupId:long}")]
     public async Task<ActionResult<FontGroupDetailDto>> GetGroupDetailAsync(long analysisBatchId, long groupId, CancellationToken cancellationToken)
     {
+        if (analysisBatchId <= 0 || groupId <= 0)
+        {
+            return NotFound();
+        }
+
         var detail = await _query.GetGroupDetailAsync(analysisBatchId, groupId, cancellationToken).ConfigureAwait(false);
         return detail is null ? NotFound() : detail;
     }
-
-    /// <summary>Gets pageable durable quarantine and other maintenance batches.</summary>
-    /// <param name="page">The requested one-based page.</param>
-    /// <param name="pageSize">The requested page size.</param>
-    /// <param name="cancellationToken">A token that cancels the read.</param>
-    /// <returns>The bounded maintenance-batch page.</returns>
-    [HttpGet("quarantine/batches")]
-    public Task<PagedResult<MaintenanceBatchDto>> GetQuarantineBatchesAsync(int page = 1, int pageSize = 50, CancellationToken cancellationToken = default) => _query.GetMaintenanceBatchesAsync(page, pageSize, new HashSet<FontOperationKind> { FontOperationKind.Quarantine }, cancellationToken);
 
     /// <summary>Gets the latest active quarantine items across batches by status.</summary>
     /// <param name="page">The requested one-based page.</param>
@@ -155,17 +136,6 @@ public sealed class FontManagementController : ControllerBase
         {
             return BadRequest(new { error = exception.Message });
         }
-    }
-
-    /// <summary>Gets durable quarantine item outcomes for one batch.</summary>
-    /// <param name="batchId">The persisted maintenance batch identifier.</param>
-    /// <param name="cancellationToken">A token that cancels the read.</param>
-    /// <returns>The item outcomes or a not-found response.</returns>
-    [HttpGet("quarantine/batches/{batchId:long}/items")]
-    public async Task<ActionResult<IReadOnlyList<QuarantineItemDto>>> GetQuarantineItemsAsync(long batchId, CancellationToken cancellationToken)
-    {
-        var items = await _query.GetQuarantineItemsAsync(batchId, cancellationToken).ConfigureAwait(false);
-        return items is null ? NotFound() : Ok(items);
     }
 
     /// <summary>Gets read-only current and historical filename status rows.</summary>
@@ -187,20 +157,6 @@ public sealed class FontManagementController : ControllerBase
         }
     }
 
-    /// <summary>Gets original and target paths with durable execution outcomes.</summary>
-    /// <param name="batchId">The executed rename or rollback batch.</param>
-    /// <param name="cancellationToken">Cancels the read.</param>
-    /// <returns>Execution items or a not-found response.</returns>
-    [HttpGet("rename/batches/{batchId:long}/items")]
-    public async Task<ActionResult<IReadOnlyList<RenameItemDto>>> GetRenameBatchItemsAsync(long batchId, CancellationToken cancellationToken)
-    {
-        var batch = await _repository.GetMaintenanceBatchAsync(batchId, cancellationToken).ConfigureAwait(false);
-        return batch is null || batch.Kind is not FontOperationKind.NormalizeNames and not FontOperationKind.RollbackNames ? NotFound() : Ok(batch.RenameItems.Select(item => ToRenameItemDto(item.FileId, item.Evidence, item.OldPath, item.NewPath, item.SourceRoot, item.NamingEvidence, item.CollisionFingerprint, item.Status, item.Error)).ToArray());
-    }
-
-    private static RenameItemDto ToRenameItemDto(long fileId, FontFileRecord evidence, string oldPath, string? newPath, string? sourceRoot, FontNamingEvidence namingEvidence, string? collisionFingerprint, RenameItemStatus status, string? error)
-        => new(fileId, oldPath, newPath, Convert.ToHexString(evidence.Sha256.Span).ToLowerInvariant(), sourceRoot, namingEvidence, collisionFingerprint, status, error) { InspectionError = evidence.Error };
-
     /// <summary>Gets durable directory outcomes without changing the file results.</summary>
     /// <param name="batchId">The filename execution or rollback batch.</param>
     /// <param name="cancellationToken">Cancels the read.</param>
@@ -221,27 +177,6 @@ public sealed class FontManagementController : ControllerBase
         return Ok(records.Select(record => new RenameDirectoryDto(record.Path, record.Action.ToString(), record.Status.ToString(), record.Error)).ToArray());
     }
 
-    /// <summary>Gets durable filename execution and rollback batches, excluding immutable preview plans.</summary>
-    /// <param name="page">The requested one-based page.</param>
-    /// <param name="pageSize">The requested page size.</param>
-    /// <param name="cancellationToken">A token that cancels the read.</param>
-    /// <returns>The bounded maintenance-batch page used as the rename-batch shape.</returns>
-    [HttpGet("rename/batches")]
-    public Task<PagedResult<MaintenanceBatchDto>> GetRenameBatchesAsync(int page = 1, int pageSize = 50, CancellationToken cancellationToken = default) => _query.GetMaintenanceBatchesAsync(page, pageSize, new HashSet<FontOperationKind> { FontOperationKind.NormalizeNames, FontOperationKind.RollbackNames }, cancellationToken);
-
-    /// <summary>Gets safe SQLite health diagnostics.</summary>
-    /// <param name="cancellationToken">A token that cancels the diagnostic read.</param>
-    /// <returns>The safe database health snapshot.</returns>
-    [HttpGet("database-health")]
-    public Task<DatabaseHealthDto> GetDatabaseHealthAsync(CancellationToken cancellationToken) => _query.GetDatabaseHealthAsync(cancellationToken);
-
-    /// <summary>Gets bounded persisted performance samples.</summary>
-    /// <param name="maximumCount">The requested maximum count.</param>
-    /// <param name="cancellationToken">A token that cancels the read.</param>
-    /// <returns>The bounded samples.</returns>
-    [HttpGet("performance-samples")]
-    public Task<IReadOnlyList<PerformanceSampleDto>> GetPerformanceSamplesAsync(int maximumCount = 50, CancellationToken cancellationToken = default) => _query.GetPerformanceSamplesAsync(maximumCount, cancellationToken);
-
     /// <summary>Gets a safe persisted operation lifecycle status.</summary>
     /// <param name="requestId">The persisted request identifier.</param>
     /// <param name="cancellationToken">A token that cancels the read.</param>
@@ -249,21 +184,38 @@ public sealed class FontManagementController : ControllerBase
     [HttpGet("operations/{requestId:long}")]
     public async Task<ActionResult<OperationRequestDto>> GetOperationAsync(long requestId, CancellationToken cancellationToken)
     {
+        if (requestId <= 0)
+        {
+            return NotFound();
+        }
+
         var request = await _query.GetOperationAsync(requestId, cancellationToken).ConfigureAwait(false);
         return request is null ? NotFound() : request;
     }
 
+    /// <summary>Gets the pending and running operations, including those another page or a scheduled task started.</summary>
+    /// <param name="cancellationToken">A token that cancels the read.</param>
+    /// <returns>At most <see cref="MaximumActiveOperations"/> operations, newest first.</returns>
+    [HttpGet("operations/active")]
+    public Task<IReadOnlyList<OperationRequestDto>> GetActiveOperationsAsync(CancellationToken cancellationToken)
+        => _query.GetActiveOperationsAsync(MaximumActiveOperations, cancellationToken);
+
     /// <summary>Exports one complete persisted analysis report as an on-demand JSON download.</summary>
     /// <param name="analysisBatchId">The persisted analysis batch identifier.</param>
     /// <param name="cancellationToken">A token that cancels the repository read.</param>
-    /// <returns>A JSON export containing the complete persisted report, or a not-found response.</returns>
+    /// <returns>A JSON export containing the complete persisted report, a bad-request response for a missing identifier, or a not-found response.</returns>
     [HttpGet("export")]
     public async Task<IActionResult> ExportAsync(long analysisBatchId, CancellationToken cancellationToken)
     {
+        if (analysisBatchId <= 0)
+        {
+            return BadRequest(new { error = "The analysis batch identifier must be a positive number.", code = "invalid-analysis-batch" });
+        }
+
         var batch = await _repository.GetAnalysisBatchAsync(analysisBatchId, cancellationToken).ConfigureAwait(false);
         return batch is null
             ? NotFound()
-            : File(JsonSerializer.SerializeToUtf8Bytes(batch), "application/json", $"font-analysis-{analysisBatchId}.json");
+            : new JsonDownloadResult<AnalysisBatch>(batch, $"font-analysis-{analysisBatchId}.json");
     }
 
     /// <summary>Validates templates without saving settings, scanning or changing fonts.</summary>
@@ -332,10 +284,22 @@ public sealed class FontManagementController : ControllerBase
             return Conflict(new { error = exception.Message });
         }
 
-        var batch = await GetCurrentAnalysisAsync(request.BatchId, cancellationToken).ConfigureAwait(false);
-        if (batch is null || !IsVerifiedSelection(batch, request.SelectedFileIds))
+        long[] selected = [.. request.SelectedFileIds.Distinct()];
+        if (selected.Any(fileId => fileId <= 0) || !await IsCurrentAnalysisAsync(request.BatchId, cancellationToken).ConfigureAwait(false))
         {
-            return Conflict(new { error = "The selected analysis batch or file selection is missing, invalid, or stale." });
+            return Conflict(new { error = StaleSelectionError, code = "analysis-stale" });
+        }
+
+        var candidates = await _repository.LoadQuarantineCandidateFileIdsAsync(request.BatchId, selected, cancellationToken).ConfigureAwait(false);
+        if (candidates.Count != selected.Length)
+        {
+            return Conflict(new { error = StaleSelectionError, code = "analysis-stale" });
+        }
+
+        var active = await _repository.LoadActiveQuarantineFileIdsAsync(selected, cancellationToken).ConfigureAwait(false);
+        if (active.Count > 0)
+        {
+            return ActiveQuarantineConflict(active);
         }
 
         return await PersistAndQueueSelectionAsync(FontOperationKind.Quarantine, request.BatchId, request.SelectedFileIds, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
@@ -354,41 +318,36 @@ public sealed class FontManagementController : ControllerBase
             return Conflict(new { error = "All verified quarantine candidates require explicit confirmation." });
         }
 
-        var batch = request.BatchId > 0
-            ? await _repository.GetAnalysisBatchAsync(request.BatchId, cancellationToken).ConfigureAwait(false)
-            : null;
-        var candidates = batch?.Groups.SelectMany(group => group.Members)
-            .Where(member => member.Decision == DuplicateGroupMemberDecision.QuarantineCandidate)
-            .Select(member => member.FileId)
-            .Distinct()
-            .Order()
-            .ToArray() ?? [];
-        if (batch is null || candidates.Length == 0)
+        // A retry returns what its key created, even after that request made its own files ineligible.
+        if (!string.IsNullOrWhiteSpace(request.IdempotencyKey)
+            && await _repository.GetOperationRequestByIdempotencyKeyAsync(request.IdempotencyKey.Trim(), cancellationToken).ConfigureAwait(false) is { } existing)
         {
-            return Conflict(new { error = "The analysis batch is missing, stale, or has no verified quarantine candidates." });
-        }
-
-        try
-        {
-            var existing = await _requestStore.FindMatchingAsync(FontOperationKind.Quarantine, request.BatchId, candidates, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
-            if (existing is not null)
+            if (existing.Kind != FontOperationKind.Quarantine || existing.AnalysisBatchId != request.BatchId)
             {
-                _operationDispatcher.Signal();
-                return Accepted(FontManagementQuery.ToDto(existing));
+                return Conflict(new { error = "The idempotency key already identifies a different immutable request." });
             }
-        }
-        catch (ArgumentException exception)
-        {
-            return Conflict(new { error = exception.Message });
-        }
-        catch (InvalidOperationException exception)
-        {
-            return Conflict(new { error = exception.Message });
+
+            _operationDispatcher.Signal();
+            return Accepted(FontManagementQuery.ToDto(existing));
         }
 
-        if (!await IsCurrentAnalysisAsync(batch, cancellationToken).ConfigureAwait(false))
+        if (!await IsCurrentAnalysisAsync(request.BatchId, cancellationToken).ConfigureAwait(false))
         {
-            return Conflict(new { error = "The analysis batch is missing, stale, or has no verified quarantine candidates." });
+            return Conflict(new { error = StaleAllVerifiedError, code = "analysis-stale" });
+        }
+
+        var verified = await _repository.LoadQuarantineCandidateFileIdsAsync(request.BatchId, null, cancellationToken).ConfigureAwait(false);
+        if (verified.Count == 0)
+        {
+            return Conflict(new { error = StaleAllVerifiedError, code = "analysis-stale" });
+        }
+
+        // Files already quarantined or queued are not selected again; the rest are still verified candidates.
+        HashSet<long> active = [.. await _repository.LoadActiveQuarantineFileIdsAsync(verified, cancellationToken).ConfigureAwait(false)];
+        long[] candidates = [.. verified.Where(fileId => !active.Contains(fileId))];
+        if (candidates.Length == 0)
+        {
+            return ActiveQuarantineConflict([.. active.Order()]);
         }
 
         return await PersistAndQueueSelectionAsync(FontOperationKind.Quarantine, request.BatchId, candidates, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
@@ -455,6 +414,21 @@ public sealed class FontManagementController : ControllerBase
 
         try
         {
+            // A new analysis key joins the analysis that is still waiting instead of queuing another one. A running analysis
+            // may already have read the files the administrator just changed, so one follow-up is queued behind it.
+            // Two first requests racing each other can still both be queued; the second then finds nothing changed.
+            if (kind == FontOperationKind.Analyze
+                && await _repository.GetOperationRequestByIdempotencyKeyAsync(request.IdempotencyKey.Trim(), cancellationToken).ConfigureAwait(false) is null)
+            {
+                var active = await _repository.LoadActiveOperationRequestsAsync(new HashSet<FontOperationKind> { FontOperationKind.Analyze }, FontPageLimits.MaximumPageSize, cancellationToken).ConfigureAwait(false);
+                var waiting = active.FirstOrDefault(operation => operation.Status == OperationRequestStatus.Pending);
+                if (waiting is not null)
+                {
+                    _operationDispatcher.Signal();
+                    return Accepted(FontManagementQuery.ToDto(waiting));
+                }
+            }
+
             var operation = await _requestStore.CreateTaskAsync(kind, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
             _operationDispatcher.Signal();
             return Accepted(FontManagementQuery.ToDto(operation));
@@ -545,30 +519,19 @@ public sealed class FontManagementController : ControllerBase
         }
     }
 
-    private async Task<AnalysisBatch?> GetCurrentAnalysisAsync(long batchId, CancellationToken cancellationToken)
-    {
-        if (batchId <= 0)
+    private ConflictObjectResult ActiveQuarantineConflict(IReadOnlyList<long> fileIds)
+        => Conflict(new
         {
-            return null;
-        }
+            error = "Some selected fonts are already quarantined or waiting for quarantine. Refresh the report and select again.",
+            code = "quarantine-already-active",
+            fileIds
+        });
 
-        var batch = await _repository.GetAnalysisBatchAsync(batchId, cancellationToken).ConfigureAwait(false);
-        return batch is not null && await IsCurrentAnalysisAsync(batch, cancellationToken).ConfigureAwait(false) ? batch : null;
-    }
-
-    private async Task<bool> IsCurrentAnalysisAsync(AnalysisBatch batch, CancellationToken cancellationToken)
-        => batch.Status == AnalysisBatchStatus.Complete
+    private async Task<bool> IsCurrentAnalysisAsync(long batchId, CancellationToken cancellationToken)
+    {
+        var batch = await _repository.GetAnalysisSummaryAsync(batchId, cancellationToken).ConfigureAwait(false);
+        return batch is { Status: AnalysisBatchStatus.Complete }
             && (await _query.GetAnalysisStateAsync(batch, cancellationToken).ConfigureAwait(false)).IsCurrent
             && await _repository.GetPublishedInventoryGenerationAsync(cancellationToken).ConfigureAwait(false) == batch.GenerationId;
-
-    private static bool IsVerifiedSelection(AnalysisBatch batch, IReadOnlyList<long> selectedFileIds)
-    {
-        HashSet<long> candidates =
-        [
-            .. batch.Groups.SelectMany(group => group.Members)
-                .Where(member => member.Decision == DuplicateGroupMemberDecision.QuarantineCandidate)
-                .Select(member => member.FileId)
-        ];
-        return selectedFileIds.All(fileId => fileId > 0 && candidates.Contains(fileId));
     }
 }

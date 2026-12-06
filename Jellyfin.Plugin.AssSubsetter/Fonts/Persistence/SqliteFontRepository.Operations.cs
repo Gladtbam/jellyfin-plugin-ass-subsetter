@@ -12,7 +12,7 @@ using static Jellyfin.Plugin.AssSubsetter.Fonts.Persistence.FontDatabaseRows;
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 
 /// <content>Ordinary request, generation and performance persistence.</content>
-public sealed partial class SqliteFontRepository
+public sealed partial class SqliteFontRepository : IFontDeepEvidenceBatchReader
 {
     /// <summary>Creates an unpublished inventory generation.</summary>
     /// <param name="input">The complete scan input.</param>
@@ -79,6 +79,47 @@ public sealed partial class SqliteFontRepository
         return payload is null ? null : DecompressDeepEvidence(payload);
     }
 
+    /// <summary>Loads reusable complete deep evidence for a batch of unchanged physical files in one query.</summary>
+    /// <param name="files">The current generation's file identities and inventory fingerprints.</param>
+    /// <param name="evidenceKey">The parser and native-environment compatibility key.</param>
+    /// <param name="cancellationToken">Cancels the query.</param>
+    /// <returns>The stored payload of each file that has compatible evidence, keyed by file identifier.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="files"/> is <see langword="null"/>.</exception>
+    public async Task<IReadOnlyDictionary<long, string>> LoadReusableDeepEvidenceAsync(
+        IReadOnlyList<FontFileRecord> files, string evidenceKey, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        var result = new Dictionary<long, string>();
+        if (files.Count == 0)
+        {
+            return result;
+        }
+
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        await using var scope = context.ConfigureAwait(false);
+        string[] identities = [.. files.Select(file => file.PhysicalIdentity).Distinct(StringComparer.Ordinal)];
+        var rows = await context.Set<DeepEvidenceCacheRow>()
+            .Where(row => row.EvidenceKey == evidenceKey && identities.Contains(row.PhysicalIdentity))
+            .Select(row => new { row.PhysicalIdentity, row.Size, row.ModifiedUtc, row.Sha256, row.PayloadGzip })
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+
+        // The same match as the single-file query: identity, size, modification time, content hash and key.
+        foreach (var file in files)
+        {
+            var modified = file.ModifiedUtc.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+            var row = rows.FirstOrDefault(candidate => candidate.PhysicalIdentity == file.PhysicalIdentity
+                && candidate.Size == file.Size
+                && candidate.ModifiedUtc == modified
+                && candidate.Sha256.AsSpan().SequenceEqual(file.Sha256.Span));
+            if (row is not null)
+            {
+                result[file.Id] = DecompressDeepEvidence(row.PayloadGzip);
+            }
+        }
+
+        return result;
+    }
+
     /// <summary>Loads filename authorizations still pending or running.</summary>
     /// <param name="cancellationToken">Cancels the query.</param>
     /// <returns>Active immutable requests.</returns>
@@ -114,6 +155,43 @@ public sealed partial class SqliteFontRepository
         var kinds = await context.Set<OperationRequestRow>().Where(row => row.Status == (int)OperationRequestStatus.Pending)
             .Select(row => row.OperationKind).Distinct().OrderBy(kind => kind).ToListAsync(cancellationToken).ConfigureAwait(false);
         return [.. kinds.Select(kind => (FontOperationKind)kind)];
+    }
+
+    /// <summary>Reads the newest pending or running operation requests without their request payloads.</summary>
+    /// <param name="kinds">The operation kinds to include, or null for every kind.</param>
+    /// <param name="maximumCount">The maximum number of requests, from 1 through <see cref="FontPageLimits.MaximumPageSize"/>.</param>
+    /// <param name="cancellationToken">Cancels the query.</param>
+    /// <returns>The active requests, newest first, each with an empty <see cref="OperationRequest.RequestJson"/>.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="maximumCount"/> is outside the supported range.</exception>
+    public async Task<IReadOnlyList<OperationRequest>> LoadActiveOperationRequestsAsync(IReadOnlySet<FontOperationKind>? kinds, int maximumCount, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(maximumCount, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maximumCount, FontPageLimits.MaximumPageSize);
+        if (kinds is { Count: 0 })
+        {
+            return [];
+        }
+
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        await using var scope = context.ConfigureAwait(false);
+        var rows = context.Set<OperationRequestRow>()
+            .Where(row => row.Status == (int)OperationRequestStatus.Pending || row.Status == (int)OperationRequestStatus.Running);
+        if (kinds is not null)
+        {
+            int[] codes = [.. kinds.Select(kind => (int)kind)];
+            rows = rows.Where(row => codes.Contains(row.OperationKind));
+        }
+
+        // Selections can hold thousands of identifiers, and no caller of this list needs them.
+        var active = await rows.OrderByDescending(row => row.Id).Take(maximumCount)
+            .Select(row => new OperationRequestRow
+            {
+                Id = row.Id, OperationKind = row.OperationKind, Status = row.Status, AnalysisBatchId = row.AnalysisBatchId,
+                IdempotencyKey = row.IdempotencyKey, RequestJson = string.Empty, CreatedUtc = row.CreatedUtc,
+                ClaimedUtc = row.ClaimedUtc, CompletedUtc = row.CompletedUtc, Error = row.Error, ResultJson = row.ResultJson
+            })
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        return [.. active.Select(ToOperationRequest)];
     }
 
     /// <summary>Loads the latest successful analysis operation with its scan outcome.</summary>

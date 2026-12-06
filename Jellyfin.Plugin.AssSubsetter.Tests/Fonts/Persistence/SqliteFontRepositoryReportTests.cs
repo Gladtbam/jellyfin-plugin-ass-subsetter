@@ -51,11 +51,13 @@ public sealed partial class SqliteFontRepositoryTests
         var bothPairs = await ReadPageAsync(2);
         Assert.Equal(2, bothPairs.Items.Count);
 
-        // More rows on a page read more evidence rows, but not with more queries. The summary holds a score for
-        // a face of each pair, and the one-pair page reads only its own.
-        Assert.InRange(bothPairs.Queries, 1, onePair.Queries);
-        Assert.InRange(onePair.Rows, 1, bothPairs.Rows - 1);
-        Assert.InRange(onePair.ScoreRows, 1, bothPairs.ScoreRows - 1);
+        // More rows on a page read more evidence rows, but not with more queries. The first page that shows a score
+        // parses the report's score summary once; later pages of the same report take their scores from it.
+        Assert.InRange(bothPairs.Queries, 1, onePair.Queries - 1);
+        Assert.InRange(onePair.Rows - onePair.ScoreRows, 1, bothPairs.Rows - bothPairs.ScoreRows - 1);
+        // Both score objects of the summary, plus the read that finds the end of the result.
+        Assert.Equal(3, onePair.ScoreRows);
+        Assert.Equal(0, bothPairs.ScoreRows);
     }
 
     [Fact]
@@ -157,6 +159,39 @@ public sealed partial class SqliteFontRepositoryTests
 
         Assert.InRange(again.Queries, 1, current.Queries - 1);
         Assert.Equal(current.Json, again.Json);
+    }
+
+    [Fact]
+    public async Task ReportMetadata_ShouldKeepSeveralRecentReportsAndReleaseTheLeastRecentlyRead()
+    {
+        await using var fixture = await SqliteRepositoryFixture.CreateAsync();
+        var token = TestContext.Current.CancellationToken;
+        var first = await PublishPairReportAsync(fixture, token);
+        var others = new List<long>();
+        for (var index = 0; index < SqliteFontRepository.ReportMetadataCapacity; index++)
+        {
+            others.Add((await PublishSingleFileReportAsync(fixture, token)).Id);
+        }
+
+        var query = new FontManagementQuery(fixture.Repository);
+        Task<(int Queries, string Json)> ReadAsync(long batchId) => ReadReportCountingQueriesAsync(fixture, query, batchId, token);
+
+        var cold = await ReadAsync(first.Id);
+        await ReadAsync(others[0]);
+        // Looking at another report and back keeps both, including the scores the first one already parsed.
+        var back = await ReadAsync(first.Id);
+        Assert.InRange(back.Queries, 1, cold.Queries - 2);
+        Assert.Equal(cold.Json, back.Json);
+
+        // Once more reports were read than are kept, the least recently read one is read again in full.
+        foreach (var other in others)
+        {
+            await ReadAsync(other);
+        }
+
+        var reloaded = await ReadAsync(first.Id);
+        Assert.Equal(cold.Queries, reloaded.Queries);
+        Assert.Equal(cold.Json, reloaded.Json);
     }
 
     [Fact]

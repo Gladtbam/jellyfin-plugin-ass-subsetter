@@ -7,9 +7,11 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 
 internal sealed record FontInventoryPublicationSnapshot(long GenerationId, FontAnalysisInputSnapshot Input, IReadOnlyList<FontInventoryPublicationSnapshot.FileEvidence> Files)
 {
-    internal static FontInventoryPublicationSnapshot Capture(long generationId, FontAnalysisInputSnapshot input, IReadOnlyList<FontFileRecord> files)
+    internal static FontInventoryPublicationSnapshot Capture(
+        long generationId, FontAnalysisInputSnapshot input, IReadOnlyList<FontFileRecord> files, IReadOnlyCollection<string>? carriedForwardPaths = null)
     {
-        FileEvidence[] evidence = [.. files.Select(FileEvidence.Capture)];
+        var carried = carriedForwardPaths?.ToHashSet(FontPathComparison.Comparer);
+        FileEvidence[] evidence = [.. files.Select(file => FileEvidence.Capture(file) with { IsCarriedForward = carried?.Contains(file.Path) == true })];
         return new(generationId, input, evidence);
     }
 
@@ -23,6 +25,9 @@ internal sealed record FontInventoryPublicationSnapshot(long GenerationId, FontA
         DateTimeOffset ModifiedUtc,
         ReadOnlyMemory<byte> Sha256)
     {
+        /// <summary>Gets a value indicating whether the record was kept from the published inventory because its folder could not be read.</summary>
+        internal bool IsCarriedForward { get; init; }
+
         internal static FileEvidence Capture(FontFileRecord file) => new(
             file.Path,
             file.PhysicalIdentity,

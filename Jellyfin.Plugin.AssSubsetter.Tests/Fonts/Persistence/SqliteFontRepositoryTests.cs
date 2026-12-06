@@ -155,6 +155,64 @@ public sealed partial class SqliteFontRepositoryTests
     }
 
     [Fact]
+    public async Task FailInterruptedOperationsAsync_ShouldCloseRunningRequestsWithoutRerunningThem()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var fixture = await SqliteRepositoryFixture.CreateAsync();
+        var store = new FontOperationRequestStore(fixture.Repository, TimeProvider.System);
+        await fixture.Repository.CreateOperationRequestAsync(new OperationRequest { Kind = FontOperationKind.NormalizeNames, IdempotencyKey = "rename", RequestJson = RenameJson(fixture.RootPath) }, token);
+        var rename = (await fixture.Repository.ClaimNextOperationAsync(FontOperationKind.NormalizeNames, token))!;
+        var renameBatch = await fixture.Repository.SaveMaintenanceBatchAsync(
+            new MaintenanceBatch { OperationRequestId = rename.Id, Kind = FontOperationKind.NormalizeNames, Status = MaintenanceBatchStatus.Running, StartedUtc = DateTimeOffset.UnixEpoch, SummaryJson = "{}" },
+            token);
+        await store.CreateTaskAsync(FontOperationKind.Purge, "purge", token);
+        var purge = (await fixture.Repository.ClaimNextOperationAsync(FontOperationKind.Purge, token))!;
+        await fixture.Repository.SaveMaintenanceBatchAsync(
+            new MaintenanceBatch { OperationRequestId = purge.Id, Kind = FontOperationKind.Purge, Status = MaintenanceBatchStatus.Partial, StartedUtc = DateTimeOffset.UnixEpoch, CompletedUtc = DateTimeOffset.UnixEpoch, SummaryJson = "{}" },
+            token);
+        var pending = await store.CreateTaskAsync(FontOperationKind.Analyze, "analysis", token);
+        // Candidate refresh recovery, which runs later at startup, resumes these two itself.
+        var refresh = await fixture.Repository.CreateOperationRequestAsync(new OperationRequest { Kind = FontOperationKind.RefreshRenameCandidates, IdempotencyKey = "refresh", RequestJson = "{}" }, token);
+        var candidateAnalysis = await fixture.Repository.CreateOperationRequestAsync(new OperationRequest { Kind = FontOperationKind.Analyze, IdempotencyKey = "candidate-analysis", RequestJson = "{}" }, token);
+        await using (var connection = await fixture.Database.OpenConnectionAsync(token))
+        await using (var command = connection.CreateCommand())
+        {
+            command.CommandText = """
+                UPDATE operation_request SET status = $running WHERE id IN ($refresh, $analysis);
+                INSERT INTO rename_candidate_state(singleton_id, generation_id, analysis_batch_id, rule_fingerprint, status, operation_request_id, state_json)
+                VALUES (1, 0, 0, 'rules', $stateRunning, $analysis, '{}');
+                """;
+            command.Parameters.AddWithValue("$running", (int)OperationRequestStatus.Running);
+            command.Parameters.AddWithValue("$refresh", refresh.Id);
+            command.Parameters.AddWithValue("$analysis", candidateAnalysis.Id);
+            command.Parameters.AddWithValue("$stateRunning", (int)FontRenameCandidateGenerationStatus.Running);
+            await command.ExecuteNonQueryAsync(token);
+        }
+
+        Assert.Single(await fixture.Repository.LoadActiveRenameRequestsAsync(token));
+
+        Assert.Equal(2, await fixture.Repository.FailInterruptedOperationsAsync("interrupted: test", token));
+
+        // The rename failed with its batch, which releases its reservations; the purge that finished takes its batch's outcome.
+        Assert.Empty(await fixture.Repository.LoadActiveRenameRequestsAsync(token));
+        var failed = (await fixture.Repository.GetOperationRequestAsync(rename.Id, token))!;
+        Assert.Equal(OperationRequestStatus.Failed, failed.Status);
+        Assert.Equal("interrupted: test", failed.Error);
+        Assert.NotNull(failed.CompletedUtc);
+        var closedBatch = (await fixture.Repository.GetMaintenanceBatchAsync(renameBatch.Id, token))!;
+        Assert.Equal(MaintenanceBatchStatus.Failed, closedBatch.Status);
+        Assert.NotNull(closedBatch.CompletedUtc);
+        var finished = (await fixture.Repository.GetOperationRequestAsync(purge.Id, token))!;
+        Assert.Equal(OperationRequestStatus.Complete, finished.Status);
+        Assert.Null(finished.Error);
+        Assert.Equal(OperationRequestStatus.Pending, (await fixture.Repository.GetOperationRequestAsync(pending.Id, token))!.Status);
+        Assert.Equal(OperationRequestStatus.Running, (await fixture.Repository.GetOperationRequestAsync(refresh.Id, token))!.Status);
+        Assert.Equal(OperationRequestStatus.Running, (await fixture.Repository.GetOperationRequestAsync(candidateAnalysis.Id, token))!.Status);
+        Assert.Equal([FontOperationKind.Analyze], await fixture.Repository.LoadPendingOperationKindsAsync(token));
+        Assert.Equal(0, await fixture.Repository.FailInterruptedOperationsAsync("interrupted: test", token));
+    }
+
+    [Fact]
     public async Task LoadInventoryAsync_ShouldReadTheSelectedHistoricalGenerationInsteadOfThePublishedOne()
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
@@ -902,29 +960,30 @@ public sealed partial class SqliteFontRepositoryTests
         await AddItemAsync("old.ttf", QuarantineItemStatus.Quarantined, FontOperationKind.Quarantine);
         await AddItemAsync("failed.ttf", QuarantineItemStatus.FailedIo, FontOperationKind.Quarantine);
         await AddItemAsync("old.ttf", QuarantineItemStatus.Restored, FontOperationKind.Quarantine);
-        await AddItemAsync("pending.ttf", QuarantineItemStatus.Pending, FontOperationKind.Quarantine);
+        await AddItemAsync("pending.ttf", QuarantineItemStatus.Pending, FontOperationKind.Quarantine, OperationRequestStatus.Running);
         var currentBatchId = await AddItemAsync("current.ttf", QuarantineItemStatus.Quarantined, FontOperationKind.Quarantine);
         await AddItemAsync("other-kind.ttf", QuarantineItemStatus.Quarantined, FontOperationKind.Restore);
 
         var quarantined = await fixture.Repository.LoadQuarantineItemPageAsync(
-            0, 1, new HashSet<QuarantineItemStatus> { QuarantineItemStatus.Quarantined }, CancellationToken.None);
+            0, 1, new HashSet<QuarantineItemStatus> { QuarantineItemStatus.Quarantined }, false, CancellationToken.None);
         var failed = await fixture.Repository.LoadQuarantineItemPageAsync(
-            0, 1, new HashSet<QuarantineItemStatus> { QuarantineItemStatus.FailedIo }, CancellationToken.None);
+            0, 1, new HashSet<QuarantineItemStatus> { QuarantineItemStatus.FailedIo }, false, CancellationToken.None);
         var pending = await fixture.Repository.LoadQuarantineItemPageAsync(
-            0, 1, new HashSet<QuarantineItemStatus> { QuarantineItemStatus.Pending }, CancellationToken.None);
+            0, 1, new HashSet<QuarantineItemStatus> { QuarantineItemStatus.Pending }, false, CancellationToken.None);
 
-        Assert.Equal(1, quarantined.TotalCount);
+        // The older old.ttf row still holds its copy, so the newer restored row of the same path does not hide it.
+        Assert.Equal(2, quarantined.TotalCount);
         Assert.Equal("current.ttf", Assert.Single(quarantined.Items).SourcePath);
         Assert.Equal(currentBatchId, quarantined.Items[0].MaintenanceBatchId);
         Assert.Equal("failed.ttf", Assert.Single(failed.Items).SourcePath);
         Assert.Equal("pending.ttf", Assert.Single(pending.Items).SourcePath);
 
-        async Task<long> AddItemAsync(string path, QuarantineItemStatus status, FontOperationKind kind)
+        async Task<long> AddItemAsync(string path, QuarantineItemStatus status, FontOperationKind kind, OperationRequestStatus requestStatus = OperationRequestStatus.Complete)
         {
             var request = await fixture.Repository.CreateOperationRequestAsync(new OperationRequest
             {
                 Kind = kind,
-                Status = OperationRequestStatus.Complete,
+                Status = requestStatus,
                 IdempotencyKey = $"quarantine-view-{path}-{status}-{kind}",
                 RequestJson = "{}",
                 CreatedUtc = DateTimeOffset.UnixEpoch

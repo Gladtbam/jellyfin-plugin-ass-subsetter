@@ -506,10 +506,11 @@ internal sealed class InMemoryFontRepository : IFontRepository
             return null;
         }
 
-        var count = latest.Groups.SelectMany(group => group.Members)
+        long[] candidates = [.. latest.Groups.SelectMany(group => group.Members)
             .Where(member => member.Decision == DuplicateGroupMemberDecision.QuarantineCandidate)
-            .Select(member => member.FileId).Distinct().LongCount();
-        return (Summarize(latest), count);
+            .Select(member => member.FileId).Distinct()];
+        var busy = await LoadActiveQuarantineFileIdsAsync(candidates, cancellationToken);
+        return (Summarize(latest), candidates.Length - busy.Count);
     }
 
     public Task<(long? GenerationId, long? LatestAnalysisId, FontAnalysisInputSnapshot? Input)> GetPublishedAnalysisStateAsync(
@@ -549,26 +550,6 @@ internal sealed class InMemoryFontRepository : IFontRepository
         {
             return Task.FromResult(_analysisBatches.FirstOrDefault(batch => batch.Id == batchId));
         }
-    }
-
-    public async Task<FontRepositoryPage<DuplicateGroupSummary>> LoadDuplicateGroupPageAsync(
-        long? analysisBatchId, long offset, int pageSize, DuplicateGroupMemberDecision? decision, bool sortByReclaimableBytes, CancellationToken cancellationToken)
-    {
-        var batch = analysisBatchId is long batchId
-            ? await GetAnalysisBatchAsync(batchId, cancellationToken)
-            : await GetLatestCompleteAnalysisAsync(cancellationToken);
-        if (batch is null)
-        {
-            return new([], 0);
-        }
-
-        var groups = batch.Groups.Where(group => decision is null || group.Members.Any(member => member.Decision == decision));
-        var ordered = sortByReclaimableBytes
-            ? groups.OrderByDescending(group => group.ReclaimableBytes).ThenBy(group => group.Id).ToArray()
-            : groups.OrderBy(group => group.Id).ToArray();
-        return new(
-            offset >= ordered.Length ? [] : [.. ordered.Skip((int)offset).Take(pageSize).Select(group => SummarizeGroup(batch.Id, group))],
-            ordered.Length);
     }
 
     public async Task<(DuplicateGroupSummary Group, IReadOnlyList<FontFileRecord> Files, IReadOnlyList<FontRelationRecord> Relations)?> GetDuplicateGroupDetailAsync(
@@ -901,6 +882,39 @@ internal sealed class InMemoryFontRepository : IFontRepository
         }
     }
 
+    public Task<int> FailInterruptedOperationsAsync(string error, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_sync)
+        {
+            var closed = 0;
+            for (var i = 0; i < _operationRequests.Count; i++)
+            {
+                var request = _operationRequests[i];
+                if (request.Status != OperationRequestStatus.Running
+                    || request.Kind == FontOperationKind.RefreshRenameCandidates
+                    || (request.Kind == FontOperationKind.Analyze && _renameCandidateState?.OperationRequestId == request.Id
+                        && _renameCandidateState.Status is FontRenameCandidateGenerationStatus.Pending or FontRenameCandidateGenerationStatus.Running))
+                {
+                    continue;
+                }
+
+                var batchIndex = _maintenanceBatches.FindIndex(batch => batch.OperationRequestId == request.Id);
+                var batchStatus = batchIndex < 0 ? (MaintenanceBatchStatus?)null : _maintenanceBatches[batchIndex].Status;
+                var (status, requestError) = SqliteFontRepository.InterruptedOutcome(batchStatus, error);
+                _operationRequests[i] = request with { Status = status, CompletedUtc = DateTimeOffset.UtcNow, Error = requestError };
+                if (batchStatus == MaintenanceBatchStatus.Running)
+                {
+                    _maintenanceBatches[batchIndex] = _maintenanceBatches[batchIndex] with { Status = MaintenanceBatchStatus.Failed, CompletedUtc = DateTimeOffset.UtcNow };
+                }
+
+                closed++;
+            }
+
+            return Task.FromResult(closed);
+        }
+    }
+
     public Task<IReadOnlyList<FontOperationKind>> LoadPendingOperationKindsAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -1040,16 +1054,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
         }
     }
 
-    public async Task<FontRepositoryPage<MaintenanceBatchSummary>> LoadMaintenanceBatchSummaryPageAsync(
-        long offset, int pageSize, IReadOnlySet<FontOperationKind>? kinds, CancellationToken cancellationToken)
-    {
-        var page = await LoadMaintenanceBatchPageAsync(offset, pageSize, kinds, cancellationToken);
-        return new(
-            [.. page.Items.Select(batch => new MaintenanceBatchSummary(batch.Id, batch.OperationRequestId, batch.Kind, batch.Status, batch.StartedUtc, batch.CompletedUtc, batch.Items.Count + batch.RenameItems.Count))],
-            page.TotalCount);
-    }
-
-    public Task<FontRepositoryPage<QuarantineItemRecord>> LoadQuarantineItemPageAsync(long offset, int pageSize, IReadOnlySet<QuarantineItemStatus> statuses, CancellationToken cancellationToken)
+    public Task<FontRepositoryPage<QuarantineItemRecord>> LoadQuarantineItemPageAsync(long offset, int pageSize, IReadOnlySet<QuarantineItemStatus> statuses, bool includeStopped, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
         ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
@@ -1062,10 +1067,12 @@ internal sealed class InMemoryFontRepository : IFontRepository
             [
                 .. _maintenanceBatches
                     .Where(batch => batch.Kind == FontOperationKind.Quarantine)
-                    .SelectMany(batch => batch.Items.Select(item => item with { MaintenanceBatchId = batch.Id }))
-                    .GroupBy(item => item.SourcePath, StringComparer.Ordinal)
-                    .Select(group => group.OrderByDescending(item => item.Id).ThenByDescending(item => item.MaintenanceBatchId).First())
-                    .Where(item => statuses.Contains(item.Status))
+                    .SelectMany(batch => batch.Items.Select(item => (Item: item with { MaintenanceBatchId = batch.Id }, Active: IsRequestActive(batch))))
+                    .GroupBy(entry => entry.Item.SourcePath, StringComparer.Ordinal)
+                    .SelectMany(group => group.OrderByDescending(entry => entry.Item.Id).ThenByDescending(entry => entry.Item.MaintenanceBatchId)
+                        .Where((entry, rank) => rank == 0 || IsActiveQuarantineItem(entry.Item, entry.Active)))
+                    .Where(entry => IsInFlight(entry.Item) && !entry.Active ? includeStopped : statuses.Contains(entry.Item.Status))
+                    .Select(entry => entry.Item)
                     .OrderByDescending(item => item.Id)
                     .ThenByDescending(item => item.MaintenanceBatchId)
             ];
@@ -1114,6 +1121,105 @@ internal sealed class InMemoryFontRepository : IFontRepository
                     .Select(entry => entry.Sample)
             ];
             return Task.FromResult(result);
+        }
+    }
+
+    public Task<IReadOnlyList<long>> LoadActiveQuarantineFileIdsAsync(IReadOnlyCollection<long> fileIds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(fileIds);
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_sync)
+        {
+            HashSet<long> busy =
+            [
+                .. _maintenanceBatches.Where(batch => batch.Kind == FontOperationKind.Quarantine)
+                    .SelectMany(batch => batch.Items.Where(item => IsActiveQuarantineItem(item, IsRequestActive(batch)))).Select(item => item.FileId),
+                .. _operationRequests
+                    .Where(request => request.Kind == FontOperationKind.Quarantine
+                        && request.Status is OperationRequestStatus.Pending or OperationRequestStatus.Running)
+                    .SelectMany(request => ReadSelectedFileIds(request.RequestJson))
+            ];
+            return Task.FromResult<IReadOnlyList<long>>([.. fileIds.Where(busy.Contains).Distinct().Order()]);
+        }
+    }
+
+    public Task<AnalysisBatchSummary?> GetAnalysisSummaryAsync(long analysisBatchId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_sync)
+        {
+            var batch = _analysisBatches.FirstOrDefault(candidate => candidate.Id == analysisBatchId);
+            return Task.FromResult(batch is null ? null : Summarize(batch));
+        }
+    }
+
+    public Task<IReadOnlyList<long>> LoadQuarantineCandidateFileIdsAsync(long analysisBatchId, IReadOnlyCollection<long>? fileIds, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_sync)
+        {
+            var batch = _analysisBatches.FirstOrDefault(candidate => candidate.Id == analysisBatchId);
+            IReadOnlyList<long> candidates = batch is null
+                ? []
+                : [.. batch.Groups.SelectMany(group => group.Members)
+                    .Where(member => member.Decision == DuplicateGroupMemberDecision.QuarantineCandidate
+                        && (fileIds is null || fileIds.Contains(member.FileId)))
+                    .Select(member => member.FileId).Distinct().Order()];
+            return Task.FromResult(candidates);
+        }
+    }
+
+    public Task<IReadOnlyList<OperationRequest>> LoadActiveOperationRequestsAsync(IReadOnlySet<FontOperationKind>? kinds, int maximumCount, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(maximumCount, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maximumCount, FontPageLimits.MaximumPageSize);
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_sync)
+        {
+            return Task.FromResult<IReadOnlyList<OperationRequest>>(
+            [
+                .. _operationRequests
+                    .Where(request => request.Status is OperationRequestStatus.Pending or OperationRequestStatus.Running
+                        && (kinds is null || kinds.Contains(request.Kind)))
+                    .OrderByDescending(request => request.Id)
+                    .Take(maximumCount)
+                    .Select(request => request with { RequestJson = string.Empty })
+            ]);
+        }
+    }
+
+    // The same rule as the SQLite repository: an item still in progress counts only while its request is pending or running.
+    private static bool IsActiveQuarantineItem(QuarantineItemRecord item, bool requestActive)
+        => item.Status is QuarantineItemStatus.Quarantined or QuarantineItemStatus.Restoring
+            || (IsInFlight(item) && requestActive)
+            || (item.QuarantinedUtc is not null && item.Status is not (QuarantineItemStatus.Restored or QuarantineItemStatus.Purged));
+
+    private static bool IsInFlight(QuarantineItemRecord item)
+        => item.Status is QuarantineItemStatus.Pending or QuarantineItemStatus.Staged or QuarantineItemStatus.Promoted or QuarantineItemStatus.Cancelled;
+
+    // Caller holds _sync. A batch whose request row is missing falls back to its own status.
+    private bool IsRequestActive(MaintenanceBatch batch)
+    {
+        var request = _operationRequests.FirstOrDefault(candidate => candidate.Id == batch.OperationRequestId);
+        return request is null
+            ? batch.Status == MaintenanceBatchStatus.Running
+            : request.Status is OperationRequestStatus.Pending or OperationRequestStatus.Running;
+    }
+
+    private static IEnumerable<long> ReadSelectedFileIds(string requestJson)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(requestJson);
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("selectedFileIds", out var ids)
+                && ids.ValueKind == JsonValueKind.Array
+                    ? [.. ids.EnumerateArray().Where(id => id.TryGetInt64(out _)).Select(id => id.GetInt64())]
+                    : [];
+        }
+        catch (JsonException)
+        {
+            return [];
         }
     }
 }

@@ -1,3 +1,5 @@
+using Microsoft.Win32.SafeHandles;
+
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 
 /// <summary>
@@ -15,4 +17,11 @@ public interface IPhysicalFileIdentityProvider
     /// <param name="path">An existing physical font path.</param>
     /// <returns>A stable identity within the current scan.</returns>
     string GetIdentity(string path);
+
+    /// <summary>Returns the identity of the file an open handle refers to.</summary>
+    /// <remarks>Providers that cannot read an identity from a handle read it from the path.</remarks>
+    /// <param name="handle">An open handle to the file.</param>
+    /// <param name="path">The path the handle was opened from.</param>
+    /// <returns>A stable identity within the current scan.</returns>
+    string GetIdentity(SafeFileHandle handle, string path) => GetIdentity(path);
 }

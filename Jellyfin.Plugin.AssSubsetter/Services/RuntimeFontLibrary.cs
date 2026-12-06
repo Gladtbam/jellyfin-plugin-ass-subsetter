@@ -20,6 +20,7 @@ public sealed class RuntimeFontLibrary : IDisposable, IFontDependencyObserver
     private readonly FontInventoryScanner _scanner;
     private readonly FontMaintenanceCoordinator _coordinator;
     private readonly Func<RuntimeFontFace, bool> _canSelect;
+    private readonly Func<CancellationToken, Task<IReadOnlyCollection<string>?>>? _computeQuarantineFences;
     private readonly SemaphoreSlim _loadGate = new(1, 1);
     private readonly SubtitleFontRequestCache _subtitleRequests = new();
     private readonly AsyncLocal<SubtitleFontDependencyValidation?> _dependencyValidation = new();
@@ -29,11 +30,17 @@ public sealed class RuntimeFontLibrary : IDisposable, IFontDependencyObserver
     /// <param name="repository">The durable font catalog.</param>
     /// <param name="scanner">The staged inventory scanner.</param>
     /// <param name="coordinator">The file read/maintenance coordinator.</param>
+    /// <param name="computeQuarantineFences">
+    ///     Recomputes the quarantine fences against a newly published inventory, or returns <see langword="null"/> to keep
+    ///     the current ones. Without it, fences set by quarantine stay until restart.
+    /// </param>
     public RuntimeFontLibrary(
         IFontRepository repository,
         FontInventoryScanner scanner,
-        FontMaintenanceCoordinator coordinator)
+        FontMaintenanceCoordinator coordinator,
+        Func<CancellationToken, Task<IReadOnlyCollection<string>?>>? computeQuarantineFences = null)
     {
+        _computeQuarantineFences = computeQuarantineFences;
         _repository = repository ?? throw new ArgumentNullException(nameof(repository));
         _scanner = scanner ?? throw new ArgumentNullException(nameof(scanner));
         _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
@@ -229,8 +236,25 @@ public sealed class RuntimeFontLibrary : IDisposable, IFontDependencyObserver
             ]);
             cancellationToken.ThrowIfCancellationRequested();
             var published = await _repository.PublishAnalysisAsync(batch, cancellationToken, preparedCandidates).ConfigureAwait(false);
+
+            // The new inventory no longer lists a quarantined file unless the scan saw it before it moved, so fences set
+            // by quarantine are recomputed against it rather than kept until restart. New fences take effect before the
+            // snapshot changes and stale ones are dropped after, so no reader sees fewer fences than either needs.
+            var quarantineFences = _computeQuarantineFences is null
+                ? null
+                : await _computeQuarantineFences(CancellationToken.None).ConfigureAwait(false);
+            foreach (var path in quarantineFences ?? [])
+            {
+                _coordinator.SetPathAvailable(path, false);
+            }
+
             Volatile.Write(ref _published, prepared);
             _coordinator.ClearRenameFences();
+            if (quarantineFences is not null)
+            {
+                _coordinator.ReplaceQuarantineFences(quarantineFences);
+            }
+
             return published;
         }
         finally

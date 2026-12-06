@@ -169,17 +169,42 @@ public sealed class FontRetentionSelectorTests
     [Fact]
     public void Select_ShouldAwardTheNewestModificationBonusOnlyToTheNewestFile()
     {
-        // The configuration page tells users the newest file receives 5 points and the others 0.
-        var plan = _selector.Select([], Snapshot(
+        // The configuration page tells users the newest file of a duplicate group receives 5 points and the others 0.
+        var plan = _selector.Select([BothDirections(1, 2)], Snapshot(
             File(1, "older.ttf", 100, Face(1)),
             File(2, "newest.ttf", 100, Face(2)) with { ModifiedUtc = DateTimeOffset.UnixEpoch.AddDays(1) }));
 
-        var older = Assert.Single(plan.RetainedFiles, file => file.FileId == 1).Score;
-        var newest = Assert.Single(plan.RetainedFiles, file => file.FileId == 2).Score;
+        var scores = plan.RetainedFiles.Concat(plan.QuarantineFiles).ToDictionary(file => file.FileId, file => file.Score);
+        var older = scores[1];
+        var newest = scores[2];
         Assert.Equal(0, older.Modified);
         Assert.Equal(5, newest.Modified);
         Assert.Equal(older.Total + 5, newest.Total);
         Assert.NotEmpty(newest.Subreasons);
+    }
+
+    [Fact]
+    public void Select_ShouldAwardTheNewestBonusesWithinEachDuplicateGroupOnly()
+    {
+        // v1.0 (modified later) and v2.0 can replace each other, so v2.0's newest-version bonus keeps it. A newer,
+        // unrelated v7.0 font elsewhere in the library must not take that bonus away.
+        var v1 = File(1, "v1.ttf", 100, Versioned(1, 1m)) with { ModifiedUtc = DateTimeOffset.UnixEpoch.AddDays(1) };
+        var v2 = File(2, "v2.ttf", 100, Versioned(2, 2m));
+        var unrelated = File(3, "unrelated.ttf", 100, Versioned(3, 7m));
+        FontRelationRecord[] relations = [BothDirections(1, 2), Relation(2, 3, FontReplacementDirection.None) with { RelationshipKind = FontRelationshipKind.Independent }];
+
+        var alone = _selector.Select(relations[..1], Snapshot(v1, v2));
+        var withUnrelated = _selector.Select(relations, Snapshot(v1, v2, unrelated));
+
+        Assert.Equal(1, Assert.Single(alone.QuarantineFiles).FileId);
+        Assert.Equal(1, Assert.Single(withUnrelated.QuarantineFiles).FileId);
+        Assert.Equal(
+            Assert.Single(alone.RetainedFiles).Score.Total,
+            Assert.Single(withUnrelated.RetainedFiles, file => file.FileId == 2).Score.Total);
+        var faceScores = FontRetentionSelector.ScoreFaces(Snapshot(v1, v2, unrelated), relations);
+        Assert.Equal(10, faceScores[2].Subreasons["Version.Newest"]);
+        Assert.False(faceScores[1].Subreasons.ContainsKey("Version.Newest"));
+        Assert.Equal(5, faceScores[1].Subreasons["Modified.Newest"]);
     }
 
     [Fact]
@@ -482,6 +507,9 @@ public sealed class FontRetentionSelectorTests
             true,
             new FontRetentionQualityEvidence(signals, completeSignals ? 2m : null));
     }
+
+    private static FontRetentionFace Versioned(long faceId, decimal version)
+        => Face(faceId) with { Quality = new FontRetentionQualityEvidence(Enum.GetValues<FontQualitySignal>().ToHashSet(), version) };
 
     private static FontRelationRecord Replaces(long retainedFaceId, long replacedFaceId)
     {

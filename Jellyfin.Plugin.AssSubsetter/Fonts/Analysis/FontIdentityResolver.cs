@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
@@ -69,6 +70,100 @@ public static class FontIdentityResolver
             FamilyNames = NameValues(records, _familyNameIds),
             SubfamilyNames = NameValues(records, _subfamilyNameIds)
         };
+    }
+
+    /// <summary>
+    /// Records every name a runtime lookup can find the published Face by, split into the roles runtime lookup uses,
+    /// plus the style it ranks by and FreeType's case-sensitive tricky-font match. The values come from the published
+    /// Face record because that is what <see cref="RuntimeFontIndex"/> indexes.
+    /// </summary>
+    /// <param name="identity">The resolved identity.</param>
+    /// <param name="face">The published Face record.</param>
+    /// <returns>The identity with lookup-name roles.</returns>
+    internal static FontIdentityEvidence WithLookupNames(FontIdentityEvidence identity, FontFaceRecord face)
+    {
+        ArgumentNullException.ThrowIfNull(identity);
+        ArgumentNullException.ThrowIfNull(face);
+        var records = face.NameRecords;
+        var family = NormalizeValue(face.FamilyName);
+
+        // RuntimeFontIndex: a family request matches the selected family and every Name ID 1, 16 and 21 record; an
+        // exact request also matches the inspector's Names (IDs 1, 4, 6 and 16) and every Name ID 21 record.
+        var familyNames = NameValues(records, _familyNameIds);
+        AddNormalized(familyNames, face.FamilyName);
+        var lookupNames = NameValues(records, [21]);
+        AddNormalized(lookupNames, face.FamilyName);
+        foreach (var name in face.Names)
+        {
+            AddNormalized(lookupNames, name);
+        }
+
+        var instances = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var instance in face.NamedInstances)
+        {
+            var coordinates = string.Join(
+                ',',
+                instance.Coordinates.Select(location => location.Tag.ToString("X8", CultureInfo.InvariantCulture) + '=' + location.Value.ToString("R", CultureInfo.InvariantCulture)));
+            instances.Add(string.Join(
+                '\u001f',
+                coordinates,
+                NormalizeValue(instance.SubfamilyName),
+                NormalizeValue(instance.FullName),
+                instance.PostScriptName is null ? string.Empty : NormalizeValue(instance.PostScriptName),
+                instance.Weight.ToString(CultureInfo.InvariantCulture),
+                instance.Width.ToString(CultureInfo.InvariantCulture),
+                instance.IsItalic ? "italic" : "upright"));
+        }
+
+        var tricky = FreeTypeTrickyFonts.Match(face.FamilyName)
+            ?? records.Where(record => record.NameId is 1 or 16).Select(record => FreeTypeTrickyFonts.Match(record.Value)).FirstOrDefault(name => name is not null);
+        return WithNameRoles(identity, records) with
+        {
+            FamilyNames = familyNames,
+            FullNames = NameValues(records, [4]),
+            PostScriptNames = NameValues(records, [6]),
+            LookupNames = lookupNames,
+            InstanceNames = instances,
+            RuntimeStyle = string.Join(
+                '\u001f',
+                family,
+                NormalizeValue(face.StyleName),
+                face.Weight.ToString(CultureInfo.InvariantCulture),
+                face.Width.ToString(CultureInfo.InvariantCulture),
+                face.IsItalic ? "italic" : "upright"),
+            TrickyFamily = tricky,
+            HasLookupNames = true
+        };
+    }
+
+    /// <summary>
+    /// Whether every name, role by role, that runtime lookup can find <paramref name="removed"/> by also finds
+    /// <paramref name="kept"/>, with the same family, style and FreeType tricky-font treatment.
+    /// </summary>
+    /// <param name="kept">The Face that would remain.</param>
+    /// <param name="removed">The Face that would be removed.</param>
+    /// <returns>Whether the kept Face answers every lookup the removed Face answers.</returns>
+    internal static bool CoversLookupNames(FontIdentityEvidence kept, FontIdentityEvidence removed)
+    {
+        ArgumentNullException.ThrowIfNull(kept);
+        ArgumentNullException.ThrowIfNull(removed);
+        return kept.HasLookupNames
+            && removed.HasLookupNames
+            && string.Equals(kept.RuntimeStyle, removed.RuntimeStyle, StringComparison.Ordinal)
+            && string.Equals(kept.TrickyFamily, removed.TrickyFamily, StringComparison.Ordinal)
+            && kept.FamilyNames.IsSupersetOf(removed.FamilyNames)
+            && kept.FullNames.IsSupersetOf(removed.FullNames)
+            && kept.PostScriptNames.IsSupersetOf(removed.PostScriptNames)
+            && kept.LookupNames.IsSupersetOf(removed.LookupNames)
+            && kept.InstanceNames.IsSupersetOf(removed.InstanceNames);
+    }
+
+    private static void AddNormalized(HashSet<string> names, string? value)
+    {
+        if (value is not null && NormalizeValue(value) is { Length: > 0 } normalized)
+        {
+            names.Add(normalized);
+        }
     }
 
     private static HashSet<string> NameValues(IReadOnlyList<OpenTypeNameRecord> records, ushort[] ids)

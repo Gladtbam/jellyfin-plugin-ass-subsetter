@@ -16,14 +16,24 @@ internal static class NativeFontFileSystem
     private const uint LinuxRenameNoReplace = 1;
     private const uint MacRenameExclusive = 4;
 
+    // CreateFileW: FILE_READ_ATTRIBUTES, OPEN_EXISTING, and FILE_FLAG_BACKUP_SEMANTICS, which also opens directories.
+    private const uint WindowsReadAttributes = 0x80;
+    private const uint WindowsOpenExisting = 3;
+    private const uint WindowsBackupSemantics = 0x02000000;
+
+    // FILE_INFO_BY_HANDLE_CLASS.FileIdInfo.
+    private const int WindowsFileIdInfo = 18;
+
+    // The length from which .NET itself adds the extended-length prefix: MAX_PATH less room for a file name in a directory.
+    private const int WindowsMaxShortDirectoryPath = 248;
+
     internal static string? GetFileSystemIdentity(string path)
     {
         try
         {
             if (OperatingSystem.IsWindows())
             {
-                const uint BackupSemantics = 0x02000000;
-                using var handle = CreateFile(path, 0, FileShare.ReadWrite | FileShare.Delete, nint.Zero, 3, BackupSemantics, nint.Zero);
+                using var handle = OpenWindowsAttributes(path);
                 return !handle.IsInvalid && GetFileInformationByHandle(handle, out var information)
                     ? $"win:{information._volumeSerialNumber:x8}"
                     : null;
@@ -52,11 +62,130 @@ internal static class NativeFontFileSystem
         return null;
     }
 
+    /// <summary>
+    /// Reads the native identity of an existing file or directory, following links, without opening it for reading,
+    /// so a file another process has locked still has one.
+    /// </summary>
+    /// <param name="path">The file or directory path.</param>
+    /// <returns>The identity, or <see langword="null"/> when the platform or file system cannot supply a reliable one.</returns>
+    /// <exception cref="IOException">The path cannot be opened for its attributes.</exception>
+    /// <exception cref="UnauthorizedAccessException">Access to the path's attributes is denied.</exception>
+    internal static string? GetPhysicalIdentity(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            using var handle = OpenWindowsAttributes(path);
+            if (handle.IsInvalid)
+            {
+                throw CreateWindowsPathException(Marshal.GetLastWin32Error(), path);
+            }
+
+            return GetWindowsIdentity(handle);
+        }
+
+        if (OperatingSystem.IsLinux())
+        {
+            return Statx(AtFileDescriptorCurrentWorkingDirectory, path, 0, StatxBasicStats, out var information) == 0
+                ? $"unix:{information._deviceMajor:x8}:{information._deviceMinor:x8}:{information._inode:x16}"
+                : null;
+        }
+
+        if (OperatingSystem.IsMacOS())
+        {
+            return MacStat(path, out var information) == 0 ? $"mac:{information._device:x8}:{information._inode:x16}" : null;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Maps the Win32 error of opening a path to the exception .NET's own file APIs throw, so a caller that handles
+    /// <see cref="IOException"/> and <see cref="UnauthorizedAccessException"/> sees every failure. An error .NET has no
+    /// type for, such as a symbolic link loop (1921), a file the system cannot access (1920) or a cloud file whose
+    /// provider is not running (362), becomes an <see cref="IOException"/> carrying its HRESULT, where
+    /// <c>Marshal.GetExceptionForHR</c> would return a <c>COMException</c>.
+    /// </summary>
+    /// <param name="error">The Win32 error code.</param>
+    /// <param name="path">The path that could not be opened.</param>
+    /// <returns>The exception to throw.</returns>
+    internal static Exception CreateWindowsPathException(int error, string path)
+    {
+        var message = $"{new Win32Exception(error).Message} : '{path}'";
+        return error switch
+        {
+            2 => new FileNotFoundException(message, path),
+            3 => new DirectoryNotFoundException(message),
+            5 => new UnauthorizedAccessException(message),
+            _ => new IOException(message, unchecked((int)0x80070000) | (error & 0xFFFF))
+        };
+    }
+
+    /// <summary>Reads the identity of the file an open Windows handle refers to.</summary>
+    /// <param name="handle">An open handle with at least attribute access.</param>
+    /// <returns>The identity, or <see langword="null"/> when the file system supplies none.</returns>
+    internal static string? GetWindowsIdentity(SafeFileHandle handle)
+    {
+        if (!GetFileInformationByHandle(handle, out var information))
+        {
+            return null;
+        }
+
+        var legacyIndex = ((ulong)information._fileIndexHigh << 32) | information._fileIndexLow;
+        var hasFileId = GetFileInformationByHandleEx(handle, WindowsFileIdInfo, out var fileId, (uint)Marshal.SizeOf<FileIdInformation>());
+        return FormatWindowsIdentity(information._volumeSerialNumber, legacyIndex, hasFileId, fileId._fileIdLow, fileId._fileIdHigh);
+    }
+
+    /// <summary>
+    /// Formats a Windows physical identity. The 64-bit index of <c>GetFileInformationByHandle</c> is unique on NTFS,
+    /// where the 128-bit <c>FileIdInfo</c> identifier is that index widened with zeros, but not on ReFS or Dev Drive,
+    /// whose identifiers need all 128 bits. So an identifier that is the index widened with zeros, in either half, or
+    /// that is missing or zero, keeps the format earlier releases stored in the catalog and in maintenance manifests,
+    /// character for character, and only a wider one is written in full. An index that is zero with no wider identifier
+    /// proves nothing and is refused, so it can never merge two files.
+    /// </summary>
+    /// <param name="volumeSerialNumber">The 32-bit volume serial number of <c>BY_HANDLE_FILE_INFORMATION</c>.</param>
+    /// <param name="legacyIndex">The 64-bit file index of <c>BY_HANDLE_FILE_INFORMATION</c>.</param>
+    /// <param name="hasFileId">Whether <c>GetFileInformationByHandleEx(FileIdInfo)</c> succeeded.</param>
+    /// <param name="fileIdLow">The low 64 bits of the 128-bit identifier, read little-endian.</param>
+    /// <param name="fileIdHigh">The high 64 bits of the 128-bit identifier, read little-endian.</param>
+    /// <returns>The identity, or <see langword="null"/> when no nonzero identifier exists.</returns>
+    internal static string? FormatWindowsIdentity(uint volumeSerialNumber, ulong legacyIndex, bool hasFileId, ulong fileIdLow, ulong fileIdHigh)
+    {
+        var widensIndex = !hasFileId
+            || (fileIdHigh == 0 && (fileIdLow == 0 || fileIdLow == legacyIndex))
+            || (fileIdLow == 0 && fileIdHigh == legacyIndex);
+        if (!widensIndex)
+        {
+            return $"win:{volumeSerialNumber:x8}:{fileIdHigh:x16}{fileIdLow:x16}";
+        }
+
+        return legacyIndex == 0 ? null : $"win:{volumeSerialNumber:x8}:{legacyIndex:x16}";
+    }
+
+    /// <summary>
+    /// Adds the Windows extended-length prefix to a full path that is too long for the classic Win32 limit, as .NET does
+    /// before its own native calls, so the raw calls here reach the same files.
+    /// </summary>
+    /// <param name="fullPath">A full, normalized Windows path.</param>
+    /// <returns>The path, with <c>\\?\</c> or <c>\\?\UNC\</c> when it needs one.</returns>
+    internal static string ToWindowsNativePath(string fullPath)
+    {
+        ArgumentNullException.ThrowIfNull(fullPath);
+        if (fullPath.Length < WindowsMaxShortDirectoryPath
+            || fullPath.StartsWith(@"\\?\", StringComparison.Ordinal)
+            || fullPath.StartsWith(@"\\.\", StringComparison.Ordinal))
+        {
+            return fullPath;
+        }
+
+        return fullPath.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + fullPath[2..] : @"\\?\" + fullPath;
+    }
+
     internal static bool? CreateSingleDirectory(string path)
     {
         if (OperatingSystem.IsWindows())
         {
-            return CreateDirectory(path, nint.Zero) ? true : Marshal.GetLastWin32Error() == 183 && Directory.Exists(path) ? false : null;
+            return CreateDirectory(WindowsPath(path), nint.Zero) ? true : Marshal.GetLastWin32Error() == 183 && Directory.Exists(path) ? false : null;
         }
 
         if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
@@ -72,7 +201,7 @@ internal static class NativeFontFileSystem
         try
         {
             var moved = OperatingSystem.IsWindows()
-                ? MoveFileEx(source, destination, 0)
+                ? MoveFileEx(WindowsPath(source), WindowsPath(destination), 0)
                 : OperatingSystem.IsLinux()
                     ? RenameAt2(AtFileDescriptorCurrentWorkingDirectory, source, AtFileDescriptorCurrentWorkingDirectory, destination, LinuxRenameNoReplace) == 0
                     : OperatingSystem.IsMacOS() && RenameX(source, destination, MacRenameExclusive) == 0;
@@ -131,6 +260,11 @@ internal static class NativeFontFileSystem
             ? MacStatInode64(path, out buffer)
             : MacStatNative(path, out buffer);
 
+    private static string WindowsPath(string path) => ToWindowsNativePath(Path.GetFullPath(path));
+
+    private static SafeFileHandle OpenWindowsAttributes(string path)
+        => CreateFile(WindowsPath(path), WindowsReadAttributes, FileShare.ReadWrite | FileShare.Delete, nint.Zero, WindowsOpenExisting, WindowsBackupSemantics, nint.Zero);
+
     [DllImport("libc", EntryPoint = "link", SetLastError = true)]
     private static extern int Link([MarshalAs(UnmanagedType.LPUTF8Str)] string source, [MarshalAs(UnmanagedType.LPUTF8Str)] string destination);
 
@@ -150,6 +284,10 @@ internal static class NativeFontFileSystem
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool GetFileInformationByHandle(SafeFileHandle file, out ByHandleFileInformation information);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int informationClass, out FileIdInformation information, uint bufferSize);
 
     [DllImport("libc", EntryPoint = "statx", SetLastError = true)]
     internal static extern int Statx(int directoryFileDescriptor, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags, uint mask, out StatxBuffer buffer);
@@ -183,6 +321,15 @@ internal static class NativeFontFileSystem
         public uint _numberOfLinks;
         public uint _fileIndexHigh;
         public uint _fileIndexLow;
+    }
+
+    // FILE_ID_INFO: a 64-bit volume serial number, then the 16 bytes of FILE_ID_128, read here as two little-endian halves.
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct FileIdInformation
+    {
+        public ulong _volumeSerialNumber;
+        public ulong _fileIdLow;
+        public ulong _fileIdHigh;
     }
 
     // Linux uapi statx: device IDs at 0x88/0x8c, mount ID at 0x90.

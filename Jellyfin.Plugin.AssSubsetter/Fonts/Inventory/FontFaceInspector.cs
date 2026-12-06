@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Globalization;
@@ -28,9 +29,10 @@ public static class FontFaceInspector
     /// <remarks>
     /// Version 1 decoded legacy CJK and Macintosh name encodings as UTF-16 or Latin-1, and refused fonts that map
     /// characters only through a Windows symbol cmap. Version 2 recorded neither the variation axes nor the named
-    /// instances that lookup now resolves instance names and weights to.
+    /// instances that lookup now resolves instance names and weights to. Version 3 refused a cmap format 4 subtable
+    /// whose length runs past the end of the cmap table, which FreeType and HarfBuzz cut to fit.
     /// </remarks>
-    public const int InspectionVersion = 3;
+    public const int InspectionVersion = 4;
 
     /// <summary>The technology of a Face whose outlines are CFF2, which HarfBuzz 8.3 cannot pin to an instance.</summary>
     public const string Cff2Technology = "OpenType CFF2";
@@ -38,7 +40,40 @@ public static class FontFaceInspector
     /// <summary>Extracts deterministic evidence from a validated Face without opening the source file again.</summary>
     /// <param name="face">The bounds-checked Face table directory.</param>
     /// <returns>A classifiable result, or a refusal result with the failed proof.</returns>
-    public static InspectedFontFace Inspect(OpenTypeFace face)
+    public static InspectedFontFace Inspect(OpenTypeFace face) => Inspect(face, inventoryOnly: false);
+
+    /// <summary>Extracts deterministic evidence and independently verifies that Skia can open the same Face from the file's bytes.</summary>
+    /// <param name="data">The whole font file, shared by every Face of a collection.</param>
+    /// <param name="face">The bounds-checked Face table directory parsed from the same bytes.</param>
+    /// <returns>A classifiable result only when both direct parsing and Skia validation succeed.</returns>
+    public static InspectedFontFace Inspect(SKData data, OpenTypeFace face) => VerifyWithSkia(Inspect(face, inventoryOnly: false), data);
+
+    /// <summary>
+    /// Extracts only what the inventory stores, and verifies that Skia can open the Face. The classification, coverage,
+    /// names and style are those of the full inspection, but <see cref="InspectedFontFace.UnicodeMappings"/> and
+    /// <see cref="InspectedFontFace.VariationMappings"/> are left empty, which spares building them for every Face of a
+    /// library on each scan.
+    /// </summary>
+    /// <param name="data">The whole font file, shared by every Face of a collection.</param>
+    /// <param name="face">The bounds-checked Face table directory parsed from the same bytes.</param>
+    /// <returns>A classifiable result only when both direct parsing and Skia validation succeed.</returns>
+    internal static InspectedFontFace InspectForInventory(SKData data, OpenTypeFace face) => VerifyWithSkia(Inspect(face, inventoryOnly: true), data);
+
+    private static InspectedFontFace VerifyWithSkia(InspectedFontFace inspected, SKData data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        if (!inspected.IsClassifiable)
+        {
+            return inspected;
+        }
+
+        using var typeface = SKTypeface.FromData(data, inspected.FaceIndex);
+        return typeface is null
+            ? InspectedFontFace.Unclassifiable(inspected.FaceIndex, "Skia could not open the parsed physical Face.")
+            : inspected;
+    }
+
+    private static InspectedFontFace Inspect(OpenTypeFace face, bool inventoryOnly)
     {
         ArgumentNullException.ThrowIfNull(face);
         try
@@ -51,7 +86,7 @@ public static class FontFaceInspector
             }
 
             var styleName = SelectName(nameRecords, 17) ?? SelectName(nameRecords, 2) ?? "Regular";
-            (var coverage, var selectors, var mappings, var ordinary, var complete, var validCmaps, var coverageError) = ReadCoverage(GetRequiredTable(face, _cmapTag));
+            (var coverage, var selectors, var mappings, var ordinary, var complete, var validCmaps, var coverageError) = ReadCoverage(GetRequiredTable(face, _cmapTag), inventoryOnly);
             if (coverage.Count == 0)
             {
                 return InspectedFontFace.Unclassifiable(face.FaceIndex, coverageError ?? "No valid encoded Unicode coverage could be proven from cmap.");
@@ -94,10 +129,10 @@ public static class FontFaceInspector
                 VendorId = ReadVendorId(face),
                 ValidCmapCount = validCmaps,
                 UnicodeCoverage = coverage,
-                UnicodeMappings = ordinary,
+                UnicodeMappings = ordinary.Dictionary ?? new Dictionary<uint, ushort>(),
                 IsMappingComplete = complete,
                 VariationSelectors = selectors,
-                VariationMappings = mappings,
+                VariationMappings = mappings ?? [],
                 VariationAxes = axes,
                 NamedInstances = instances,
                 HasVerticalMetrics = HasTables(face, "vhea", "vmtx"),
@@ -184,7 +219,7 @@ public static class FontFaceInspector
         return OpenTypeNameSelector.SelectPreferred(records.Where(record => record.NameId == nameId));
     }
 
-    private static (List<UnicodeRange> Coverage, uint[] Selectors, List<UnicodeVariationMapping> Mappings, Dictionary<uint, ushort> Ordinary, bool Complete, int ValidCount, string? Failure) ReadCoverage(OpenTypeTable table)
+    private static (List<UnicodeRange> Coverage, uint[] Selectors, List<UnicodeVariationMapping>? Mappings, GlyphMap Ordinary, bool Complete, int ValidCount, string? Failure) ReadCoverage(OpenTypeTable table, bool inventoryOnly)
     {
         var data = table.Data.Span;
         EnsureRange(data.Length, 0, 4, "cmap header");
@@ -192,8 +227,10 @@ public static class FontFaceInspector
         EnsureRange(data.Length, 4, checked(count * 8), "cmap encoding records");
         var ranges = new List<UnicodeRange>();
         var selectors = new SortedSet<uint>();
-        var mappings = new List<UnicodeVariationMapping>();
-        var ordinary = new Dictionary<uint, ushort>();
+        var mappings = inventoryOnly ? null : new List<UnicodeVariationMapping>();
+        var variationMappingCount = 0;
+        var ordinary = new GlyphMap(inventoryOnly);
+        GlyphMap? reusableSubtableMappings = null;
         var complete = true;
         var validCount = 0;
         var sawUnicodeRecord = false;
@@ -238,7 +275,8 @@ public static class FontFaceInspector
             var subtableOffset = (int)rawOffset;
             var format = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(subtableOffset, 2));
             var subtableRanges = new List<UnicodeRange>();
-            var subtableMappings = new Dictionary<uint, ushort>();
+            var subtableMappings = inventoryOnly ? (reusableSubtableMappings ??= new GlyphMap(compact: true)) : new GlyphMap(compact: false);
+            subtableMappings.Clear();
             try
             {
                 switch (format)
@@ -257,7 +295,7 @@ public static class FontFaceInspector
                             throw new InvalidDataException("The variation subtable has an invalid encoding record.");
                         }
 
-                        ReadFormat14(data[subtableOffset..], selectors, mappings);
+                        ReadFormat14(data[subtableOffset..], selectors, mappings, ref variationMappingCount);
                         validCount++;
                         break;
                     default:
@@ -275,7 +313,7 @@ public static class FontFaceInspector
             }
 
             ranges.AddRange(subtableRanges);
-            foreach (var pair in subtableMappings)
+            foreach (var pair in subtableMappings.Pairs)
             {
                 AddMapping(ordinary, pair.Key, pair.Value);
             }
@@ -303,9 +341,9 @@ public static class FontFaceInspector
     /// as GDI does: a font mapping U+F020-F0FF draws 0x20-0xFF and U+F020-F0FF alike.
     /// </summary>
     /// <returns>Whether the subtable was valid.</returns>
-    private static bool ReadSymbolCoverage(ReadOnlySpan<byte> data, List<UnicodeRange> ranges, Dictionary<uint, ushort> ordinary)
+    private static bool ReadSymbolCoverage(ReadOnlySpan<byte> data, List<UnicodeRange> ranges, GlyphMap ordinary)
     {
-        var raw = new Dictionary<uint, ushort>();
+        var raw = new GlyphMap(compact: false);
         try
         {
             if (data.Length < 2 || BinaryPrimitives.ReadUInt16BigEndian(data[..2]) != 4)
@@ -325,9 +363,9 @@ public static class FontFaceInspector
             return false;
         }
 
-        var offset = LibassSymbolOffset(raw.Keys.Min());
+        var offset = LibassSymbolOffset(raw.Dictionary!.Keys.Min());
         var mappings = new SortedDictionary<uint, ushort>();
-        foreach (var (code, glyph) in raw)
+        foreach (var (code, glyph) in raw.Dictionary)
         {
             // Characters past the low byte are looked up unchanged.
             mappings.TryAdd(code, glyph);
@@ -378,7 +416,7 @@ public static class FontFaceInspector
                 return null;
             }
 
-            var mappings = new Dictionary<uint, ushort>();
+            var mappings = new GlyphMap(compact: false);
             try
             {
                 ReadFormat4(cmap[(int)subtableOffset..], [], mappings);
@@ -388,7 +426,7 @@ public static class FontFaceInspector
                 return null;
             }
 
-            return mappings.Count == 0 ? null : LibassSymbolOffset(mappings.Keys.Min());
+            return mappings.Count == 0 ? null : LibassSymbolOffset(mappings.Dictionary!.Keys.Min());
         }
 
         return null;
@@ -406,7 +444,7 @@ public static class FontFaceInspector
         _ => firstCharacter - 0x20
     };
 
-    private static void ReadFormat12(ReadOnlySpan<byte> data, List<UnicodeRange> ranges, Dictionary<uint, ushort> mappings)
+    private static void ReadFormat12(ReadOnlySpan<byte> data, List<UnicodeRange> ranges, GlyphMap mappings)
     {
         EnsureRange(data.Length, 0, 16, "cmap format 12 header");
         var rawLength = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(4, 4));
@@ -450,11 +488,12 @@ public static class FontFaceInspector
         }
     }
 
-    private static void ReadFormat4(ReadOnlySpan<byte> data, List<UnicodeRange> ranges, Dictionary<uint, ushort> mappings)
+    private static void ReadFormat4(ReadOnlySpan<byte> data, List<UnicodeRange> ranges, GlyphMap mappings)
     {
         EnsureRange(data.Length, 0, 16, "cmap format 4 header");
-        int length = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(2, 2));
-        EnsureRange(data.Length, 0, length, "cmap format 4");
+
+        // FreeType and HarfBuzz cut a length that runs past the end of the table to fit, and map what remains.
+        var length = Math.Min(BinaryPrimitives.ReadUInt16BigEndian(data.Slice(2, 2)), data.Length);
         var segmentCount = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(6, 2)) / 2;
         if (segmentCount is <= 0 or > 0x2000)
         {
@@ -466,7 +505,22 @@ public static class FontFaceInspector
         var deltas = checked(startCodes + (segmentCount * 2));
         var rangeOffsets = checked(deltas + (segmentCount * 2));
         EnsureRange(length, rangeOffsets, segmentCount * 2, "cmap format 4 arrays");
-        var covered = new bool[0x10000];
+        var covered = ArrayPool<bool>.Shared.Rent(0x10000);
+        try
+        {
+            Array.Clear(covered, 0, 0x10000);
+            ReadFormat4Segments(data, length, segmentCount, endCodes, startCodes, deltas, rangeOffsets, covered, mappings);
+            AddBooleanRanges(covered.AsSpan(0, 0x10000), ranges);
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(covered);
+        }
+    }
+
+    private static void ReadFormat4Segments(
+        ReadOnlySpan<byte> data, int length, int segmentCount, int endCodes, int startCodes, int deltas, int rangeOffsets, bool[] covered, GlyphMap mappings)
+    {
         for (var segment = 0; segment < segmentCount; segment++)
         {
             var end = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(endCodes + (segment * 2), 2));
@@ -508,21 +562,19 @@ public static class FontFaceInspector
                 }
             }
         }
-
-        AddBooleanRanges(covered, ranges);
     }
 
-    private static void AddMapping(Dictionary<uint, ushort> mappings, uint scalar, ushort glyph)
+    private static void AddMapping(GlyphMap mappings, uint scalar, ushort glyph)
     {
         if (scalar is >= 0xd800 and <= 0xdfff || (mappings.TryGetValue(scalar, out var previous) && previous != glyph))
         {
             throw new InvalidDataException("Unicode cmap mappings are invalid or inconsistent across subtables.");
         }
 
-        mappings[scalar] = glyph;
+        mappings.Set(scalar, glyph);
     }
 
-    private static void ReadFormat14(ReadOnlySpan<byte> data, SortedSet<uint> selectors, List<UnicodeVariationMapping> mappings)
+    private static void ReadFormat14(ReadOnlySpan<byte> data, SortedSet<uint> selectors, List<UnicodeVariationMapping>? mappings, ref int mappingCount)
     {
         EnsureRange(data.Length, 0, 10, "cmap format 14 header");
         var length = CheckedUInt32ToInt(BinaryPrimitives.ReadUInt32BigEndian(data.Slice(2, 4)), "cmap format 14 length");
@@ -547,12 +599,14 @@ public static class FontFaceInspector
             var defaultOffset = CheckedUInt32ToInt(BinaryPrimitives.ReadUInt32BigEndian(data.Slice(offset + 3, 4)), "default UVS offset");
             var explicitOffset = CheckedUInt32ToInt(BinaryPrimitives.ReadUInt32BigEndian(data.Slice(offset + 7, 4)), "non-default UVS offset");
             var baseScalars = new HashSet<uint>();
-            ReadVariationMappings(data[..length], defaultOffset, selector, true, baseScalars, mappings);
-            ReadVariationMappings(data[..length], explicitOffset, selector, false, baseScalars, mappings);
+            ReadVariationMappings(data[..length], defaultOffset, selector, true, baseScalars, mappings, ref mappingCount);
+            ReadVariationMappings(data[..length], explicitOffset, selector, false, baseScalars, mappings, ref mappingCount);
         }
     }
 
-    private static void ReadVariationMappings(ReadOnlySpan<byte> data, int offset, uint selector, bool isDefault, HashSet<uint> scalars, List<UnicodeVariationMapping> mappings)
+    // The inventory needs only the selectors and the proof that the mappings are valid, so it counts them instead of keeping them.
+    private static void ReadVariationMappings(
+        ReadOnlySpan<byte> data, int offset, uint selector, bool isDefault, HashSet<uint> scalars, List<UnicodeVariationMapping>? mappings, ref int mappingCount)
     {
         if (offset == 0)
         {
@@ -575,12 +629,13 @@ public static class FontFaceInspector
             ushort? glyph = isDefault ? null : BinaryPrimitives.ReadUInt16BigEndian(data.Slice(recordOffset + 3, 2));
             for (var scalar = start; scalar <= end; scalar++)
             {
-                if (scalar > 0x10ffff || scalar is >= 0xd800 and <= 0xdfff || glyph == 0 || !scalars.Add(scalar) || mappings.Count >= 0x110000)
+                if (scalar > 0x10ffff || scalar is >= 0xd800 and <= 0xdfff || glyph == 0 || !scalars.Add(scalar) || mappingCount >= 0x110000)
                 {
                     throw new InvalidDataException("A cmap format 14 mapping is invalid, overlapping, or unreasonable.");
                 }
 
-                mappings.Add(new UnicodeVariationMapping(scalar, selector, glyph));
+                mappings?.Add(new UnicodeVariationMapping(scalar, selector, glyph));
+                mappingCount++;
             }
         }
     }
@@ -588,7 +643,7 @@ public static class FontFaceInspector
     private static uint ReadUInt24(ReadOnlySpan<byte> data, int offset)
         => ((uint)data[offset] << 16) | ((uint)data[offset + 1] << 8) | data[offset + 2];
 
-    private static void AddBooleanRanges(bool[] covered, List<UnicodeRange> ranges)
+    private static void AddBooleanRanges(ReadOnlySpan<bool> covered, List<UnicodeRange> ranges)
     {
         var index = 0;
         while (index < covered.Length)
@@ -769,5 +824,158 @@ public static class FontFaceInspector
         {
             throw new InvalidDataException($"The {field} range lies outside its OpenType table.");
         }
+    }
+
+    /// <summary>
+    /// Unicode scalar to glyph mappings. The full inspection keeps them in a dictionary in the order the cmap gives them,
+    /// which callers read; the inventory, which only needs the same consistency checks, keeps them in pages of 256
+    /// scalars, a fraction of the memory.
+    /// </summary>
+    private sealed class GlyphMap
+    {
+        private const int PageBits = 8;
+        private const int PageSize = 1 << PageBits;
+
+        // Pages are found through a small table per plane, allocated when the plane is first used.
+        private const int PlaneBits = 16 - PageBits;
+
+        private readonly ushort[]?[]?[]? _planes;
+        private readonly List<int>? _pageOrder;
+        private readonly ulong[]? _listed;
+        private int _usedPages;
+
+        public GlyphMap(bool compact)
+        {
+            if (compact)
+            {
+                _planes = new ushort[]?[]?[17];
+                _pageOrder = [];
+                _listed = new ulong[((17 << PlaneBits) + 63) / 64];
+            }
+            else
+            {
+                Dictionary = [];
+            }
+        }
+
+        public Dictionary<uint, ushort>? Dictionary { get; }
+
+        public int Count { get; private set; }
+
+        public IEnumerable<KeyValuePair<uint, ushort>> Pairs
+        {
+            get
+            {
+                if (Dictionary is not null)
+                {
+                    foreach (var pair in Dictionary)
+                    {
+                        yield return pair;
+                    }
+
+                    yield break;
+                }
+
+                for (var order = 0; order < _usedPages; order++)
+                {
+                    var pageIndex = _pageOrder![order];
+                    var page = Page(pageIndex)!;
+                    for (var index = 0; index < PageSize; index++)
+                    {
+                        if (page[index] != 0)
+                        {
+                            yield return new KeyValuePair<uint, ushort>(((uint)pageIndex << PageBits) | (uint)index, page[index]);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Empties a compact map but keeps its pages, so one map serves every subtable of a cmap.
+        public void Clear()
+        {
+            if (Dictionary is not null)
+            {
+                Dictionary.Clear();
+            }
+            else
+            {
+                for (var order = 0; order < _usedPages; order++)
+                {
+                    Array.Clear(Page(_pageOrder![order])!);
+                }
+
+                Array.Clear(_listed!);
+                _usedPages = 0;
+            }
+
+            Count = 0;
+        }
+
+        public bool TryGetValue(uint scalar, out ushort glyph)
+        {
+            if (Dictionary is not null)
+            {
+                return Dictionary.TryGetValue(scalar, out glyph);
+            }
+
+            var page = Page((int)(scalar >> PageBits));
+            glyph = page is null ? (ushort)0 : page[scalar & (PageSize - 1)];
+            return glyph != 0;
+        }
+
+        public void TryAdd(uint scalar, ushort glyph)
+        {
+            if (!TryGetValue(scalar, out _))
+            {
+                Set(scalar, glyph);
+            }
+        }
+
+        public void Set(uint scalar, ushort glyph)
+        {
+            if (Dictionary is not null)
+            {
+                Dictionary[scalar] = glyph;
+                Count = Dictionary.Count;
+                return;
+            }
+
+            // Glyph 0 is .notdef, which no mapping ever records, so a zero slot is free.
+            ArgumentOutOfRangeException.ThrowIfZero(glyph);
+            var pageIndex = (int)(scalar >> PageBits);
+            var plane = _planes![pageIndex >> PlaneBits] ??= new ushort[]?[1 << PlaneBits];
+            ref var page = ref plane[pageIndex & ((1 << PlaneBits) - 1)];
+            if (page is null)
+            {
+                page = new ushort[PageSize];
+            }
+
+            ref var listed = ref _listed![pageIndex >> 6];
+            if ((listed & (1UL << pageIndex)) == 0)
+            {
+                listed |= 1UL << pageIndex;
+                if (_usedPages == _pageOrder!.Count)
+                {
+                    _pageOrder.Add(pageIndex);
+                }
+                else
+                {
+                    _pageOrder[_usedPages] = pageIndex;
+                }
+
+                _usedPages++;
+            }
+
+            ref var slot = ref page[scalar & (PageSize - 1)];
+            if (slot == 0)
+            {
+                Count++;
+            }
+
+            slot = glyph;
+        }
+
+        private ushort[]? Page(int pageIndex) => _planes![pageIndex >> PlaneBits]?[pageIndex & ((1 << PlaneBits) - 1)];
     }
 }

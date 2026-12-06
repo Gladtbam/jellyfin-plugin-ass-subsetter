@@ -39,4 +39,25 @@ public sealed record FontIdentityEvidence(
 
     /// <summary>Gets every normalized subfamily name from legacy, typographic, and WWS name records.</summary>
     public IReadOnlySet<string> SubfamilyNames { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>Gets every normalized full name (Name ID 4 records) runtime lookup matches exactly.</summary>
+    public IReadOnlySet<string> FullNames { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>Gets every normalized PostScript name (Name ID 6 records) runtime lookup matches exactly.</summary>
+    public IReadOnlySet<string> PostScriptNames { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>Gets every normalized name an exact runtime lookup finds the published Face by.</summary>
+    public IReadOnlySet<string> LookupNames { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>Gets one key per named instance: its coordinates, normalized subfamily, full and PostScript names, and style.</summary>
+    public IReadOnlySet<string> InstanceNames { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>Gets the published Face's normalized family and style, which runtime lookup ranks and groups by.</summary>
+    public string? RuntimeStyle { get; init; }
+
+    /// <summary>Gets the family name FreeType treats as tricky, matched case-sensitively, or <see langword="null"/>.</summary>
+    public string? TrickyFamily { get; init; }
+
+    /// <summary>Gets a value indicating whether the lookup-name roles were resolved from a published Face.</summary>
+    public bool HasLookupNames { get; init; }
 }

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -17,4 +18,14 @@ public interface IQuarantineManifestStore
     /// <param name="cancellationToken">A token that cancels enumeration.</param>
     /// <returns>The valid manifests ordered by batch identifier.</returns>
     Task<IReadOnlyList<QuarantineManifest>> LoadAllAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    ///     Loads every manifest that can be read and validated, reporting each one that cannot instead of failing the
+    ///     whole load, so that one damaged batch does not stop recovery of the others.
+    /// </summary>
+    /// <param name="onUnreadable">Receives the location and the error of each manifest that was left out.</param>
+    /// <param name="cancellationToken">A token that cancels enumeration.</param>
+    /// <returns>The readable manifests ordered by batch identifier.</returns>
+    Task<IReadOnlyList<QuarantineManifest>> LoadReadableAsync(Action<string, Exception> onUnreadable, CancellationToken cancellationToken)
+        => LoadAllAsync(cancellationToken);
 }

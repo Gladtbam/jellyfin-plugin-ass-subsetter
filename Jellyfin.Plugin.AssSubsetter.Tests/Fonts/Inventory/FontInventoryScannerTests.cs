@@ -13,6 +13,7 @@ public sealed class FontInventoryScannerTests : IDisposable
     // Noon, so a scan never crosses into the next day while it runs.
     private static readonly DateTimeOffset _start = new(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
     private readonly string _root = Path.Join(Path.GetTempPath(), "FontScannerTests_" + Guid.NewGuid().ToString("N"));
+    private readonly List<string> _denied = [];
 
     [Theory]
     [InlineData(false, null)]
@@ -190,6 +191,50 @@ public sealed class FontInventoryScannerTests : IDisposable
     }
 
     [Fact]
+    public void CanonicalInputs_ShouldDigestALargeLibraryInBoundedMemoryAndSeeEveryStoredValue()
+    {
+        // 4,000 Faces with CJK-sized coverage; written out as one string, as before, this needs hundreds of megabytes,
+        // and a few thousand more Faces overflow the largest string .NET can build.
+        UnicodeRange[] coverage = [.. Enumerable.Range(0, 2000).Select(index => new UnicodeRange((uint)(0x4E00 + (index * 4)), (uint)(0x4E00 + (index * 4) + 1)))];
+        var face = new FontFaceRecord
+        {
+            FaceIndex = 0,
+            StrictFingerprint = new byte[32],
+            FamilyName = "Large",
+            StyleName = "Regular",
+            Names = ["Large"],
+            NameRecords = [new OpenTypeNameRecord(3, 1, 0x409, 1, "Large")],
+            UnicodeCoverage = coverage,
+            Technology = "TrueType"
+        };
+        List<FontFileRecord> files =
+        [
+            .. Enumerable.Range(0, 4000).Select(index => new FontFileRecord
+            {
+                Path = $"/fonts/{index:D5}.ttf",
+                NormalizedPath = $"/fonts/{index:D5}.ttf",
+                PhysicalIdentity = "id" + index,
+                Sha256 = new byte[32],
+                Faces = [face]
+            })
+        ];
+        var policy = new FontDirectoryPolicyResolver(_root, null, null, false);
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread();
+        var input = FontInventoryInputComparer.Capture(files, policy, "v1");
+        allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
+
+        Assert.True(allocated < 16L * 1024 * 1024, $"Capture allocated {allocated:N0} bytes.");
+        Assert.Equal(input, FontInventoryInputComparer.Capture([.. Enumerable.Reverse(files)], policy, "v1"));
+        UnicodeRange[] widened = [.. coverage];
+        widened[^1] = widened[^1] with { End = widened[^1].End + 1 };
+        List<FontFileRecord> changed = [.. files[..^1], files[^1] with { Faces = [face with { UnicodeCoverage = widened }] }];
+        Assert.NotEqual(input.InventoryFingerprint, FontInventoryInputComparer.Capture(changed, policy, "v1").InventoryFingerprint);
+        changed = [.. files[..^1], files[^1] with { Faces = [face with { NameRecords = [new OpenTypeNameRecord(3, 1, 0x409, 1, "Larger")] }] }];
+        Assert.NotEqual(input.InventoryFingerprint, FontInventoryInputComparer.Capture(changed, policy, "v1").InventoryFingerprint);
+    }
+
+    [Fact]
     public async Task UnchangedScan_ShouldReusePublishedGenerationAndFileIds()
     {
         Directory.CreateDirectory(_root);
@@ -339,10 +384,11 @@ public sealed class FontInventoryScannerTests : IDisposable
         bytes[^1] ^= 1;
         await File.WriteAllBytesAsync(path, bytes, TestContext.Current.CancellationToken);
         File.SetLastWriteTimeUtc(path, modified);
+        // Reads: grouping, the opened handle, then the check after the streamed digest, before the full read.
         var identityReads = 0;
         identity.BeforeRead = () =>
         {
-            if (++identityReads == 2)
+            if (++identityReads == 3)
             {
                 bytes[^1] ^= 2;
                 File.WriteAllBytes(path, bytes);
@@ -515,17 +561,30 @@ public sealed class FontInventoryScannerTests : IDisposable
     }
 
     [Fact]
-    public async Task RefreshAsync_ShouldReinspectUnclassifiablePhysicalFileEvenWhenUnchanged()
+    public async Task RefreshAsync_ShouldReuseAnUnchangedUnclassifiableFileUntilItIsDue()
     {
         Directory.CreateDirectory(_root);
-        await File.WriteAllBytesAsync(Path.Join(_root, "unchanged.ttf"), [1, 2, 3, 4], TestContext.Current.CancellationToken);
+        var path = Path.Join(_root, "unchanged.ttf");
+        await File.WriteAllBytesAsync(path, [1, 2, 3, 4], TestContext.Current.CancellationToken);
         var repository = new InMemoryFontRepository();
-        using var scanner = CreateScanner(repository);
+        var clock = new ManualClock(_start);
+        using var scanner = CreateScanner(repository, clock, new FileNameIdentityProvider());
         await StageAndPublishAsync(scanner, repository);
+        var first = Assert.Single(repository.PublishedFiles);
+        Assert.Equal(FontFileHealth.Unclassifiable, first.Health);
+        Assert.Equal(SHA256.HashData([1, 2, 3, 4]), first.Sha256.ToArray());
 
-        await StageAndPublishAsync(scanner, repository);
+        clock.UtcNow = _start.AddHours(1);
+        var unchanged = await scanner.StageAsync(cancellationToken: TestContext.Current.CancellationToken);
+        Assert.False(unchanged.HasChanges);
+        Assert.Equal(1, repository.PerformanceSamples[^1].ReusedCount);
 
+        // The content is still judged once per cycle, as a healthy file's is.
+        await RewriteInPlaceAsync(path, [1, 2, 3, 4]);
+        clock.UtcNow = _start.AddDays(7);
+        var due = await scanner.StageAsync(cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal(0, repository.PerformanceSamples[^1].ReusedCount);
+        Assert.Equal(SHA256.HashData([1, 2, 3, 5]), Assert.Single(await repository.LoadInventoryAsync(due.GenerationId, TestContext.Current.CancellationToken)).Sha256.ToArray());
     }
 
     [Fact]
@@ -567,6 +626,429 @@ public sealed class FontInventoryScannerTests : IDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => scanner.StageAsync(progress, cancellationToken: cancellation.Token));
     }
 
+    [Fact]
+    public async Task SymlinkedFile_ShouldBeDescribedByItsTargetSoATargetChangeIsSeen()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var fonts = Path.Join(_root, "fonts");
+        var store = Path.Join(_root, "store");
+        Directory.CreateDirectory(fonts);
+        Directory.CreateDirectory(store);
+        var target = Path.Join(store, "real.ttf");
+        var bytes = DefaultFontBytes();
+        await File.WriteAllBytesAsync(target, bytes, token);
+        var link = Path.Join(fonts, "link.ttf");
+        CreateSymbolicLinkOrSkip(link, target, directory: false);
+        var repository = new InMemoryFontRepository();
+        var clock = new ManualClock(_start);
+        using var scanner = CreateScanner(repository, clock, new PlatformPhysicalFileIdentityProvider(), fonts);
+        await StageAndPublishAsync(scanner, repository);
+
+        var record = Assert.Single(repository.PublishedFiles);
+        Assert.Equal(link, record.Path);
+        Assert.Equal(FontFileHealth.Healthy, record.Health);
+        Assert.Equal(FontLinkKind.SymbolicOrReparsePoint, record.LinkKind);
+        Assert.Equal(bytes.Length, record.Size);
+        Assert.Equal(File.GetLastWriteTimeUtc(target), record.ModifiedUtc.UtcDateTime);
+
+        // The link itself is untouched, and no verification group is due within the hour.
+        await File.WriteAllBytesAsync(target, [1, 2, 3, 4], token);
+        clock.UtcNow = _start.AddHours(1);
+        var scan = await scanner.StageAsync(cancellationToken: token);
+
+        var changed = Assert.Single(await repository.LoadInventoryAsync(scan.GenerationId, token));
+        Assert.Equal(FontFileHealth.Unclassifiable, changed.Health);
+        Assert.Equal(4, changed.Size);
+    }
+
+    [Fact]
+    public async Task UnreadableFile_ShouldBeUnclassifiableAndTriedAgainWithoutStoppingTheScan()
+    {
+        var token = TestContext.Current.CancellationToken;
+        Directory.CreateDirectory(_root);
+        await File.WriteAllBytesAsync(Path.Join(_root, "good.ttf"), DefaultFontBytes(), token);
+        var denied = Path.Join(_root, "denied.ttf");
+        await File.WriteAllBytesAsync(denied, DefaultFontBytes(), token);
+        DenyAccessOrSkip(denied);
+        var repository = new InMemoryFontRepository();
+        using var scanner = CreateScanner(repository);
+
+        await StageAndPublishAsync(scanner, repository);
+
+        var record = Assert.Single(repository.PublishedFiles, file => file.Path == denied);
+        Assert.Equal(FontFileHealth.Unclassifiable, record.Health);
+        Assert.Empty(record.Faces);
+        Assert.True(record.Sha256.IsEmpty);
+        Assert.StartsWith("The font file could not be read: ", record.Error, StringComparison.Ordinal);
+        Assert.Equal(FontFileHealth.Healthy, Assert.Single(repository.PublishedFiles, file => file.Path != denied).Health);
+
+        await scanner.StageAsync(cancellationToken: token);
+        Assert.Equal(1, repository.PerformanceSamples[^1].ReusedCount);
+    }
+
+    [Fact]
+    public async Task HealthyFile_ShouldKeepItsRecordWhileHeldByAnotherProcessButNotWhenAccessIsDenied()
+    {
+        var token = TestContext.Current.CancellationToken;
+        Directory.CreateDirectory(_root);
+        var path = Path.Join(_root, "held.ttf");
+        await File.WriteAllBytesAsync(path, DefaultFontBytes(), token);
+        var repository = new InMemoryFontRepository();
+        using var scanner = CreateScanner(repository);
+        await StageAndPublishAsync(scanner, repository);
+        var published = Assert.Single(repository.PublishedFiles);
+
+        // Windows refuses a second open as a sharing violation; .NET reports a held advisory lock the same way on Unix.
+        FontInventoryScanResult held;
+        using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            held = await scanner.StageAsync(forceRebuild: true, cancellationToken: token);
+        }
+
+        var kept = Assert.Single(await repository.LoadInventoryAsync(held.GenerationId, token));
+        Assert.Equal(FontFileHealth.Healthy, kept.Health);
+        Assert.Equal(published.Sha256.ToArray(), kept.Sha256.ToArray());
+        Assert.Equal(published.Faces.Count, kept.Faces.Count);
+
+        DenyAccessOrSkip(path);
+        var denied = await scanner.StageAsync(forceRebuild: true, cancellationToken: token);
+        Assert.Equal(FontFileHealth.Unclassifiable, Assert.Single(await repository.LoadInventoryAsync(denied.GenerationId, token)).Health);
+    }
+
+    [Fact]
+    public async Task UnreadableFolder_ShouldBeSkippedWhileItsPublishedFontsAreKeptUntilARebuild()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var readable = Path.Join(_root, "readable");
+        var hidden = Path.Join(_root, "hidden");
+        Directory.CreateDirectory(readable);
+        Directory.CreateDirectory(hidden);
+        await File.WriteAllBytesAsync(Path.Join(readable, "a.ttf"), DefaultFontBytes(), token);
+        var kept = Path.Join(hidden, "b.ttf");
+        await File.WriteAllBytesAsync(kept, DefaultFontBytes(), token);
+        var repository = new InMemoryFontRepository();
+        using var scanner = CreateScanner(repository);
+        await StageAndPublishAsync(scanner, repository);
+        var published = Assert.Single(repository.PublishedFiles, file => file.Path == kept);
+
+        DenyAccessOrSkip(hidden);
+        var scan = await scanner.StageAsync(cancellationToken: token);
+
+        var files = await repository.LoadInventoryAsync(scan.GenerationId, token);
+        Assert.Equal(2, files.Count);
+        var carried = Assert.Single(files, file => file.Path == kept);
+        Assert.Equal(FontFileHealth.Healthy, carried.Health);
+        Assert.Equal(published.Sha256.ToArray(), carried.Sha256.ToArray());
+        await scanner.ValidatePublicationInputsAsync(scan, token);
+
+        // A rebuild keeps nothing it could not read.
+        var rebuilt = await scanner.StageAsync(forceRebuild: true, cancellationToken: token);
+        Assert.DoesNotContain(await repository.LoadInventoryAsync(rebuilt.GenerationId, token), file => file.Path == kept);
+        await scanner.ValidatePublicationInputsAsync(rebuilt, token);
+
+        // Once the folder can be read again, the kept record no longer stands for what is there.
+        RestoreAccess(hidden);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => scanner.ValidatePublicationInputsAsync(scan, token));
+    }
+
+    [Fact]
+    public async Task FolderLinkWhoseTargetIsGone_ShouldStopTheScanUnlessRebuilt()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var fonts = Path.Join(_root, "fonts");
+        var share = Path.Join(_root, "share");
+        Directory.CreateDirectory(fonts);
+        Directory.CreateDirectory(share);
+        await File.WriteAllBytesAsync(Path.Join(fonts, "a.ttf"), DefaultFontBytes(), token);
+        await File.WriteAllBytesAsync(Path.Join(share, "b.ttf"), DefaultFontBytes(), token);
+        var link = Path.Join(fonts, "share");
+        CreateSymbolicLinkOrSkip(link, share, directory: true);
+        var repository = new InMemoryFontRepository();
+        using var scanner = CreateScanner(repository, TimeProvider.System, root: fonts);
+        await StageAndPublishAsync(scanner, repository);
+        Assert.Equal(2, repository.PublishedFiles.Count);
+
+        // An unmounted share leaves the link behind with nothing at its target; Unix lists such a link as a file.
+        Directory.Delete(share, recursive: true);
+        var exception = await Assert.ThrowsAsync<IOException>(() => scanner.StageAsync(cancellationToken: token));
+        Assert.Contains(link, exception.Message, StringComparison.Ordinal);
+        Assert.Contains("no longer leads to a folder", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(2, repository.PublishedFiles.Count);
+
+        var rebuilt = await scanner.StageAsync(forceRebuild: true, cancellationToken: token);
+        Assert.Equal(Path.Join(fonts, "a.ttf"), Assert.Single(await repository.LoadInventoryAsync(rebuilt.GenerationId, token)).Path);
+    }
+
+    [Fact]
+    public async Task FolderLinkWhoseTargetGoesAfterItIsListed_ShouldStopTheScanLikeADanglingJunction()
+    {
+        // Windows lists a junction whose target is gone as a folder, and only listing the junction itself fails. A
+        // link whose target goes between the two listings fails the same way here.
+        var token = TestContext.Current.CancellationToken;
+        var fonts = Path.Join(_root, "fonts");
+        var share = Path.Join(_root, "share");
+        Directory.CreateDirectory(fonts);
+        Directory.CreateDirectory(share);
+        await File.WriteAllBytesAsync(Path.Join(fonts, "a.ttf"), DefaultFontBytes(), token);
+        await File.WriteAllBytesAsync(Path.Join(share, "b.ttf"), DefaultFontBytes(), token);
+        var link = Path.Join(fonts, "share");
+        CreateSymbolicLinkOrSkip(link, share, directory: true);
+        var repository = new InMemoryFontRepository();
+        var unmount = false;
+        using var scanner = new FontInventoryScanner(
+            repository,
+            () => new FontDirectoryPolicyResolver(fonts, null, null, includePlatformDefaults: false),
+            new PathPhysicalFileIdentityProvider(),
+            NullLogger<FontInventoryScanner>.Instance)
+        {
+            BeforeListingDirectory = directory =>
+            {
+                if (unmount && directory == link && Directory.Exists(share))
+                {
+                    Directory.Delete(share, recursive: true);
+                }
+            }
+        };
+        await StageAndPublishAsync(scanner, repository);
+        Assert.Equal(2, repository.PublishedFiles.Count);
+
+        unmount = true;
+        var exception = await Assert.ThrowsAsync<IOException>(() => scanner.StageAsync(cancellationToken: token));
+        Assert.Contains(link, exception.Message, StringComparison.Ordinal);
+
+        // A rebuild drops the fonts instead of keeping them as if the folder were only unreadable.
+        var rebuilt = await scanner.StageAsync(forceRebuild: true, cancellationToken: token);
+        Assert.Single(await repository.LoadInventoryAsync(rebuilt.GenerationId, token));
+    }
+
+    [Fact]
+    public async Task FolderRemovedAfterItsParentIsListed_ShouldLoseItsFontsRatherThanKeepThem()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var removed = Path.Join(_root, "removed");
+        Directory.CreateDirectory(removed);
+        await File.WriteAllBytesAsync(Path.Join(_root, "a.ttf"), DefaultFontBytes(), token);
+        await File.WriteAllBytesAsync(Path.Join(removed, "b.ttf"), DefaultFontBytes(), token);
+        var repository = new InMemoryFontRepository();
+        var remove = false;
+        using var scanner = new FontInventoryScanner(
+            repository,
+            () => new FontDirectoryPolicyResolver(_root, null, null, includePlatformDefaults: false),
+            new PathPhysicalFileIdentityProvider(),
+            NullLogger<FontInventoryScanner>.Instance)
+        {
+            BeforeListingDirectory = directory =>
+            {
+                if (remove && directory == removed && Directory.Exists(removed))
+                {
+                    Directory.Delete(removed, recursive: true);
+                }
+            }
+        };
+        await StageAndPublishAsync(scanner, repository);
+        Assert.Equal(2, repository.PublishedFiles.Count);
+
+        remove = true;
+        var scan = await scanner.StageAsync(cancellationToken: token);
+
+        Assert.Equal(Path.Join(_root, "a.ttf"), Assert.Single(await repository.LoadInventoryAsync(scan.GenerationId, token)).Path);
+        await scanner.ValidatePublicationInputsAsync(scan, token);
+    }
+
+    [Fact]
+    public async Task DirectoryLinks_ShouldBeListedOnceKeepingRealPathsAndTrueHardLinks()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var fonts = Path.Join(_root, "fonts");
+        var real = Path.Join(fonts, "real");
+        var outside = Path.Join(_root, "outside");
+        Directory.CreateDirectory(real);
+        Directory.CreateDirectory(outside);
+        var first = Path.Join(real, "a.ttf");
+        await File.WriteAllBytesAsync(first, DefaultFontBytes(), token);
+        var second = Path.Join(real, "b.ttf");
+        PhysicalFileIdentityProviderTests.CreateHardLink(second, first);
+        PhysicalFileIdentityProviderTests.CreateHardLink(Path.Join(outside, "c.ttf"), first);
+
+        // A link back up the tree and a second way into a listed folder add nothing; a folder reachable only through a
+        // link adds the hard link it holds.
+        CreateSymbolicLinkOrSkip(Path.Join(real, "loop"), fonts, directory: true);
+        CreateSymbolicLinkOrSkip(Path.Join(fonts, "alias"), real, directory: true);
+        CreateSymbolicLinkOrSkip(Path.Join(fonts, "external"), outside, directory: true);
+        var repository = new InMemoryFontRepository();
+        using var scanner = CreateScanner(repository, TimeProvider.System, new PlatformPhysicalFileIdentityProvider(), fonts);
+
+        await StageAndPublishAsync(scanner, repository);
+
+        var record = Assert.Single(repository.PublishedFiles);
+        Assert.Equal(first, record.Path);
+        Assert.Equal([Path.Join(fonts, "external", "c.ttf"), second], record.PathAliases);
+    }
+
+    [Fact]
+    public async Task CollectionWithAnUnclassifiableFace_ShouldKeepItsOtherFacesButStayUnclassifiable()
+    {
+        var token = TestContext.Current.CancellationToken;
+        Directory.CreateDirectory(_root);
+        var bad = Fixtures.TestFontBuilder.Sfnt().WithName("Broken").WithHead(0).Build();
+        await File.WriteAllBytesAsync(Path.Join(_root, "pair.ttc"), Fixtures.TestFontBuilder.Collection(DefaultFontBytes(), bad), token);
+        var repository = new InMemoryFontRepository();
+        using var scanner = CreateScanner(repository);
+
+        await StageAndPublishAsync(scanner, repository);
+
+        // The runtime can use Face 0, while maintenance, which only moves healthy files, leaves the file alone.
+        var record = Assert.Single(repository.PublishedFiles);
+        Assert.Equal(FontFileHealth.Unclassifiable, record.Health);
+        Assert.Equal(0, Assert.Single(record.Faces).FaceIndex);
+        Assert.StartsWith("1 of 2 Faces could not be classified. Face 1: ", record.Error, StringComparison.Ordinal);
+        Assert.Equal(SHA256.HashSizeInBytes, record.Sha256.Length);
+    }
+
+    [Fact]
+    public async Task RootThatLostEveryFont_ShouldStopTheScanUnlessRebuiltOrRemoved()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var first = Path.Join(_root, "first");
+        var second = Path.Join(_root, "second");
+        Directory.CreateDirectory(first);
+        Directory.CreateDirectory(second);
+        await File.WriteAllBytesAsync(Path.Join(first, "a.ttf"), DefaultFontBytes(), token);
+        var mounted = Path.Join(second, "b.ttf");
+        await File.WriteAllBytesAsync(mounted, DefaultFontBytes(), token);
+        var roots = first + ";" + second;
+        var repository = new InMemoryFontRepository();
+        using var scanner = new FontInventoryScanner(
+            repository,
+            () => new FontDirectoryPolicyResolver(roots, null, null, includePlatformDefaults: false),
+            new PathPhysicalFileIdentityProvider(),
+            NullLogger<FontInventoryScanner>.Instance);
+        await StageAndPublishAsync(scanner, repository);
+
+        // An unmounted share or an empty bind mount leaves an empty folder behind.
+        File.Delete(mounted);
+        var exception = await Assert.ThrowsAsync<IOException>(() => scanner.StageAsync(cancellationToken: token));
+        Assert.Contains("now holds no fonts", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(2, repository.PublishedFiles.Count);
+
+        var rebuilt = await scanner.StageAsync(forceRebuild: true, cancellationToken: token);
+        Assert.Single(await repository.LoadInventoryAsync(rebuilt.GenerationId, token));
+
+        roots = first;
+        var removed = await scanner.StageAsync(cancellationToken: token);
+        Assert.Single(await repository.LoadInventoryAsync(removed.GenerationId, token));
+    }
+
+    [Fact]
+    public async Task DanglingSymlink_ShouldBeUnclassifiableWithoutStoppingTheScan()
+    {
+        var token = TestContext.Current.CancellationToken;
+        Directory.CreateDirectory(_root);
+        await File.WriteAllBytesAsync(Path.Join(_root, "good.ttf"), DefaultFontBytes(), token);
+        var link = Path.Join(_root, "dangling.ttf");
+        CreateSymbolicLinkOrSkip(link, Path.Join(_root, "missing.bin"), directory: false);
+        var repository = new InMemoryFontRepository();
+        using var scanner = CreateScanner(repository, TimeProvider.System, new PlatformPhysicalFileIdentityProvider());
+
+        await StageAndPublishAsync(scanner, repository);
+
+        var record = Assert.Single(repository.PublishedFiles, file => file.Path == link);
+        Assert.Equal(FontFileHealth.Unclassifiable, record.Health);
+        Assert.StartsWith("The font file could not be read: ", record.Error, StringComparison.Ordinal);
+        Assert.Equal(2, repository.PublishedFiles.Count);
+    }
+
+    [Fact]
+    public async Task FileWhoseIdentityReadsAsMissingOrALoop_ShouldBeUnclassifiableWithoutStoppingTheScan()
+    {
+        // Windows reads a link's identity through it: a missing target is FileNotFound, and a loop error 1921. Unix
+        // reports both when the file is opened instead. A provider failing the same way runs the Windows path anywhere.
+        var token = TestContext.Current.CancellationToken;
+        Directory.CreateDirectory(_root);
+        await File.WriteAllBytesAsync(Path.Join(_root, "good.ttf"), DefaultFontBytes(), token);
+        var dangling = Path.Join(_root, "dangling.ttf");
+        var loop = Path.Join(_root, "loop.ttf");
+        await File.WriteAllBytesAsync(dangling, DefaultFontBytes(), token);
+        await File.WriteAllBytesAsync(loop, DefaultFontBytes(), token);
+        var removeWhenRead = false;
+        var identity = new FailingIdentityProvider(path =>
+        {
+            switch (Path.GetFileName(path))
+            {
+                case "dangling.ttf":
+                    if (removeWhenRead)
+                    {
+                        File.Delete(path);
+                    }
+
+                    return new FileNotFoundException("The system cannot find the file specified.", path);
+                case "loop.ttf":
+                    return NativeFontFileSystem.CreateWindowsPathException(1921, path);
+                default:
+                    return null;
+            }
+        });
+        var repository = new InMemoryFontRepository();
+        using var scanner = CreateScanner(repository, TimeProvider.System, identity);
+
+        var scan = await scanner.StageAsync(cancellationToken: token);
+
+        var files = await repository.LoadInventoryAsync(scan.GenerationId, token);
+        Assert.Equal(3, files.Count);
+        foreach (var path in new[] { dangling, loop })
+        {
+            var record = Assert.Single(files, file => file.Path == path);
+            Assert.Equal(FontFileHealth.Unclassifiable, record.Health);
+            Assert.StartsWith("The font file could not be read: ", record.Error, StringComparison.Ordinal);
+        }
+
+        await scanner.ValidatePublicationInputsAsync(scan, token);
+
+        // A file removed after its folder was listed still means the folder changed.
+        removeWhenRead = true;
+        await Assert.ThrowsAsync<FileNotFoundException>(() => scanner.StageAsync(cancellationToken: token));
+    }
+
+    [Fact]
+    public async Task FileWhoseIdentityCannotBeRead_ShouldNotBlockPublication()
+    {
+        var token = TestContext.Current.CancellationToken;
+        Directory.CreateDirectory(_root);
+        await File.WriteAllBytesAsync(Path.Join(_root, "good.ttf"), DefaultFontBytes(), token);
+        await File.WriteAllBytesAsync(Path.Join(_root, "locked.ttf"), DefaultFontBytes(), token);
+        var identity = new FailingIdentityProvider(path => Path.GetFileName(path) == "locked.ttf"
+            ? new IOException("The process cannot access the file because it is being used by another process.", unchecked((int)0x80070020))
+            : null);
+        var repository = new InMemoryFontRepository();
+        using var scanner = CreateScanner(repository, TimeProvider.System, identity);
+
+        var scan = await scanner.StageAsync(cancellationToken: token);
+
+        Assert.Equal(FontFileHealth.Unclassifiable, Assert.Single(await repository.LoadInventoryAsync(scan.GenerationId, token), file => file.Path.EndsWith("locked.ttf", StringComparison.Ordinal)).Health);
+        await scanner.ValidatePublicationInputsAsync(scan, token);
+    }
+
+    [Fact]
+    public async Task FileTooLargeToRead_ShouldBeUnclassifiableWithoutBeingRead()
+    {
+        Directory.CreateDirectory(_root);
+        var path = Path.Join(_root, "huge.ttf");
+        using (var stream = new FileStream(path, FileMode.CreateNew))
+        {
+            // Sparse where the file system allows it, so nothing is written.
+            stream.SetLength(Array.MaxLength + 1L);
+        }
+
+        var repository = new InMemoryFontRepository();
+        using var scanner = CreateScanner(repository);
+
+        await StageAndPublishAsync(scanner, repository);
+
+        var record = Assert.Single(repository.PublishedFiles);
+        Assert.Equal(FontFileHealth.Unclassifiable, record.Health);
+        Assert.Equal(Array.MaxLength + 1L, record.Size);
+    }
+
     private static async Task StageAndPublishAsync(FontInventoryScanner scanner, InMemoryFontRepository repository)
     {
         var scan = await scanner.StageAsync(cancellationToken: TestContext.Current.CancellationToken);
@@ -585,11 +1067,11 @@ public sealed class FontInventoryScannerTests : IDisposable
             NullLogger<FontInventoryScanner>.Instance);
     }
 
-    private FontInventoryScanner CreateScanner(InMemoryFontRepository repository, TimeProvider clock, IPhysicalFileIdentityProvider? identity = null)
+    private FontInventoryScanner CreateScanner(InMemoryFontRepository repository, TimeProvider clock, IPhysicalFileIdentityProvider? identity = null, string? root = null)
     {
         return new FontInventoryScanner(
             repository,
-            () => new FontDirectoryPolicyResolver(_root, null, null, includePlatformDefaults: false),
+            () => new FontDirectoryPolicyResolver(root ?? _root, null, null, includePlatformDefaults: false),
             identity ?? new PathPhysicalFileIdentityProvider(),
             NullLogger<FontInventoryScanner>.Instance,
             fileConcurrency: null,
@@ -630,8 +1112,73 @@ public sealed class FontInventoryScannerTests : IDisposable
     private static List<string> Found(IEnumerable<FontFileRecord> files, Dictionary<string, byte[]> contents)
         => [.. files.Where(file => file.Sha256.Span.SequenceEqual(SHA256.HashData(contents[file.Path]))).Select(file => file.Path)];
 
+    private static void CreateSymbolicLinkOrSkip(string path, string target, bool directory)
+    {
+        try
+        {
+            if (directory)
+            {
+                Directory.CreateSymbolicLink(path, target);
+            }
+            else
+            {
+                File.CreateSymbolicLink(path, target);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // Windows creates symbolic links only with Developer Mode or the privilege to.
+            Assert.Skip("Symbolic links cannot be created here: " + exception.Message);
+        }
+    }
+
+    // Takes every permission from a file or folder, or skips where permissions are not Unix modes or the account reads
+    // everything regardless, as root does.
+    private void DenyAccessOrSkip(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Access is denied here through Unix permissions.");
+        }
+        else
+        {
+            File.SetUnixFileMode(path, UnixFileMode.None);
+            _denied.Add(path);
+            try
+            {
+                if (Directory.Exists(path))
+                {
+                    _ = Directory.GetFileSystemEntries(path);
+                }
+                else
+                {
+                    File.OpenHandle(path).Dispose();
+                }
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return;
+            }
+
+            Assert.Skip("This account reads files whatever their permissions.");
+        }
+    }
+
+    private static void RestoreAccess(string path)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
     public void Dispose()
     {
+        foreach (var path in _denied)
+        {
+            RestoreAccess(path);
+        }
+
         if (Directory.Exists(_root))
         {
             Directory.Delete(_root, recursive: true);
@@ -654,6 +1201,12 @@ public sealed class FontInventoryScannerTests : IDisposable
     private sealed class FileNameIdentityProvider : IPhysicalFileIdentityProvider
     {
         public string GetIdentity(string path) => Path.GetFileName(path);
+    }
+
+    // Fails to read the identity of chosen paths, as the platform provider can, and gives every other path its own.
+    private sealed class FailingIdentityProvider(Func<string, Exception?> failure) : IPhysicalFileIdentityProvider
+    {
+        public string GetIdentity(string path) => failure(path) is { } exception ? throw exception : Path.GetFullPath(path);
     }
 
     private sealed class ReplacingIdentityProvider : IPhysicalFileIdentityProvider

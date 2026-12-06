@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using Jellyfin.Plugin.AssSubsetter.Core;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Fixtures;
@@ -94,6 +95,32 @@ public sealed class FontQualityVerifierTests
     }
 
     [Fact]
+    public void LibassProbe_ShouldRenderOnlyTheInspectedFaceOfACollection()
+    {
+        Assert.SkipUnless(LibassFontVerifier.IsAvailable, "Requires a loadable libass.");
+        var path = new[]
+        {
+            @"C:\Windows\Fonts\arial.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        }.FirstOrDefault(File.Exists);
+        Assert.SkipWhen(path is null, "Requires a renderable single-face system font.");
+
+        // Two faces of one family in one collection: a probe that asks libass for the family name may render the
+        // sibling face instead of the face being verified.
+        var renderable = FontNameRewriter.RenameFontFamily(File.ReadAllBytes(path!), "Deterministic Subset Fixture");
+        Assert.NotNull(renderable);
+        var collection = TestFontBuilder.Collection(renderable, GeneratedAnalysisFont.Create());
+        var faces = OpenTypeFontReader.Read(collection).Faces;
+        var first = FontFaceInspector.Inspect(faces[0]);
+        var second = FontFaceInspector.Inspect(faces[1]);
+        Assert.Equal(first.FamilyName, second.FamilyName);
+
+        Assert.Equal(FontVerificationStatus.Passed, LibassFontVerifier.Verify(collection, first));
+        Assert.Equal(FontVerificationStatus.Failed, LibassFontVerifier.Verify(collection, second));
+    }
+
+    [Fact]
     public void LibassProbe_ShouldRenderARealFontOnLinux()
     {
         const string FontPath = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
@@ -125,11 +152,11 @@ public sealed class FontQualityVerifierTests
     }
 
     [Fact]
-    public void Verify_ShouldValidateSingleSubstitutionAndWithholdCreditForOtherLookups()
+    public void Verify_ShouldValidateSingleSubstitutionAndRejectAMismatchedLookupType()
     {
         var valid = GeneratedAnalysisFont.Create(modify: tables => tables["GSUB"] = SingleSubstitutionTable(1, 34));
         var broken = GeneratedAnalysisFont.Create(modify: tables => tables["GSUB"] = SingleSubstitutionTable(1, 0xFFFF));
-        var unsupported = GeneratedAnalysisFont.Create(modify: tables => tables["GSUB"] = SingleSubstitutionTable(2, 34));
+        var mismatched = GeneratedAnalysisFont.Create(modify: tables => tables["GSUB"] = SingleSubstitutionTable(2, 34));
         var overlappingMarkFilter = GeneratedAnalysisFont.Create(modify: tables =>
         {
             var table = SingleSubstitutionTable(1, 34);
@@ -139,7 +166,7 @@ public sealed class FontQualityVerifierTests
 
         Assert.Equal(FontVerificationStatus.Passed, Verify(valid)["layout"]);
         Assert.Equal(FontVerificationStatus.Failed, Verify(broken)["layout"]);
-        Assert.Equal(FontVerificationStatus.Unknown, Verify(unsupported)["layout"]);
+        Assert.Equal(FontVerificationStatus.Failed, Verify(mismatched)["layout"]);
         Assert.Equal(FontVerificationStatus.Failed, Verify(overlappingMarkFilter)["layout"]);
     }
 

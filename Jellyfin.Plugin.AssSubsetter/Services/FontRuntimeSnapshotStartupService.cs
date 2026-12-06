@@ -17,44 +17,58 @@ namespace Jellyfin.Plugin.AssSubsetter.Services;
 /// <summary>Recovers the font catalog and loads the last published snapshot after Jellyfin starts.</summary>
 public sealed class FontRuntimeSnapshotStartupService : BackgroundService
 {
+    /// <summary>The error recorded on requests that a previous process left running.</summary>
+    internal const string InterruptedRequestError = "interrupted: Jellyfin stopped while this request was running. Its files were recovered at startup; submit the request again if it is still needed.";
+
     private static readonly TimeSpan _startupCheckInterval = TimeSpan.FromMilliseconds(250);
     private readonly RuntimeFontLibrary _fontLibrary;
     private readonly ILogger<FontRuntimeSnapshotStartupService> _logger;
     private readonly IFontInventoryReader _repository;
+    private readonly IFontOperationRepository _operations;
     private readonly FileRenameManifestStore _renameManifests;
-    private readonly IQuarantineManifestStore _quarantineManifests;
+    private readonly QuarantineFenceCalculator _quarantineFences;
     private readonly FontMaintenanceCoordinator _coordinator;
     private readonly IServerApplicationHost _applicationHost;
     private readonly IFontFilenameNormalizationExecutor _normalizer;
     private readonly FontCatalogReadiness _readiness;
-    private readonly PlatformPhysicalFileIdentityProvider _identity = new();
+    private readonly IPhysicalFileIdentityProvider _identity;
 
     /// <summary>Initializes a new instance of the <see cref="FontRuntimeSnapshotStartupService"/> class with both durable maintenance journals.</summary>
     /// <param name="fontLibrary">The owner of the published immutable runtime snapshot.</param>
     /// <param name="logger">The diagnostic sink for startup failures.</param>
     /// <param name="repository">The durable catalog whose published generation may still contain moved paths.</param>
+    /// <param name="operations">Closes requests that a previous process left running.</param>
     /// <param name="renameManifests">The durable rename transition journal.</param>
     /// <param name="quarantineManifests">The durable quarantine recovery journal.</param>
     /// <param name="coordinator">The memory-only path availability fence.</param>
     /// <param name="applicationHost">Indicates when Jellyfin has completed its core startup tasks.</param>
     /// <param name="normalizer">Recovers durable rename and quarantine state before new maintenance work is allowed.</param>
     /// <param name="readiness">Reports the result of catalog recovery to other font consumers.</param>
+    /// <param name="identity">Reads physical file identities; the platform provider when omitted.</param>
     public FontRuntimeSnapshotStartupService(
         RuntimeFontLibrary fontLibrary,
         ILogger<FontRuntimeSnapshotStartupService> logger,
         IFontInventoryReader repository,
+        IFontOperationRepository operations,
         FileRenameManifestStore renameManifests,
         IQuarantineManifestStore quarantineManifests,
         FontMaintenanceCoordinator coordinator,
         IServerApplicationHost applicationHost,
         IFontFilenameNormalizationExecutor normalizer,
-        FontCatalogReadiness readiness)
+        FontCatalogReadiness readiness,
+        IPhysicalFileIdentityProvider? identity = null)
     {
         _fontLibrary = fontLibrary ?? throw new ArgumentNullException(nameof(fontLibrary));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _repository = repository ?? throw new ArgumentNullException(nameof(repository));
+        _operations = operations ?? throw new ArgumentNullException(nameof(operations));
         _renameManifests = renameManifests ?? throw new ArgumentNullException(nameof(renameManifests));
-        _quarantineManifests = quarantineManifests ?? throw new ArgumentNullException(nameof(quarantineManifests));
+        _identity = identity ?? new PlatformPhysicalFileIdentityProvider();
+        _quarantineFences = new QuarantineFenceCalculator(
+            quarantineManifests ?? throw new ArgumentNullException(nameof(quarantineManifests)),
+            repository,
+            logger,
+            _identity);
         _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
         _applicationHost = applicationHost;
         _normalizer = normalizer;
@@ -83,6 +97,7 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
                 async token =>
                 {
                     await _normalizer.ReconcileAsync(token).ConfigureAwait(false);
+                    await CloseInterruptedRequestsAsync(token).ConfigureAwait(false);
                     recovered = true;
                     await RestoreFencesAsync(token).ConfigureAwait(false);
                 },
@@ -101,17 +116,60 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
         }
     }
 
+    /// <summary>
+    ///     Fails requests left running by the previous process, so their batches close and their rename reservations are
+    ///     released. Recovery has already brought their files to a durable state; the requests themselves are not run again.
+    ///     Because an interrupted request never queued the analysis that follows moved fonts, one analysis is queued unless
+    ///     one is already waiting.
+    /// </summary>
+    private async Task CloseInterruptedRequestsAsync(CancellationToken cancellationToken)
+    {
+        int closed;
+        try
+        {
+            closed = await _operations.FailInterruptedOperationsAsync(InterruptedRequestError, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            // The catalog is still usable; the requests stay running and keep their reservations until the next start.
+            _logger.LogError(exception, "[AssSubsetter] Failed to close font maintenance requests interrupted by the previous shutdown.");
+            return;
+        }
+
+        if (closed == 0)
+        {
+            return;
+        }
+
+        _logger.LogWarning("[AssSubsetter] Closed {Count} font maintenance request(s) that were interrupted by the previous shutdown.", closed);
+        try
+        {
+            var refresh = await new FontOperationRequestStore(_operations, TimeProvider.System)
+                .QueueFollowUpAnalysisAsync("interrupted-recovery:" + Guid.NewGuid().ToString("N"), cancellationToken)
+                .ConfigureAwait(false);
+            if (refresh is not null)
+            {
+                _logger.LogInformation("[AssSubsetter] Queued a font analysis to catch up with the interrupted requests. AnalysisRequestId: {AnalysisRequestId}.", refresh.Id);
+            }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            // The next scheduled analysis catches up instead.
+            _logger.LogWarning(exception, "[AssSubsetter] Could not queue a font analysis after closing interrupted requests.");
+        }
+    }
+
     private async Task RestoreFencesAsync(CancellationToken cancellationToken)
     {
         var paths = GetManifestPaths(
             await _renameManifests.LoadAllAsync(cancellationToken).ConfigureAwait(false),
-            await _quarantineManifests.LoadAllAsync(cancellationToken).ConfigureAwait(false));
+            await _quarantineFences.LoadManifestsAsync(cancellationToken).ConfigureAwait(false));
         while (paths.Count > 0)
         {
             var lease = await _coordinator.AcquireExclusiveAsync(paths, cancellationToken).ConfigureAwait(false);
             await using var leaseScope = lease.ConfigureAwait(false);
             var renameManifests = await _renameManifests.LoadAllAsync(cancellationToken).ConfigureAwait(false);
-            var quarantineManifests = await _quarantineManifests.LoadAllAsync(cancellationToken).ConfigureAwait(false);
+            var quarantineManifests = await _quarantineFences.LoadManifestsAsync(cancellationToken).ConfigureAwait(false);
             var currentPaths = GetManifestPaths(renameManifests, quarantineManifests);
             if (!paths.IsSupersetOf(currentPaths))
             {
@@ -129,7 +187,7 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
     private static HashSet<string> GetManifestPaths(
         IReadOnlyList<RenameManifest> renameManifests, IReadOnlyList<QuarantineManifest> quarantineManifests)
         => renameManifests.SelectMany(manifest => manifest.Batch.RenameItems.Select(item => manifest.Request.Kind == FontOperationKind.RollbackNames ? item.NewPath : item.OldPath))
-            .Concat(quarantineManifests.SelectMany(manifest => manifest.Items.Select(item => item.SourcePath)))
+            .Concat(QuarantineFenceCalculator.CandidatePaths(quarantineManifests))
             .ToHashSet(FontPathComparison.Comparer);
 
     private void RestoreFences(
@@ -158,17 +216,7 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
             }
         }
 
-        foreach (var manifest in quarantineManifests)
-        {
-            foreach (var item in manifest.Items)
-            {
-                if (publishedByPath[item.SourcePath].Any(file => string.Equals(file.PhysicalIdentity, item.SourcePhysicalIdentity, StringComparison.Ordinal))
-                    && !OriginalFilePresent(item.SourcePath, item.SourcePhysicalIdentity))
-                {
-                    _coordinator.SetPathAvailable(item.SourcePath, false);
-                }
-            }
-        }
+        _coordinator.ReplaceQuarantineFences(_quarantineFences.Compute(quarantineManifests, publishedByPath));
     }
 
     private bool OriginalFilePresent(string path, string identity)

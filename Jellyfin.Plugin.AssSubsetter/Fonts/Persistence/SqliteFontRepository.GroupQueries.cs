@@ -9,78 +9,9 @@ using static Jellyfin.Plugin.AssSubsetter.Fonts.Persistence.FontDatabaseRows;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 
-/// <content>Reads bounded duplicate-group projections for the management API.</content>
+/// <content>Reads one duplicate group's projection for the management API.</content>
 public sealed partial class SqliteFontRepository
 {
-    /// <summary>Loads one page of duplicate groups and their members.</summary>
-    /// <param name="analysisBatchId">The owning report, or null for the latest complete published report.</param>
-    /// <param name="offset">The zero-based row offset.</param>
-    /// <param name="pageSize">The maximum number of groups.</param>
-    /// <param name="decision">An optional member decision that each group must contain.</param>
-    /// <param name="sortByReclaimableBytes">Whether to sort by reclaimable bytes descending before group identifier.</param>
-    /// <param name="cancellationToken">Cancels the query.</param>
-    /// <returns>The page and exact filtered group count.</returns>
-    /// <exception cref="ArgumentOutOfRangeException">The supplied report identifier is nonpositive, the offset is negative, or the page size is outside 1 through <see cref="FontPageLimits.MaximumPageSize"/>.</exception>
-    public async Task<FontRepositoryPage<DuplicateGroupSummary>> LoadDuplicateGroupPageAsync(
-        long? analysisBatchId, long offset, int pageSize, DuplicateGroupMemberDecision? decision, bool sortByReclaimableBytes, CancellationToken cancellationToken)
-    {
-        if (analysisBatchId is <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(analysisBatchId));
-        }
-
-        ValidatePage(offset, pageSize);
-        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
-        await using var scope = context.ConfigureAwait(false);
-        var transaction = await BeginReadSnapshotAsync(context, cancellationToken).ConfigureAwait(false);
-        await using var transactionScope = transaction.ConfigureAwait(false);
-
-        var batchId = analysisBatchId ?? await PublishedCompleteAnalysisBatches(context)
-            .Select(batch => (long?)batch.Id).FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
-        if (batchId is null)
-        {
-            return new([], 0);
-        }
-
-        var decisionCode = (int?)decision;
-        var matchingGroups = context.Set<DuplicateGroupRow>().Where(row => row.AnalysisBatchId == batchId);
-        if (decisionCode.HasValue)
-        {
-            matchingGroups = matchingGroups.Where(row => context.Set<GroupMemberRow>()
-                .Any(member => member.DuplicateGroupId == row.Id && member.Decision == decisionCode.Value));
-        }
-
-        var count = await matchingGroups.LongCountAsync(cancellationToken).ConfigureAwait(false);
-        if (offset >= count)
-        {
-            return new([], count);
-        }
-
-        // Page group IDs before reading any member scores and bind the 64-bit offset directly.
-        var pageIds = context.Database.SqlQuery<long>($"""
-            SELECT g.id AS Value FROM duplicate_group g
-            WHERE g.analysis_batch_id = {batchId}
-              AND ({decisionCode} IS NULL OR EXISTS (
-                  SELECT 1 FROM group_member m WHERE m.duplicate_group_id = g.id AND m.decision = {decisionCode}
-              ))
-            ORDER BY CASE WHEN {sortByReclaimableBytes} THEN g.reclaimable_bytes ELSE 0 END DESC, g.id
-            LIMIT {pageSize} OFFSET {offset}
-            """);
-        var pageQuery = context.Set<DuplicateGroupRow>().Where(row => pageIds.Contains(row.Id));
-        var orderedPage = sortByReclaimableBytes
-            ? pageQuery.OrderByDescending(row => row.ReclaimableBytes).ThenBy(row => row.Id)
-            : pageQuery.OrderBy(row => row.Id);
-        var page = await orderedPage.Select(row => new { row.Id, row.AnalysisBatchId, row.RetainedFaceId, row.ReclaimableBytes })
-            .ToListAsync(cancellationToken).ConfigureAwait(false);
-        long[] ids = [.. page.Select(row => row.Id)];
-        var members = await context.Set<GroupMemberRow>().Where(row => ids.Contains(row.DuplicateGroupId))
-            .OrderBy(row => row.Id).ToListAsync(cancellationToken).ConfigureAwait(false);
-        var membersByGroup = members.ToLookup(row => row.DuplicateGroupId, ToGroupMember);
-        return new(
-            [.. page.Select(row => new DuplicateGroupSummary(row.AnalysisBatchId, row.Id, row.RetainedFaceId, row.ReclaimableBytes, [.. membersByGroup[row.Id]]))],
-            count);
-    }
-
     /// <summary>Loads one group's displayed members, their files, and their pair relations.</summary>
     /// <param name="analysisBatchId">The owning report identifier.</param>
     /// <param name="groupId">The persisted group identifier.</param>

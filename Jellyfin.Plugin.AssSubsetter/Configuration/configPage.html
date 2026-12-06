@@ -46,7 +46,7 @@
         #AssSubsetterConfigPage .fontQuarantineCard { min-width: 0; padding: 1em 1.2em; }
         #AssSubsetterConfigPage .fontRenameCard--selectable { cursor: pointer; }
         #AssSubsetterConfigPage .fontRenameCard--selected { outline: 2px solid var(--theme-primary-color, #00a4dc); outline-offset: 2px; }
-        #AssSubsetterConfigPage .fontRenameCard--selectable:not(.fontRenameCard--selected):focus-visible { outline: 1px dashed currentColor; outline-offset: 2px; }
+        #AssSubsetterConfigPage .fontRenameCard--selectable .fontCardHeader[role="button"]:focus-visible { outline: 1px dashed currentColor; outline-offset: 2px; }
         #AssSubsetterConfigPage .fontQuarantineCard--attention { border-left: 3px solid #f4bd65; }
         #AssSubsetterConfigPage .fontQuarantineMeta { display: flex; flex-wrap: wrap; gap: .45em 1.2em; margin: .85em 0 0; opacity: .8; font-size: .9em; }
         #AssSubsetterConfigPage .fontCardHeader { display: flex; flex-wrap: wrap; align-items: center; gap: .5em .8em; margin-bottom: .9em; }
@@ -129,6 +129,7 @@
         #AssSubsetterConfigPage .fontRuleExpression { white-space: pre-wrap; overflow-wrap: anywhere; font-family: monospace; line-height: 1.5; }
         #AssSubsetterConfigPage .fontNamingRule { width: 100%; box-sizing: border-box; min-height: 16em; font-family: monospace; line-height: 1.5; }
         #AssSubsetterConfigPage #FontNamingValidation { white-space: pre-wrap; margin: .7em 0; }
+        #AssSubsetterConfigPage #FontOperationStatus { white-space: pre-line; }
         #AssSubsetterConfigPage #RenameRulesValues .fontDetailValue,
         #AssSubsetterConfigPage #FontRenameRows .fontDetailValue { white-space: pre-wrap; overflow-wrap: anywhere; }
     </style>

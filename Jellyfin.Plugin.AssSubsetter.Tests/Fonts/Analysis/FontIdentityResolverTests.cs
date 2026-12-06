@@ -117,6 +117,95 @@ public sealed class FontIdentityResolverTests
         Assert.Null(version.Value);
     }
 
+    [Fact]
+    public void CoversLookupNames_ShouldCompareNamesRoleByRole()
+    {
+        // The kept Face carries "Foo Bar" only as a family name; runtime lookup finds the removed Face by that full name.
+        var removed = LookupIdentity(Record("Foo", Name(1, "Foo"), Name(16, "Foo"), Name(4, "Foo Bar")));
+        var kept = LookupIdentity(Record("Foo", Name(1, "Foo Bar"), Name(16, "Foo"), Name(4, "Foo Regular")));
+
+        Assert.True(kept.AllNames.IsSupersetOf(removed.AllNames)); // A single case-folded set cannot tell them apart.
+        Assert.False(FontIdentityResolver.CoversLookupNames(kept, removed));
+    }
+
+    [Fact]
+    public void CoversLookupNames_ShouldRequireEveryFamilyRecordOfTheRemovedFace()
+    {
+        // FamilyName prefers ID 16, but a family request also matches every Name ID 1 record.
+        var removed = LookupIdentity(Record("Foo", Name(1, "Foo Legacy"), Name(16, "Foo"), Name(4, "Foo Regular")));
+        var kept = LookupIdentity(Record("Foo", Name(1, "Foo Std"), Name(16, "Foo"), Name(4, "Foo Regular")));
+        var both = LookupIdentity(Record("Foo", Name(1, "Foo Legacy"), Name(1, "Foo Std"), Name(16, "Foo"), Name(4, "Foo Regular")));
+
+        Assert.False(FontIdentityResolver.CoversLookupNames(kept, removed));
+        Assert.False(FontIdentityResolver.CoversLookupNames(removed, kept));
+        Assert.True(FontIdentityResolver.CoversLookupNames(both, removed));
+        Assert.True(FontIdentityResolver.CoversLookupNames(both, kept));
+    }
+
+    [Fact]
+    public void CoversLookupNames_ShouldCompareNamedInstances()
+    {
+        // Identical variable Faces whose 600-weight instance is named differently resolve "Example Demibold" differently.
+        var demibold = LookupIdentity(Record("Example", Name(1, "Example")) with { NamedInstances = [Instance("Demibold")] });
+        var semibold = LookupIdentity(Record("Example", Name(1, "Example")) with { NamedInstances = [Instance("SemiBold Condensed")] });
+        var both = LookupIdentity(Record("Example", Name(1, "Example")) with { NamedInstances = [Instance("Demibold"), Instance("SemiBold Condensed")] });
+
+        Assert.Equal(demibold.AllNames, semibold.AllNames);
+        Assert.False(FontIdentityResolver.CoversLookupNames(demibold, semibold));
+        Assert.False(FontIdentityResolver.CoversLookupNames(semibold, demibold));
+        Assert.True(FontIdentityResolver.CoversLookupNames(both, demibold));
+    }
+
+    [Fact]
+    public void CoversLookupNames_ShouldRequireTheSameCaseSensitiveTrickyFontMatch()
+    {
+        // Normalization folds case, but FreeType's tricky-font match does not: only "MingLiU" gets forced hinting.
+        var tricky = LookupIdentity(Record("MingLiU", Name(1, "MingLiU")));
+        var plain = LookupIdentity(Record("MINGLIU", Name(1, "MINGLIU")));
+
+        Assert.Equal(tricky.FamilyNames, plain.FamilyNames);
+        Assert.False(FontIdentityResolver.CoversLookupNames(tricky, plain));
+        Assert.False(FontIdentityResolver.CoversLookupNames(plain, tricky));
+        Assert.True(FontIdentityResolver.CoversLookupNames(tricky, LookupIdentity(Record("MingLiU", Name(1, "MingLiU")))));
+    }
+
+    [Fact]
+    public void CoversLookupNames_ShouldRejectIdentitiesWithoutLookupNames()
+    {
+        var resolved = FontIdentityResolver.Resolve(Face(Name(1, "Foo")));
+
+        Assert.False(FontIdentityResolver.CoversLookupNames(resolved, resolved));
+    }
+
+    private static FontIdentityEvidence LookupIdentity(Jellyfin.Plugin.AssSubsetter.Fonts.Domain.FontFaceRecord record)
+        => FontIdentityResolver.WithLookupNames(FontIdentityResolver.Resolve(Face([.. record.NameRecords])), record);
+
+    private static Jellyfin.Plugin.AssSubsetter.Fonts.Domain.FontFaceRecord Record(string family, params OpenTypeNameRecord[] names)
+        => new()
+        {
+            FaceIndex = 0,
+            StrictFingerprint = new byte[] { 1 },
+            FamilyName = family,
+            StyleName = "Regular",
+            Names = [.. names.Where(name => name.NameId is 1 or 4 or 6 or 16).Select(name => name.Value).Distinct(StringComparer.Ordinal)],
+            NameRecords = names,
+            Weight = 400,
+            Width = 5,
+            Technology = "TrueType"
+        };
+
+    private static FontNamedInstance Instance(string style)
+        => new()
+        {
+            Index = 0,
+            SubfamilyName = style,
+            FullName = "Example " + style,
+            PostScriptName = "Example-" + style.Replace(" ", string.Empty, StringComparison.Ordinal),
+            Coordinates = [new FontAxisLocation(0x77676874, 600)],
+            Weight = 600,
+            Width = 5
+        };
+
     private static InspectedFontFace Face(params OpenTypeNameRecord[] names)
     {
         return new InspectedFontFace

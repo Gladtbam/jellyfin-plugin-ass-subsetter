@@ -92,13 +92,59 @@ public sealed partial class SqliteFontRepository
             return null;
         }
 
-        var candidateFiles = from duplicateGroup in context.Set<DuplicateGroupRow>()
-                             join member in context.Set<GroupMemberRow>() on duplicateGroup.Id equals member.DuplicateGroupId
-                             where duplicateGroup.AnalysisBatchId == summary.Id && member.Decision == (int)DuplicateGroupMemberDecision.QuarantineCandidate
-                             select member.FileId;
-        var count = await candidateFiles.Distinct().LongCountAsync(cancellationToken).ConfigureAwait(false);
+        // A file that is already quarantined or queued for quarantine cannot be selected again, so it is not eligible.
+        long[] busy = [.. await LoadBusyQuarantineFileIdsAsync(context, cancellationToken).ConfigureAwait(false)];
+        var count = await QuarantineCandidateFiles(context, summary.Id).Where(fileId => !busy.Contains(fileId))
+            .Distinct().LongCountAsync(cancellationToken).ConfigureAwait(false);
         return (summary, count);
     }
+
+    /// <summary>Reads one analysis report's summary without its groups, relations or scores.</summary>
+    /// <param name="analysisBatchId">The persisted report identifier.</param>
+    /// <param name="cancellationToken">Cancels the query.</param>
+    /// <returns>The summary, or null when the report does not exist or the identifier is not positive.</returns>
+    public async Task<AnalysisBatchSummary?> GetAnalysisSummaryAsync(long analysisBatchId, CancellationToken cancellationToken)
+    {
+        if (analysisBatchId <= 0)
+        {
+            return null;
+        }
+
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        await using var scope = context.ConfigureAwait(false);
+        return await SelectAnalysisSummaries(context, context.Set<AnalysisBatchRow>().Where(batch => batch.Id == analysisBatchId))
+            .SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Reads the distinct files that one report marks as quarantine candidates.</summary>
+    /// <param name="analysisBatchId">The persisted report identifier.</param>
+    /// <param name="fileIds">Limits the result to these files, or null for every candidate.</param>
+    /// <param name="cancellationToken">Cancels the query.</param>
+    /// <returns>The candidate physical-file identifiers in ascending order.</returns>
+    public async Task<IReadOnlyList<long>> LoadQuarantineCandidateFileIdsAsync(long analysisBatchId, IReadOnlyCollection<long>? fileIds, CancellationToken cancellationToken)
+    {
+        if (analysisBatchId <= 0 || fileIds is { Count: 0 })
+        {
+            return [];
+        }
+
+        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
+        await using var scope = context.ConfigureAwait(false);
+        var candidates = QuarantineCandidateFiles(context, analysisBatchId);
+        if (fileIds is not null)
+        {
+            long[] selected = [.. fileIds.Distinct()];
+            candidates = candidates.Where(fileId => selected.Contains(fileId));
+        }
+
+        return await candidates.Distinct().OrderBy(fileId => fileId).ToListAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static IQueryable<long> QuarantineCandidateFiles(FontDbContext context, long analysisBatchId)
+        => from duplicateGroup in context.Set<DuplicateGroupRow>()
+           join member in context.Set<GroupMemberRow>() on duplicateGroup.Id equals member.DuplicateGroupId
+           where duplicateGroup.AnalysisBatchId == analysisBatchId && member.Decision == (int)DuplicateGroupMemberDecision.QuarantineCandidate
+           select member.FileId;
 
     /// <summary>Reads the published generation and its current analysis identity.</summary>
     /// <param name="includeInput">Whether to include the inventory's saved analysis input.</param>

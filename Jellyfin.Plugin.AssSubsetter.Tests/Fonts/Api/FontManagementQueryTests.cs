@@ -352,6 +352,51 @@ public sealed class FontManagementQueryTests
         Assert.Equal([3L], unclassifiableItem.FileIds);
     }
 
+    [Fact]
+    public async Task GetReportsAsync_ShouldFilterByDirectoryWhenAStoredDirectoryCannotBeNormalized()
+    {
+        var repository = new InMemoryFontRepository();
+        var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var custom = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "custom"));
+        var tooLong = Path.Combine(Path.GetTempPath(), new string('x', 5000), "broken.ttf");
+        await repository.WriteInventoryAsync(generationId,
+        [
+            File(1, generationId, Path.Combine(custom, "broken.ttf"), FontFileHealth.Unclassifiable),
+            File(2, generationId, tooLong, FontFileHealth.Unclassifiable)
+        ], CancellationToken.None);
+        var batch = await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = generationId, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" }, CancellationToken.None);
+        var query = new FontManagementQuery(repository);
+
+        var page = await query.GetReportsAsync(new FontReportQuery(1, 50, batch.Id, null, "only", custom + Path.DirectorySeparatorChar, null, null), CancellationToken.None);
+        var all = await query.GetReportsAsync(new FontReportQuery(1, 50, batch.Id, null, "only", null, null, null), CancellationToken.None);
+
+        Assert.Equal([1L], Assert.Single(page.Items).FileIds);
+        Assert.Equal(2, all.TotalCount);
+    }
+
+    [Fact]
+    public async Task HashesInApiResponses_ShouldUseLowercaseHex()
+    {
+        var repository = new InMemoryFontRepository();
+        var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var face = Face(10, "TrueType") with { StrictFingerprint = new byte[] { 0xAB, 0x0C } };
+        var file = File(1, generationId, "/custom/alpha.ttf", FontFileHealth.Healthy, face) with { Sha256 = new byte[] { 0xCD, 0xEF } };
+        await repository.WriteInventoryAsync(generationId, [file], CancellationToken.None);
+        var batch = await repository.PublishAnalysisAsync(new AnalysisBatch
+        {
+            GenerationId = generationId,
+            Status = AnalysisBatchStatus.Complete,
+            SummaryJson = "{}",
+            Groups = [new DuplicateGroupRecord { Id = 5, RetainedFaceId = 10, EvidenceJson = "{}", Members = [Member(1, 10, DuplicateGroupMemberDecision.Retained)] }]
+        }, CancellationToken.None);
+
+        var detail = await new FontManagementQuery(repository).GetGroupDetailAsync(batch.Id, 5, CancellationToken.None);
+        var rename = FontRenameStateQuery.ToDto(new RenameItemRecord { FileId = 1, Evidence = file, OldPath = file.Path, NewPath = "/custom/new.ttf" });
+
+        Assert.Equal("ab0c", Assert.Single(detail!.Group.Members).Face?.StrictFingerprint);
+        Assert.Equal("cdef", rename.Sha256);
+    }
+
     // The relationship and action filters share one parser, so the relationship row stands for both.
     [Theory]
     [InlineData("not-a-relationship", null, null)]
@@ -363,61 +408,6 @@ public sealed class FontManagementQueryTests
         await Assert.ThrowsAsync<ArgumentException>(() => query.GetReportsAsync(
             new FontReportQuery(1, 50, null, relationship, unclassifiable, null, null, action),
             CancellationToken.None));
-    }
-
-    // FontGroupDto documents that a group is described without its persisted evidence documents.
-    [Fact]
-    public async Task GetGroupsAsync_ShouldNotExposePersistedEvidenceDocumentsAndShouldClampPageSize()
-    {
-        var repository = new InMemoryFontRepository();
-        await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
-        var batch = await repository.PublishAnalysisAsync(new AnalysisBatch
-        {
-            GenerationId = 1,
-            Status = AnalysisBatchStatus.Complete,
-            EvidenceVersion = 1,
-            StartedUtc = DateTimeOffset.UtcNow,
-            CompletedUtc = DateTimeOffset.UtcNow,
-            SummaryJson = "{\"secret\":true}",
-            Groups =
-            [
-                new DuplicateGroupRecord
-                {
-                    Id = 5,
-                    RetainedFaceId = 11,
-                    ReclaimableBytes = 99,
-                    EvidenceJson = "{\"rawGroupEvidence\":true}",
-                    Members =
-                    [
-                        new DuplicateGroupMemberRecord
-                        {
-                            Id = 7,
-                            FaceId = 11,
-                            FileId = 13,
-                            Decision = DuplicateGroupMemberDecision.Retained,
-                            RetentionScore = 90,
-                            ScoreJson = "{\"rawMemberScore\":true}",
-                            Reason = "retained"
-                        }
-                    ]
-                }
-            ]
-        }, CancellationToken.None);
-        var query = new FontManagementQuery(repository);
-
-        var result = await query.GetGroupsAsync(
-            new FontGroupQuery(1, 1000, batch.Id, null, null),
-            CancellationToken.None);
-
-        Assert.Equal(FontPageLimits.MaximumPageSize, result.PageSize);
-        var group = Assert.Single(result.Items);
-        Assert.Equal(5, group.Id);
-        Assert.Equal(90, Assert.Single(group.Members).RetentionScore);
-        // What the API returns carries none of the stored documents, at the group or the member level.
-        var json = System.Text.Json.JsonSerializer.Serialize(result);
-        Assert.DoesNotContain("secret", json, StringComparison.Ordinal);
-        Assert.DoesNotContain("rawGroupEvidence", json, StringComparison.Ordinal);
-        Assert.DoesNotContain("rawMemberScore", json, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -534,7 +524,7 @@ public sealed class FontManagementQueryTests
     }
 
     [Fact]
-    public async Task GetQuarantineItemsAsync_ShouldExposeOriginalAndQuarantinePathsForReview()
+    public async Task GetQuarantineItemsPageAsync_ShouldExposeOriginalAndQuarantinePathsForReview()
     {
         var repository = new InMemoryFontRepository();
         var batch = await repository.SaveMaintenanceBatchAsync(new MaintenanceBatch
@@ -560,21 +550,20 @@ public sealed class FontManagementQueryTests
         }, CancellationToken.None);
         var query = new FontManagementQuery(repository);
 
-        var item = Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<QuarantineItemDto>>(
-            await query.GetQuarantineItemsAsync(batch.Id, CancellationToken.None)));
+        var failed = await query.GetQuarantineItemsPageAsync(1, 50, "failed", CancellationToken.None);
+        var item = Assert.Single(failed.Items);
 
         Assert.Equal("/custom/fonts/Example Bold.otf", item.SourcePath);
         Assert.Equal("/quarantine/items/7.font", item.QuarantinePath);
         Assert.Equal(QuarantineItemStatus.FailedIo, item.Status);
         Assert.Equal(batch.Id, item.MaintenanceBatchId);
-        var failed = await query.GetQuarantineItemsPageAsync(1, 50, "failed", CancellationToken.None);
-        Assert.Equal(batch.Id, Assert.Single(failed.Items).MaintenanceBatchId);
+        Assert.False(item.CanRestore);
         Assert.Empty((await query.GetQuarantineItemsPageAsync(1, 50, "pending", CancellationToken.None)).Items);
         await Assert.ThrowsAsync<ArgumentException>(() => query.GetQuarantineItemsPageAsync(1, 50, "unknown", CancellationToken.None));
     }
 
     [Fact]
-    public async Task GetQuarantineItemsAsync_ShouldRejectNonQuarantineMaintenanceBatch()
+    public async Task GetQuarantineItemsPageAsync_ShouldIgnoreNonQuarantineMaintenanceBatches()
     {
         var repository = new InMemoryFontRepository();
         var batch = await repository.SaveMaintenanceBatchAsync(new MaintenanceBatch
@@ -592,15 +581,18 @@ public sealed class FontManagementQueryTests
                     SourcePath = "source.ttf",
                     StagingPath = "staging.ttf",
                     QuarantinePath = "quarantine.ttf",
-                    Sha256 = new byte[] { 1 }
+                    Sha256 = new byte[] { 1 },
+                    Status = QuarantineItemStatus.Quarantined
                 }
             ]
         }, CancellationToken.None);
         var query = new FontManagementQuery(repository);
 
-        var result = await query.GetQuarantineItemsAsync(batch.Id, CancellationToken.None);
+        var result = await query.GetQuarantineItemsPageAsync(1, 50, "quarantined", CancellationToken.None);
 
-        Assert.Null(result);
+        Assert.Equal(FontOperationKind.Restore, batch.Kind);
+        Assert.Empty(result.Items);
+        Assert.Equal(0, result.TotalCount);
     }
 
     private static FontFaceRecord Face(long id, string technology) => new()

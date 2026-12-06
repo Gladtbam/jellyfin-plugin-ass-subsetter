@@ -115,6 +115,39 @@ public sealed class RuntimeFontLibraryTests
     }
 
     [Fact]
+    public async Task AnalyzedPublication_ShouldRecomputeQuarantineFencesAgainstTheNewInventory()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var repository = new InMemoryFontRepository();
+        await PublishAsync(repository, RuntimeFile("FakeFont", "/fonts/old.ttf"));
+        var coordinator = new FontMaintenanceCoordinator();
+        IReadOnlyCollection<string>? computed = ["/fonts/still-listed.ttf"];
+        using var libraryFixture = new RuntimeFontLibraryFixture(repository, coordinator, _ => Task.FromResult<IReadOnlyCollection<string>?>(computed));
+        var library = libraryFixture.Library;
+        await library.LoadPublishedSnapshotAsync(restoreFencesAsync: null, token);
+        coordinator.SetPathAvailable("/fonts/quarantined.ttf", false);
+
+        await PublishNextAsync();
+
+        // A new file at a once-quarantined path is usable after the rescan that found it.
+        Assert.True(coordinator.IsPathAvailable("/fonts/quarantined.ttf"));
+        Assert.False(coordinator.IsPathAvailable("/fonts/still-listed.ttf"));
+
+        computed = null;
+        await PublishNextAsync();
+
+        // Fences that could not be recomputed stay in place.
+        Assert.False(coordinator.IsPathAvailable("/fonts/still-listed.ttf"));
+
+        async Task PublishNextAsync()
+        {
+            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], token);
+            await repository.WriteInventoryAsync(generation, [RuntimeFile("FakeFont", "/fonts/new.ttf") with { GenerationId = generation }], token);
+            await library.PublishAnalyzedGenerationAsync(new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" }, token);
+        }
+    }
+
+    [Fact]
     public async Task StartupFenceRecovery_ShouldSharePublicationBoundaryWithAnalyzedGeneration()
     {
         var repository = new InMemoryFontRepository();
@@ -287,6 +320,42 @@ public sealed class RuntimeFontLibraryTests
         Assert.Equal(1, repository.RuntimeSnapshotLoadCallCount);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task StartupService_ShouldQueueOneAnalysisAfterClosingInterruptedRequests(bool analysisWaiting, bool nothingInterrupted)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var repository = new InMemoryFontRepository();
+        var requests = new FontOperationRequestStore(repository, TimeProvider.System);
+        if (!nothingInterrupted)
+        {
+            await requests.CreateAsync(FontOperationKind.Restore, 5, [10], "restore-interrupted", token);
+            Assert.NotNull(await repository.ClaimNextOperationAsync(FontOperationKind.Restore, token));
+        }
+
+        if (analysisWaiting)
+        {
+            await requests.CreateTaskAsync(FontOperationKind.Analyze, "analysis-waiting", token);
+        }
+
+        var coordinator = new FontMaintenanceCoordinator();
+        using var libraryFixture = new RuntimeFontLibraryFixture(repository, coordinator);
+        var readiness = new FontCatalogReadiness();
+        using var startup = RuntimeFontLibraryFixture.CreateStartupService(libraryFixture.Library, repository,
+            new FileRenameManifestStore(Path.Combine(Path.GetTempPath(), "ass-startup-" + Guid.NewGuid().ToString("N"))),
+            new InMemoryQuarantineManifestStore(), coordinator, readiness);
+
+        await startup.StartAsync(token);
+        Assert.True(await readiness.WaitAsync(token).WaitAsync(TimeSpan.FromSeconds(5), token));
+
+        var analyses = repository.OperationRequests.Where(request => request.Kind == FontOperationKind.Analyze).ToList();
+        Assert.Equal(nothingInterrupted || analysisWaiting ? 0 : 1, analyses.Count(request => request.IdempotencyKey.StartsWith("interrupted-recovery:", StringComparison.Ordinal)));
+        Assert.All(analyses, request => Assert.Equal(OperationRequestStatus.Pending, request.Status));
+        Assert.Equal(nothingInterrupted && !analysisWaiting ? 0 : 1, analyses.Count);
+    }
+
     [Fact]
     public async Task StartupService_ShouldRecheckManifestsWhenAPathAppearsDuringLeaseAcquisition()
     {
@@ -306,7 +375,7 @@ public sealed class RuntimeFontLibraryTests
         };
         var updated = manifest with { Items = [ToItem(first), ToItem(second)] };
         var newPathDiscovered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var manifests = new Mock<IQuarantineManifestStore>();
+        var manifests = new Mock<IQuarantineManifestStore> { CallBase = true };
         var reads = 0;
         manifests.Setup(store => store.LoadAllAsync(It.IsAny<CancellationToken>())).Returns(() =>
         {

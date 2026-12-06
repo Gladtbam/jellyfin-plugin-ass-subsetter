@@ -14,7 +14,10 @@ internal sealed class RuntimeFontLibraryFixture : IDisposable
 {
     private readonly FontInventoryScanner _scanner;
 
-    public RuntimeFontLibraryFixture(IFontRepository? repository = null, FontMaintenanceCoordinator? coordinator = null)
+    public RuntimeFontLibraryFixture(
+        IFontRepository? repository = null,
+        FontMaintenanceCoordinator? coordinator = null,
+        Func<CancellationToken, Task<IReadOnlyCollection<string>?>>? computeQuarantineFences = null)
     {
         repository ??= new InMemoryFontRepository();
         _scanner = new FontInventoryScanner(
@@ -22,7 +25,7 @@ internal sealed class RuntimeFontLibraryFixture : IDisposable
             () => new FontDirectoryPolicyResolver(null, null, null, includePlatformDefaults: false),
             new PathPhysicalFileIdentityProvider(),
             NullLogger<FontInventoryScanner>.Instance);
-        Library = new RuntimeFontLibrary(repository, _scanner, coordinator ?? new FontMaintenanceCoordinator());
+        Library = new RuntimeFontLibrary(repository, _scanner, coordinator ?? new FontMaintenanceCoordinator(), computeQuarantineFences);
     }
 
     public RuntimeFontLibrary Library { get; }
@@ -48,7 +51,7 @@ internal sealed class RuntimeFontLibraryFixture : IDisposable
         FontCatalogReadiness readiness,
         IServerApplicationHost? applicationHost = null,
         IFontFilenameNormalizationExecutor? normalizer = null)
-        => new(library, NullLogger<FontRuntimeSnapshotStartupService>.Instance, repository, renameManifests, quarantineManifests,
+        => new(library, NullLogger<FontRuntimeSnapshotStartupService>.Instance, repository, repository, renameManifests, quarantineManifests,
             coordinator, applicationHost ?? Mock.Of<IServerApplicationHost>(host => host.CoreStartupHasCompleted),
             normalizer ?? Mock.Of<IFontFilenameNormalizationExecutor>(), readiness);
 }

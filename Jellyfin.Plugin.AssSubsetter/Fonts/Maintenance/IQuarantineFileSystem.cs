@@ -1,3 +1,4 @@
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -10,6 +11,11 @@ public interface IQuarantineFileSystem
     /// <param name="path">The exact file path.</param>
     /// <returns><see langword="true"/> when the file exists.</returns>
     bool FileExists(string path);
+
+    /// <summary>Checks whether an exact directory path exists.</summary>
+    /// <param name="path">The exact directory path.</param>
+    /// <returns><see langword="true"/> when the directory exists.</returns>
+    bool DirectoryExists(string path) => Directory.Exists(path);
 
     /// <summary>Checks whether an atomic move is available between two paths.</summary>
     /// <param name="sourcePath">The source path.</param>
@@ -73,4 +79,14 @@ public interface IQuarantineFileSystem
     /// <param name="cancellationToken">A token that cancels before deletion.</param>
     /// <returns>A task representing deletion.</returns>
     Task DeleteAsync(string path, CancellationToken cancellationToken);
+
+    /// <summary>
+    ///     Deletes a copy that the plugin created and owns, such as a quarantine or staging copy, after lifecycle evidence
+    ///     authorizes deletion. Unlike <see cref="DeleteAsync"/>, it first clears a read-only attribute, which a same-volume
+    ///     move carries over from the user's file on Windows. Never use it for a file in the user's library.
+    /// </summary>
+    /// <param name="path">The exact path of the owned copy.</param>
+    /// <param name="cancellationToken">A token that cancels before deletion.</param>
+    /// <returns>A task representing deletion.</returns>
+    Task DeleteOwnedCopyAsync(string path, CancellationToken cancellationToken) => DeleteAsync(path, cancellationToken);
 }

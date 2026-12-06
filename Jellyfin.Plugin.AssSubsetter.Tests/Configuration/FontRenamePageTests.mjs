@@ -6,7 +6,12 @@ import vm from 'node:vm';
 const defaultTemplate = '{family}{styleSuffix}{collectionSuffix}{versionSuffix}';
 const catalog = [{"name":"family","missingBehavior":"skip","isSuffix":false},{"name":"style","missingBehavior":"empty","isSuffix":false},{"name":"fullName","missingBehavior":"skip","isSuffix":false},{"name":"postscript","missingBehavior":"skip","isSuffix":false},{"name":"manufacturer","missingBehavior":"empty","isSuffix":false},{"name":"version","missingBehavior":"empty","isSuffix":false},{"name":"legacyFamily","missingBehavior":"skip","isSuffix":false},{"name":"legacyStyle","missingBehavior":"empty","isSuffix":false},{"name":"typographicFamily","missingBehavior":"skip","isSuffix":false},{"name":"typographicStyle","missingBehavior":"empty","isSuffix":false},{"name":"styleSuffix","missingBehavior":"empty","isSuffix":true},{"name":"versionSuffix","missingBehavior":"empty","isSuffix":true},{"name":"collectionSuffix","missingBehavior":"collection-family-required","isSuffix":true},{"name":"originalName","missingBehavior":"skip","isSuffix":false},{"name":"faceCount","missingBehavior":"skip","isSuffix":false},{"name":"fingerprint","missingBehavior":"skip","isSuffix":false}];
 
-const script = await readFile(new URL('../../Jellyfin.Plugin.AssSubsetter/Configuration/configPage.js', import.meta.url), 'utf8');
+const source = await readFile(new URL('../../Jellyfin.Plugin.AssSubsetter/Configuration/configPage.js', import.meta.url), 'utf8');
+// jellyfin-web imports the page as an ES module and calls its default export once per page element. A vm script cannot
+// export, so the controller becomes a plain function the tests call the same way.
+const exportStatement = 'export default function AssSubsetterConfigController(';
+assert.equal(source.split(exportStatement).length, 2, 'The page must export its controller once');
+const script = source.replace(exportStatement, 'function AssSubsetterConfigController(');
 
 class Element {
     constructor(tag = 'div') { this.tagName = tag; this.children = []; this.handlers = new Map(); this.attributes = new Map(); this.dataset = {}; this.style = {}; this.value = ''; this.textContent = ''; }
@@ -17,7 +22,16 @@ class Element {
     removeChild(child) { this.children.splice(this.children.indexOf(child), 1); if (!this.children.length) this.value = ''; }
     setAttribute(name, value) { this.attributes.set(name, value); }
     getAttribute(name) { return this.attributes.get(name); }
-    addEventListener(name, callback) { this.handlers.set(name, callback); }
+    // Like the DOM, every listener is kept, and one added with an AbortSignal is removed when the signal aborts.
+    addEventListener(name, callback, options) {
+        if (!this.handlers.has(name)) this.handlers.set(name, []);
+        this.handlers.get(name).push(callback);
+        options?.signal?.addEventListener('abort', () => {
+            const listeners = this.handlers.get(name);
+            listeners.splice(listeners.indexOf(callback), 1);
+        });
+    }
+    listenerCount(name) { return this.handlers.get(name)?.length ?? 0; }
     closest(selector) {
         const names = selector.split(',').map(name => name.trim());
         for (let element = this; element; element = element.parentElement) {
@@ -27,31 +41,59 @@ class Element {
     }
     fire(name, options = {}) {
         const event = { target: this, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; }, ...options };
-        let result;
+        const results = [];
         for (let element = this; element; element = ['click', 'keydown'].includes(name) ? element.parentElement : null) {
-            if (element.handlers.has(name)) result = element.handlers.get(name)(event);
+            for (const listener of [...(element.handlers.get(name) ?? [])]) results.push(listener(event));
             if (event.stopped) break;
         }
-        return result;
+        return results.length > 1 ? Promise.all(results) : results[0];
     }
     focus() { this.focused = true; }
     setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
     set innerHTML(_) { throw new Error('Dynamic data must not be interpreted as HTML'); }
 }
 
-function page(extraRoutes = {}) {
+// A failed HTTP response from the management API, as fetch reports it.
+class HttpError {
+    constructor(status, body) { this.status = status; this.body = body; }
+    response() {
+        return { ok: false, status: this.status, statusText: this.status === 409 ? 'Conflict' : 'Internal Server Error', json: async () => this.body };
+    }
+}
+
+function httpError(status, body) {
+    return new HttpError(status, body);
+}
+
+// A page element whose descendants are created on first lookup, the way the tests address them by selector.
+function createView() {
     const elements = new Map();
+    const view = new Element('div');
+    view.querySelector = selector => {
+        if (!elements.has(selector)) elements.set(selector, new Element((selector === '#AnalysisBatchSelect' || selector.endsWith('PageSelect')) ? 'select' : 'div'));
+        return elements.get(selector);
+    };
+    view.querySelectorAll = selector => {
+        const attribute = selector.match(/^\[(data-report-[\w-]+)\]$/)?.[1];
+        return attribute ? [...elements.values()].flatMap(descendants).filter(element => element.attributes.has(attribute)) : [];
+    };
+    return view;
+}
+
+function page(extraRoutes = {}) {
     const gets = [];
     const posts = [];
     const queries = [];
     const updates = [];
     const authorizations = [];
     const timers = new Map();
+    const delays = new Map();
     const fetches = [];
     let nextTimer = 0;
     const config = extraRoutes.config || { FontFileNameTemplate: '{fullName}', FontFolderTemplate: '', RemoveEmptyFontDirectories: false };
     const hostile = '<img src=x onerror=alert(1)>';
     const routes = {
+        'operations/active': [],
         'rename/items': { canRefreshCandidates: true, candidateState: { status: 'ready', generatedUtc: '2026-10-08T00:00:00Z' }, current: { generationId: 3, analysisBatchId: 2, ruleFingerprint: 'rules', rules: { fileNameTemplate: defaultTemplate, folderTemplate: '', removeEmptyDirectories: false } }, blockReason: null, items: [
 
             { fileId: 7, oldPath: hostile, newPath: 'Example-Regular-v2.003-aabbccdd.ttf', sha256: 'a'.repeat(64), sourceRoot: '/fonts', namingEvidence: { fields: [{ name: 'postscript', nameId: 6, faceIndex: 0, source: 'Windows English', value: 'Example-Regular' }, { name: 'style', nameId: 2, faceIndex: 0, source: 'Windows English', value: 'Regular' }, { name: 'version', faceIndex: 0, source: 'inventory-face', value: '2.003' }], selections: [{ faceIndex: 0, kind: 'legacy-pair', detail: null }] }, collisionFingerprint: 'aabbccdd', status: 'Pending', error: null },
@@ -60,37 +102,45 @@ function page(extraRoutes = {}) {
 
     };
     Object.assign(routes, extraRoutes);
+    const view = createView();
     const document = {
-        querySelector(selector) { if (!elements.has(selector)) elements.set(selector, new Element((selector === '#AnalysisBatchSelect' || selector.endsWith('PageSelect')) ? 'select' : 'div')); return elements.get(selector); },
-        querySelectorAll(selector) {
-            const attribute = selector.match(/^\[(data-report-[\w-]+)\]$/)?.[1];
-            return attribute ? [...elements.values()].flatMap(descendants).filter(element => element.attributes.has(attribute)) : [];
-        },
+        querySelector(selector) { return selector === '#AssSubsetterConfigPage' ? view : view.querySelector(selector); },
+        querySelectorAll(selector) { return view.querySelectorAll(selector); },
         createElement(tag) { return new Element(tag); }
     };
     const context = vm.createContext({ document, Headers, AbortController, window: {
         crypto: { randomUUID: () => 'retry-key' },
-        setTimeout: callback => { const id = ++nextTimer; timers.set(id, callback); return id; },
+        setTimeout: (callback, delay) => { const id = ++nextTimer; timers.set(id, callback); delays.set(id, delay); return id; },
         clearTimeout: id => timers.delete(id),
         fetch: async (url, options) => {
             fetches.push({ path: url, options });
             if (options.method === 'GET') {
                 gets.push(url);
                 assert.ok(url in routes, 'Unexpected read: ' + url);
-                const result = typeof routes[url] === 'function' ? routes[url](queries.at(-1).query) : routes[url];
-                return { ok: true, json: async () => result };
+                const result = await (typeof routes[url] === 'function' ? routes[url](queries.at(-1).query) : routes[url]);
+                return result instanceof HttpError ? result.response() : { ok: true, json: async () => result };
             }
             posts.push({ path: url, body: JSON.parse(options.body) });
             authorizations.push(options.headers.get('Authorization'));
             const supplied = extraRoutes['POST ' + url];
-            const result = typeof supplied === 'function' ? supplied() : supplied;
-            return { ok: true, json: async () => url === 'rename/templates/validate'
-                ? { errors: [], defaultFileNameTemplate: defaultTemplate, formatVersion: 2, fields: catalog, ...result }
-                : result || { id: 99, status: 2 } };
+            const pending = typeof supplied === 'function' ? supplied() : supplied;
+            if (pending instanceof HttpError) return pending.response();
+            return { ok: true, json: async () => {
+                const result = await pending;
+                return url === 'rename/templates/validate'
+                    ? { errors: [], defaultFileNameTemplate: defaultTemplate, formatVersion: 2, fields: catalog, ...result }
+                    : result || { id: 99, status: 2 };
+            } };
         }
     }, ApiClient: {
         getUrl: (path, query) => { const route = path.replace('AssSubsetter/Fonts/', ''); queries.push({ route, query }); return route; },
-        getJSON: async path => { gets.push(path); assert.ok(path in routes, `Unexpected read: ${path}`); return typeof routes[path] === "function" ? routes[path](queries.at(-1).query) : routes[path]; },
+        // Like jellyfin-apiclient, a failed read rejects with the Response itself rather than an Error.
+        getJSON: async path => {
+            gets.push(path);
+            const result = await (typeof routes[path] === 'function' ? routes[path](queries.at(-1).query) : routes[path]);
+            if (result instanceof HttpError) throw result.response();
+            return result;
+        },
         getPluginConfiguration: async () => ({ ...config }),
         getServerConfiguration: async () => ({ UICulture: 'en' }),
         updatePluginConfiguration: async (_, value) => { updates.push(value); return {}; },
@@ -98,7 +148,10 @@ function page(extraRoutes = {}) {
     } });
     context.Dashboard = { showLoadingMsg() {}, hideLoadingMsg() {}, processPluginConfigurationUpdateResult() {} };
     vm.runInContext(script, context);
-    return { context, document, gets, posts, queries, hostile, updates, config, authorizations, routes, timers, fetches,
+    const pageApi = view => context.fontManagementPages.get(view);
+    // The tests reach the page's own functions and state through the context, as they did when they were globals.
+    Object.assign(context, pageApi(view));
+    return { context, document, view, gets, posts, queries, hostile, updates, config, authorizations, routes, timers, delays, fetches, pageApi,
         async tick() { const [id, callback] = timers.entries().next().value; timers.delete(id); await callback(); } };
 }
 
@@ -141,7 +194,7 @@ test('bulk quarantine confirms fresh overview totals with one read before queuin
 
     await p.document.querySelector('#QuarantineAllVerifiedButton').fire('click');
 
-    assert.deepEqual(p.gets, ['overview']);
+    assert.deepEqual(p.gets, ['overview', 'overview'], 'The overview is read again once the queued work finishes');
     assert.equal(confirmations.length, 2);
     assert.deepEqual(confirmations[0].reads, []);
     assert.deepEqual(confirmations[1].reads, ['overview']);
@@ -217,8 +270,8 @@ test('bulk quarantine shows an empty state when no files are eligible', async ()
 test('quarantine shows status views across batches and restores each batch selection', async () => {
     const p = page({ 'quarantine/items': {
         items: [
-            { id: 11, maintenanceBatchId: 4, fileId: 7, status: 2, sourcePath: 'C:\\Fonts\\one.ttf', quarantinePath: 'q/one.ttf' },
-            { id: 12, maintenanceBatchId: 5, fileId: 8, status: 2, sourcePath: 'two.ttf', quarantinePath: 'q/two.ttf' }
+            { id: 11, maintenanceBatchId: 4, fileId: 7, status: 2, canRestore: true, sourcePath: 'C:\\Fonts\\one.ttf', quarantinePath: 'q/one.ttf' },
+            { id: 12, maintenanceBatchId: 5, fileId: 8, status: 2, canRestore: true, sourcePath: 'two.ttf', quarantinePath: 'q/two.ttf' }
         ], totalCount: 2, page: 1, pageSize: 50
     } });
 
@@ -252,7 +305,7 @@ test('analysis reports send every exact filter with bounded paging and render pa
     p.context.fontManagementState.pageSize = 999;
     const values = { '#ReportRelationshipFilter': 'strictFaceDuplicate', '#ReportUnclassifiableFilter': 'exclude', '#ReportDirectoryFilter': '/custom', '#ReportTechnologyFilter': 'TrueType', '#ReportActionFilter': 'quarantineCandidate' };
     for (const [selector, value] of Object.entries(values)) p.document.querySelector(selector).value = value;
-    await p.context.loadAnalysisReports();
+    await p.document.querySelector('#ReportApplyFilters').fire('click');
     const request = p.queries.find(item => item.route === 'reports');
     assert.deepEqual(JSON.parse(JSON.stringify(request.query)), { page: 1, pageSize: 200, analysisBatchId: 7, relationship: 'strictFaceDuplicate', unclassifiable: 'exclude', directory: '/custom', technology: 'TrueType', action: 'quarantineCandidate' });
     assert.ok(allText(p.document.querySelector('#analysis-report-rows')).includes(p.hostile));
@@ -314,8 +367,8 @@ test('current status read preserves source paths, hash, naming evidence and conc
     assert.deepEqual(p.gets, ['rename/items']);
     const rows = p.document.querySelector('#FontRenameRows').children;
     for (const value of [p.hostile, 'a'.repeat(64), 'postscript', 'Example-Regular', '2.003', 'aabbccdd']) assert.ok(allText(rows[0]).includes(value));
-    assert.equal(rows[0].getAttribute('aria-disabled'), 'false');
-    assert.equal(rows[1].getAttribute('aria-disabled'), 'true');
+    assert.equal(rows[0].children[0].getAttribute('aria-disabled'), 'false');
+    assert.equal(rows[1].children[0].getAttribute('aria-disabled'), 'true');
     assert.ok(allText(rows[1]).includes('protected directory'));
     assert.deepEqual({ ...p.queries.at(-1).query }, { status: 'pending', page: 1, pageSize: 50 });
 });
@@ -556,7 +609,7 @@ test('running candidates disable selection and failed candidates show reason wit
     const ready = p.routes['rename/items'];
     p.routes['rename/items'] = { ...ready, current: null, candidateState: { status: 'running' } };
     await p.context.loadFontRename();
-    assert.equal(p.document.querySelector('#FontRenameRows').children[0].getAttribute('aria-disabled'), 'true');
+    assert.equal(p.document.querySelector('#FontRenameRows').children[0].children[0].getAttribute('aria-disabled'), 'true');
     assert.match(allText(p.document.querySelector('#RenameContextValidity')), /Generating/);
     p.routes['rename/items'] = { ...ready, current: null, candidateState: { status: 'failed', error: p.hostile } };
     await p.tick();
@@ -805,24 +858,28 @@ test('rename cards select from header and paths, highlight selection, and preser
     const p = page();
     await p.context.loadFontRename();
     let card = p.document.querySelector('#FontRenameRows').children[0];
+    let header = card.children[0];
     assert.equal(descendants(card).filter(element => element.type === 'checkbox').length, 0);
-    assert.equal(card.getAttribute('role'), 'button');
-    assert.equal(card.getAttribute('aria-pressed'), 'false');
-    assert.equal(card.tabIndex, 0);
-    card.children[0].children[0].fire('click');
+    assert.equal(card.getAttribute('role'), undefined, 'The card holds disclosures, so it is not itself a button');
+    assert.equal(header.getAttribute('role'), 'button');
+    assert.ok(!descendants(header).some(element => element.tagName === 'details' || element.tagName === 'summary'));
+    assert.equal(header.getAttribute('aria-pressed'), 'false');
+    assert.equal(header.tabIndex, 0);
+    header.children[0].fire('click');
     assert.ok(p.context.fontManagementState.renameFileIds.has('current:0'));
-    assert.equal(card.getAttribute('aria-pressed'), 'true');
+    assert.equal(header.getAttribute('aria-pressed'), 'true');
     assert.ok(card.className.includes('fontRenameCard--selected'));
     p.context.renderRenameItems(p.context.fontManagementState.renameRows);
     card = p.document.querySelector('#FontRenameRows').children[0];
-    assert.equal(card.getAttribute('aria-pressed'), 'true');
+    header = card.children[0];
+    assert.equal(header.getAttribute('aria-pressed'), 'true');
     card.children[1].children[0].fire('click');
     assert.equal(p.context.fontManagementState.renameFileIds.size, 0);
-    assert.equal(card.getAttribute('aria-pressed'), 'false');
+    assert.equal(header.getAttribute('aria-pressed'), 'false');
     assert.ok(!card.className.includes('fontRenameCard--selected'));
-    card.fire('keydown', { key: 'Enter' });
+    header.fire('keydown', { key: 'Enter' });
     assert.ok(p.context.fontManagementState.renameFileIds.has('current:0'));
-    card.fire('keydown', { key: ' ' });
+    header.fire('keydown', { key: ' ' });
     assert.equal(p.context.fontManagementState.renameFileIds.size, 0);
 });
 
@@ -847,9 +904,9 @@ test('whole-card selection rejects skipped, expired and busy rows while allowing
     const p = page();
     await p.context.loadFontRename();
     const skipped = p.document.querySelector('#FontRenameRows').children[1];
-    assert.equal(skipped.getAttribute('aria-disabled'), 'true');
+    assert.equal(skipped.children[0].getAttribute('aria-disabled'), 'true');
     skipped.fire('click');
-    skipped.fire('keydown', { key: 'Enter' });
+    skipped.children[0].fire('keydown', { key: 'Enter' });
     assert.equal(p.context.fontManagementState.renameFileIds.size, 0);
     p.context.fontManagementState.renameCurrent = false;
     p.context.renderRenameItems(p.context.fontManagementState.renameRows);
@@ -865,9 +922,49 @@ test('whole-card selection rejects skipped, expired and busy rows while allowing
         p.context.renderRenameItems([row]);
         const busy = p.document.querySelector('#FontRenameRows').children[0];
         busy.fire('click');
-        busy.fire('keydown', { key: 'Enter' });
+        busy.children[0].fire('keydown', { key: 'Enter' });
         assert.equal(p.context.fontManagementState.renameFileIds.size, 0);
     }
+});
+
+test('a pending rename held back by a quarantined copy cannot be selected and says why in both languages', async () => {
+    const p = page();
+    await p.context.loadFontRename();
+    const row = { ...p.context.fontManagementState.renameRows[0], canExecute: false, item: { ...p.context.fontManagementState.renameRows[0].item, error: 'retained-replacement' } };
+    for (const [locale, reason] of [['en', /Error: A quarantined font still names this file as its replacement/], ['zh', /隔离区中的字体仍以此文件作为替代/]]) {
+        p.context.fontManagementState.locale = locale;
+        p.context.renderRenameItems([row]);
+        const card = p.document.querySelector('#FontRenameRows').children[0];
+        assert.match(allText(card), reason);
+        card.fire('click');
+        assert.equal(card.children[0].getAttribute('aria-disabled'), 'true');
+        assert.equal(p.context.fontManagementState.renameFileIds.size, 0);
+    }
+});
+
+test('a followed operation is read again after a failed read and is given up only after repeated failures', async () => {
+    let answer = () => httpError(500, { error: 'server restarting' });
+    const p = page({ 'operations/active': [{ id: 41, status: 1 }], 'operations/41': () => answer() });
+    await p.view.fire('viewshow');
+    const status = () => allText(p.document.querySelector('#FontOperationStatus'));
+    for (let failure = 1; failure < 5; failure++) {
+        await p.tick();
+        assert.equal(p.timers.size, 1, 'Failed read ' + failure + ' is tried again');
+        assert.ok(!status().includes('server restarting'));
+    }
+    assert.deepEqual([...p.delays.values()].slice(-1), [15000], 'Retries back off like ordinary polls');
+
+    answer = () => ({ id: 41, status: 1 });
+    await p.tick();
+    answer = () => httpError(500, { error: 'server restarting' });
+    for (let failure = 1; failure < 5; failure++) {
+        await p.tick();
+        assert.equal(p.timers.size, 1, 'A successful read starts the failure count again');
+    }
+    await p.tick();
+    assert.equal(p.timers.size, 0);
+    assert.match(status(), /Stopped following operation request #41 after repeated read failures: server restarting/);
+    assert.match(status(), /#41: Running/);
 });
 
 test('naming evidence omits template version usage and labels every generation value in both languages', async () => {
@@ -928,7 +1025,8 @@ for (const view of pagedViews) {
         p.context.fontManagementState.renameStatus = 'skipped';
         const filters = { '#ReportRelationshipFilter': 'strictFaceDuplicate', '#ReportUnclassifiableFilter': 'exclude', '#ReportDirectoryFilter': '/custom', '#ReportTechnologyFilter': 'TrueType', '#ReportActionFilter': 'quarantineCandidate' };
         for (const [selector, value] of Object.entries(filters)) p.document.querySelector(selector).value = value;
-        await p.context[view.load]();
+        if (view.prefix === 'Report') await p.document.querySelector('#ReportApplyFilters').fire('click');
+        else await p.context[view.load]();
         const select = p.document.querySelector('#' + view.prefix + 'PageSelect');
         assert.deepEqual(select.options.map(option => option.value), ['1', '2', '3']);
         assert.deepEqual(select.options.map(option => option.textContent), ['Page 1', 'Page 2', 'Page 3']);
@@ -1130,4 +1228,357 @@ test('rebuild derived data refreshes all overview sections from the combined res
     assert.ok(allText(p.document.querySelector('#FontDatabaseValues')).includes('2.0 KiB'));
     assert.ok(allText(p.document.querySelector('#FontOverviewValues')).includes('2'));
     assert.ok(allText(p.document.querySelector('#FontPerformanceRows')).includes('2'));
+});
+
+test('each page element gets one controller with its own bindings, state and queries', async () => {
+    const p = page({ overview: { publishedGenerationId: 41 } });
+    const first = p.view;
+    const controller = p.context.AssSubsetterConfigController;
+    new controller(first, {});
+    assert.equal(first.listenerCount('viewshow'), 1, 'The page found in the document is not bound twice');
+    assert.equal(first.querySelector('#ClearReportSelectionButton').listenerCount('click'), 1);
+
+    const second = createView();
+    new controller(second, {});
+    new controller(second, {});
+    for (const name of ['viewshow', 'pageshow', 'viewhide', 'pagehide', 'viewdestroy']) assert.equal(second.listenerCount(name), 1, name);
+    assert.equal(second.querySelector('#ClearReportSelectionButton').listenerCount('click'), 1);
+
+    const other = p.pageApi(second);
+    assert.notEqual(other.fontManagementState, p.context.fontManagementState);
+    other.fontManagementState.selectedFileIds.add(4);
+    p.context.fontManagementState.selectedFileIds.add(5);
+    second.querySelector('#ClearReportSelectionButton').fire('click');
+    assert.equal(other.fontManagementState.selectedFileIds.size, 0);
+    assert.deepEqual([...p.context.fontManagementState.selectedFileIds], [5]);
+
+    await other.loadFontOverview();
+    assert.ok(allText(second.querySelector('#FontOverviewValues')).includes('41'));
+    assert.equal(first.querySelector('#FontOverviewValues').children.length, 0, 'A page renders only into its own element');
+});
+
+test('hiding pauses every operation poll and read, showing resumes them, and destroying unbinds the page', async () => {
+    let running = { id: 31, status: 1 };
+    const p = page({
+        'operations/active': [running],
+        'operations/31': () => running,
+        'operations/32': { id: 32, status: 1 },
+        'POST operations/analyze': { id: 32, status: 0 }
+    });
+    await p.view.fire('viewshow');
+    await p.view.fire('pageshow');
+    assert.equal(p.gets.filter(path => path === 'operations/active').length, 1, 'viewshow and pageshow show the page once');
+    assert.match(allText(p.document.querySelector('#FontOperationStatus')), /#31: Running/);
+    assert.equal(p.timers.size, 1);
+    assert.deepEqual([...p.delays.values()], [1500]);
+    await p.tick();
+    assert.deepEqual([...p.delays.values()].slice(-1), [3000], 'A running operation is read less often over time');
+
+    p.document.querySelector('#AnalyzeFontsButton').fire('click');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(p.timers.size, 2, 'Queuing an operation keeps following the one already running');
+    assert.match(allText(p.document.querySelector('#FontOperationStatus')), /#32: Pending/);
+    assert.match(allText(p.document.querySelector('#FontOperationStatus')), /#31: Running/);
+
+    p.routes.overview = () => new Promise(() => {});
+    p.context.loadFontOverview();
+    await new Promise(resolve => setImmediate(resolve));
+    const read = p.fetches.at(-1);
+    assert.equal(read.path, 'overview');
+    await p.view.fire('viewhide');
+    await p.view.fire('pagehide');
+    assert.equal(p.timers.size, 0, 'A hidden page leaves no timers behind');
+    assert.equal(read.options.signal.aborted, true, 'A hidden page cancels its reads');
+
+    running = { id: 31, status: 2 };
+    await p.view.fire('viewshow');
+    assert.equal(p.gets.filter(path => path === 'operations/active').length, 2);
+    assert.equal(p.timers.size, 2, 'Showing the page again resumes every operation it was following');
+    assert.deepEqual([...p.delays.values()].slice(-2), [1500, 1500]);
+
+    await p.view.fire('viewdestroy');
+    assert.equal(p.timers.size, 0);
+    for (const name of ['viewshow', 'pageshow', 'viewhide', 'pagehide', 'viewdestroy']) assert.equal(p.view.listenerCount(name), 0, name);
+    const reads = p.gets.length;
+    await p.view.fire('viewshow');
+    assert.equal(p.gets.length, reads);
+});
+
+test('failed reads show the server error text and translate its stable code', async () => {
+    const p = page({ overview: httpError(500, { error: 'database is locked' }) });
+    await p.context.loadFontOverview();
+    const state = allText(p.document.querySelector('#FontOverviewState'));
+    assert.match(state, /database is locked/);
+    assert.ok(!state.includes('{0}') && !state.includes('undefined') && !state.includes('[object'));
+
+    const zh = page({ 'quarantine/items': httpError(409, { error: 'The selected analysis batch or file selection is missing, invalid, or stale.', code: 'analysis-stale' }) });
+    zh.context.fontManagementState.locale = 'zh';
+    await zh.context.loadFontQuarantine();
+    assert.match(allText(zh.document.querySelector('#FontQuarantineState')), /所选分析已过期/);
+});
+
+test('selected quarantine disables both buttons until answered, keeps one key per selection, and refreshes the overview', async () => {
+    let answer = () => { throw new Error('network interrupted'); };
+    const p = page({
+        overview: { latestAnalysis: { id: 7, isCurrent: true }, eligibleQuarantineCount: 0 },
+        'POST operations/quarantine': () => answer()
+    });
+    let keys = 0;
+    p.context.window.crypto.randomUUID = () => 'key-' + (++keys);
+    const state = p.context.fontManagementState;
+    state.analysisBatchId = 7;
+    state.analysisBatch = { id: 7, isCurrent: true };
+    state.selectedFileIds.add(3);
+    state.selectedFileIds.add(2);
+    const button = p.document.querySelector('#QuarantineSelectedButton');
+    const all = p.document.querySelector('#QuarantineAllVerifiedButton');
+
+    await button.fire('click');
+    assert.match(allText(p.document.querySelector('#FontOperationStatus')), /Request failed: network interrupted/);
+    assert.ok(!allText(p.document.querySelector('#FontOperationStatus')).includes('Unable to load'));
+    assert.deepEqual([...state.selectedFileIds].sort(), [2, 3], 'A request the server never answered keeps the selection');
+    assert.deepEqual(p.gets, ['overview']);
+
+    let accept;
+    answer = () => new Promise(resolve => { accept = resolve; });
+    const retry = button.fire('click');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(button.disabled, true);
+    assert.equal(all.disabled, true);
+    await button.fire('click');
+    assert.equal(p.posts.length, 2, 'A click while the request is in flight sends nothing');
+    assert.equal(p.posts[0].body.idempotencyKey, p.posts[1].body.idempotencyKey, 'Retrying the same selection reuses its key');
+    assert.deepEqual(p.posts[1].body, { batchId: 7, selectedFileIds: [2, 3], idempotencyKey: p.posts[0].body.idempotencyKey });
+
+    accept({ id: 12, status: 2 });
+    await retry;
+    assert.equal(state.selectedFileIds.size, 0, 'Accepted files leave the selection');
+    assert.equal(all.disabled, false);
+    assert.deepEqual(p.gets, ['overview', 'overview'], 'The overview counts are read again after the quarantine');
+
+    state.selectedFileIds.add(2);
+    answer = () => ({ id: 13, status: 2 });
+    await button.fire('click');
+    assert.notEqual(p.posts[2].body.idempotencyKey, p.posts[1].body.idempotencyKey, 'An accepted request does not lend its key to the next one');
+});
+
+test('a rejected quarantine shows the translated reason and leaves the selection for another try', async () => {
+    const p = page({ 'POST operations/quarantine': httpError(409, { error: 'The selected analysis batch or file selection is missing, invalid, or stale.', code: 'analysis-stale' }), overview: { latestAnalysis: { id: 7, isCurrent: true } } });
+    const state = p.context.fontManagementState;
+    state.locale = 'zh';
+    state.analysisBatchId = 7;
+    state.analysisBatch = { id: 7, isCurrent: true };
+    state.selectedFileIds.add(2);
+    await p.document.querySelector('#QuarantineSelectedButton').fire('click');
+    assert.match(allText(p.document.querySelector('#FontOperationStatus')), /所选分析已过期/);
+    assert.deepEqual([...state.selectedFileIds], [2]);
+    assert.equal(p.document.querySelector('#QuarantineSelectedButton').disabled, false);
+});
+
+test('a quarantine refused for files already held drops only those files and says how many', async () => {
+    let answer = () => httpError(409, { error: 'Some selected fonts are already quarantined or waiting for quarantine. Refresh the report and select again.', code: 'quarantine-already-active', fileIds: [2, 5] });
+    const p = page({ 'POST operations/quarantine': () => answer(), overview: { latestAnalysis: { id: 7, isCurrent: true } } });
+    const state = p.context.fontManagementState;
+    state.analysisBatchId = 7;
+    state.analysisBatch = { id: 7, isCurrent: true };
+    [2, 3, 5].forEach(id => state.selectedFileIds.add(id));
+    await p.document.querySelector('#QuarantineSelectedButton').fire('click');
+    assert.match(allText(p.document.querySelector('#FontOperationStatus')), /2 selected font\(s\) are already quarantined or waiting for quarantine and were removed from the selection/);
+    assert.deepEqual([...state.selectedFileIds], [3]);
+    assert.equal(p.document.querySelector('#QuarantineSelectedButton').disabled, false);
+
+    answer = () => ({ id: 14, status: 2 });
+    await p.document.querySelector('#QuarantineSelectedButton').fire('click');
+    assert.deepEqual(p.posts.at(-1).body.selectedFileIds, [3], 'The next try sends only the files that were not already held');
+    assert.notEqual(p.posts.at(-1).body.idempotencyKey, undefined);
+});
+
+test('a different latest analysis from the overview clears selections made on the previous batch', async () => {
+    const p = page({ overview: { latestAnalysis: { id: 8, isCurrent: true } } });
+    const state = p.context.fontManagementState;
+    state.analysisBatchId = 7;
+    state.analysisBatch = { id: 7, isCurrent: true };
+    state.selectedFileIds.add(2);
+    state.reportPage = 3;
+    await p.context.loadFontOverview();
+    assert.equal(state.analysisBatchId, 8);
+    assert.equal(state.selectedFileIds.size, 0);
+    assert.equal(state.reportPage, 1);
+
+    state.selectedFileIds.add(4);
+    await p.context.loadFontOverview();
+    assert.deepEqual([...state.selectedFileIds], [4], 'Reading the same batch again keeps the selection');
+});
+
+test('report paging keeps the filters last applied and ignores edits that were not applied', async () => {
+    const p = page({ reports: query => ({ items: [], page: query.page, totalCount: 101 }) });
+    p.context.fontManagementState.analysisBatchId = 7;
+    p.document.querySelector('#ReportDirectoryFilter').value = '/applied';
+    await p.document.querySelector('#ReportApplyFilters').fire('click');
+    p.document.querySelector('#ReportDirectoryFilter').value = '/edited';
+    p.document.querySelector('#ReportActionFilter').value = 'conflict';
+    await p.document.querySelector('#ReportNextPage').fire('click');
+    assert.equal(p.queries.at(-1).query.page, 2);
+    assert.equal(p.queries.at(-1).query.directory, '/applied');
+    assert.equal(p.queries.at(-1).query.action, '');
+});
+
+test('bulk quarantine on a stale batch explains the analysis, not the rename preview', async () => {
+    const p = page();
+    p.context.fontManagementState.analysisBatchId = 7;
+    p.context.fontManagementState.analysisBatch = { id: 7, isCurrent: false };
+    await p.document.querySelector('#QuarantineAllVerifiedButton').fire('click');
+    const text = allText(p.document.querySelector('#FontOperationStatus'));
+    assert.match(text, /analysis is stale/);
+    assert.ok(!/preview/i.test(text));
+    assert.equal(p.posts.length, 0);
+});
+
+test('labels and lists use the punctuation of the page language', () => {
+    for (const [locale, separator, list] of [['en', ': ', ', '], ['zh', '：', '、']]) {
+        const p = page();
+        p.context.fontManagementState.locale = locale;
+        const details = new Element('details');
+        p.context.renderReportEvidence(details, { diagnostic: 'checked', scores: [{ faceId: 1, retentionScore: 0, components: {}, verification: { skia: 0, freetype: 0, harfBuzz: 1 } }] });
+        const text = allText(details);
+        assert.ok(text.includes(separator), locale);
+        assert.ok(text.includes(list), locale);
+        if (locale === 'en') assert.ok(!/[：、]/.test(text), 'English text must not use Chinese punctuation');
+    }
+});
+
+test('dates follow the page language rather than the browser locale', () => {
+    const p = page();
+    const value = '2026-10-08T13:05:00Z';
+    for (const [locale, tag] of [['zh', 'zh-CN'], ['en', 'en-US']]) {
+        p.context.fontManagementState.locale = locale;
+        assert.equal(p.context.formatDate(value), new Date(value).toLocaleString(tag));
+    }
+});
+
+test('failed restores that the server allows can be restored again from the failed view, one request per batch', async () => {
+    const p = page({ 'quarantine/items': query => query.status === 'failed' ? {
+        items: [
+            { id: 21, maintenanceBatchId: 6, fileId: 9, status: 9, canRestore: true, sourcePath: 'locked.ttf', error: 'restore-file-in-use: another program has the font or its quarantine copy open; close it and restore again.' },
+            { id: 22, maintenanceBatchId: 4, fileId: 3, status: 9, canRestore: true, sourcePath: 'denied.ttf', error: 'restore-permission-denied: Jellyfin cannot write the font back to its folder or remove its quarantine copy; check write access to the original folder.' },
+            { id: 23, maintenanceBatchId: 4, fileId: 4, status: 5, canRestore: false, sourcePath: 'drift.ttf', error: 'io-failure: The disk is full.' }
+        ], totalCount: 3, page: 1, pageSize: 50
+    } : { items: [{ id: 24, maintenanceBatchId: 4, fileId: 5, status: 1, canRestore: false, sourcePath: 'busy.ttf' }], totalCount: 1, page: 1, pageSize: 50 } });
+    const button = p.document.querySelector('#RestoreSelectedButton');
+
+    await p.context.loadFontQuarantine();
+    assert.equal(button.hidden, true, 'Nothing on the page can be restored');
+
+    p.context.fontManagementState.quarantineStatus = 'failed';
+    await p.context.loadFontQuarantine();
+    assert.equal(button.hidden, false);
+    const cards = p.document.querySelector('#FontQuarantineRows').children;
+    assert.match(allText(cards[0]), /Another program has the font or its quarantine copy open/);
+    assert.match(allText(cards[1]), /Jellyfin cannot write the font back to its folder/);
+    assert.match(allText(cards[2]), /File I\/O failed: The disk is full\./);
+    for (const card of [...cards].slice(0, 2)) {
+        const checkbox = card.children[0].children[0];
+        checkbox.checked = true;
+        checkbox.fire('change');
+    }
+    button.fire('click');
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(p.posts.map(post => ({ path: post.path, batchId: post.body.batchId, selectedFileIds: post.body.selectedFileIds })), [
+        { path: 'operations/restore', batchId: 4, selectedFileIds: [3] },
+        { path: 'operations/restore', batchId: 6, selectedFileIds: [9] }
+    ]);
+});
+
+test('failure codes from the server are translated in both languages', async () => {
+    const codes = ['permission-denied', 'file-in-use', 'restore-permission-denied', 'restore-file-in-use', 'interrupted', 'io-failure', 'unsafe-file', 'unsafe-directory', 'directory-create-failed', 'directory-remove-failed'];
+    const items = codes.concat(['Recovery was blocked.']).map((code, index) => ({ id: index + 1, maintenanceBatchId: 4, fileId: index + 1, status: 9, canRestore: false, sourcePath: 'font.ttf', error: code.endsWith('.') ? code : code + ': detail from the server' }));
+    const p = page({ 'quarantine/items': { items, totalCount: items.length, page: 1, pageSize: 50 } });
+    for (const locale of ['zh', 'en']) {
+        p.context.fontManagementState.locale = locale;
+        await p.context.loadFontQuarantine();
+        const cards = p.document.querySelector('#FontQuarantineRows').children;
+        codes.forEach((code, index) => assert.ok(!allText(cards[index]).includes(code + ':'), locale + ' ' + code));
+        assert.match(allText(cards[codes.indexOf('io-failure')]), /detail from the server/, 'The system message stays beside its translation');
+        assert.ok(!allText(cards[codes.indexOf('file-in-use')]).includes('detail from the server'), 'Fixed English guidance is replaced, not repeated');
+        assert.match(allText(cards[codes.length]), /Recovery was blocked\./);
+    }
+});
+
+test('items whose request ended are shown as stopped with what that means', async () => {
+    const p = page({ 'quarantine/items': { items: [
+        { id: 31, maintenanceBatchId: 4, fileId: 7, status: 0, stopped: true, canRestore: false, sourcePath: 'left.ttf' },
+        { id: 32, maintenanceBatchId: 4, fileId: 8, status: 9, stopped: false, canRestore: false, sourcePath: 'failed.ttf', error: 'file-in-use: another program has the source font open; close it and run quarantine again.' }
+    ], totalCount: 2, page: 1, pageSize: 50 } });
+    p.context.fontManagementState.quarantineStatus = 'failed';
+    await p.context.loadFontQuarantine();
+    const cards = p.document.querySelector('#FontQuarantineRows').children;
+    assert.match(allText(cards[0].children[0]), /Stopped/);
+    assert.ok(!allText(cards[0].children[0]).includes('Pending quarantine'));
+    assert.match(allText(cards[0]), /still in its original folder and can be selected again/);
+    assert.match(allText(cards[1]), /Another program has the source font open/);
+    assert.ok(!allText(cards[1]).includes('still in its original folder'));
+});
+
+test('restore selection follows the server and an emptied last page moves to the new last page', async () => {
+    let total = 51;
+    const p = page({ 'quarantine/items': query => ({
+        items: query.page > Math.ceil(total / 50) ? [] : [
+            { id: 1, maintenanceBatchId: 4, fileId: 7, status: 2, canRestore: false, sourcePath: 'held.ttf' },
+            { id: 2, maintenanceBatchId: 4, fileId: 8, status: 11, canRestore: true, sourcePath: 'allowed.ttf' }
+        ], page: query.page, totalCount: total
+    }) });
+    await p.context.loadFontQuarantine();
+    const cards = p.document.querySelector('#FontQuarantineRows').children;
+    assert.equal(descendants(cards[0]).filter(element => element.type === 'checkbox').length, 0);
+    assert.equal(descendants(cards[1]).filter(element => element.type === 'checkbox').length, 1);
+
+    await p.document.querySelector('#QuarantineNextPage').fire('click');
+    assert.equal(p.context.fontManagementState.quarantinePage, 2);
+    total = 50;
+    await p.context.loadFontQuarantine();
+    assert.equal(p.context.fontManagementState.quarantinePage, 1);
+    assert.deepEqual(p.queries.filter(item => item.route === 'quarantine/items').map(item => item.query.page), [1, 2, 2, 1]);
+    assert.equal(p.document.querySelector('#FontQuarantineRows').children.length, 2);
+});
+
+test('rename polling keeps rollback selections that are still on the page', async () => {
+    const history = { canRefreshCandidates: true, candidateState: { status: 'stale' }, current: null, items: [
+        { key: 'batch:22', maintenanceBatchId: 22, generationId: 3, fileId: 7, canExecute: false, canRollback: true, item: { fileId: 7, oldPath: 'old.ttf', newPath: 'new.ttf', status: 'Renamed', sha256: 'aa' } }
+    ], totalCount: 1 };
+    const p = page({ 'rename/items': history });
+    p.context.fontManagementState.activeView = 'rename';
+    await p.document.querySelector('#RenameStatus-renamed').fire('click');
+    p.document.querySelector('#FontRenameRows').children[0].fire('click');
+    assert.ok(p.context.fontManagementState.renameFileIds.has('batch:22'));
+    assert.equal(p.timers.size, 1);
+    await p.tick();
+    assert.ok(p.context.fontManagementState.renameFileIds.has('batch:22'), 'A poll keeps the selection');
+    assert.equal(p.document.querySelector('#FontRenameRows').children[0].children[0].getAttribute('aria-pressed'), 'true');
+    p.routes['rename/items'] = { ...history, items: [] , totalCount: 0 };
+    await p.tick();
+    assert.equal(p.context.fontManagementState.renameFileIds.size, 0, 'A row that left the page leaves the selection');
+});
+
+test('live status text is written only when it changes', async () => {
+    const p = page({ reports: { items: [], totalCount: 0, page: 1 } });
+    p.context.fontManagementState.analysisBatchId = 7;
+    const status = p.document.querySelector('#ReportSelectionStatus');
+    let text = '';
+    let writes = 0;
+    Object.defineProperty(status, 'textContent', { get: () => text, set: value => { writes += 1; text = value; } });
+    await p.context.loadAnalysisReports();
+    await p.context.loadAnalysisReports();
+    assert.equal(writes, 1);
+});
+
+test('every evidence key the relationship classifier reports has a label in both languages', async () => {
+    const classifier = await readFile(new URL('../../Jellyfin.Plugin.AssSubsetter/Fonts/Analysis/FontRelationshipClassifier.cs', import.meta.url), 'utf8');
+    const keys = [...new Set([...classifier.matchAll(/"([a-z]+\.[a-z][a-z.-]*)"/g)].map(match => match[1]))];
+    const blocks = [...source.matchAll(/constraintLabels: \{([^}]*)\}/g)].map(match => match[1]);
+    assert.equal(blocks.length, 2, 'zh and en each have one constraint label table');
+    assert.ok(keys.length > 10, 'the classifier still names its evidence with string keys');
+    for (const block of blocks) {
+        assert.deepEqual(keys.filter(key => !block.includes("'" + key + "'")), []);
+    }
 });

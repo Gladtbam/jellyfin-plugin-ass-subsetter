@@ -49,6 +49,27 @@ public class ConfigPageTests
     }
 
     [Fact]
+    public void EmbeddedConfigPage_ShouldBindEachPageElementThroughItsOwnController()
+    {
+        var script = ReadResource("Jellyfin.Plugin.AssSubsetter.Configuration.configPage.js");
+
+        // jellyfin-web 12 calls the module's default export once for every page element it creates.
+        Assert.Single(Regex.Matches(script, @"\bexport default function AssSubsetterConfigController\(view\)"));
+
+        // Only the fallback for hosts that never call the export looks the page up in the whole document; everything
+        // else is found inside the element the controller was given, so a reloaded page never binds a stale copy.
+        Assert.Single(Regex.Matches(script, @"\bdocument\.querySelector(All)?\("));
+        Assert.Contains("initializeConfigPage(document.querySelector('#AssSubsetterConfigPage'));", script, StringComparison.Ordinal);
+        foreach (var lifecycleEvent in new[] { "viewshow", "pageshow", "viewhide", "pagehide", "viewdestroy" })
+        {
+            Assert.Contains($"view.addEventListener('{lifecycleEvent}'", script, StringComparison.Ordinal);
+        }
+
+        // jellyfin-apiclient rejects a failed getJSON with the Response, which has no message to show.
+        Assert.DoesNotContain("ApiClient.getJSON(", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void EmbeddedConfigPage_ShouldContainGenerateMksOptionAndLocalizedLabels()
     {
         var html = GetConfigPageAssets();
@@ -66,7 +87,7 @@ public class ConfigPageTests
         var select = Regex.Match(html, @"<select\b[^>]*\bid=""SubtitleMode""[^>]*>(?<options>.*?)</select>", RegexOptions.Singleline);
         Assert.True(select.Success, "The page must offer a subtitle mode selector.");
         var start = script.IndexOf("config.SubtitleMode;", StringComparison.Ordinal);
-        var end = script.IndexOf("querySelector('#SubtitleMode').value =", start + 1, StringComparison.Ordinal);
+        var end = script.IndexOf("('#SubtitleMode').value =", start + 1, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start, "The saved subtitle mode is not normalized before it is shown.");
         var normalization = script[start..end];
 
@@ -252,7 +273,7 @@ public class ConfigPageTests
 
         Assert.Contains("batchId: batchId", call, StringComparison.Ordinal);
         Assert.Contains("confirmAllVerified: true", call, StringComparison.Ordinal);
-        Assert.Contains("idempotencyKey: createIdempotencyKey()", call, StringComparison.Ordinal);
+        AssertKeyedByRequest(html, call);
     }
 
     [Theory]
@@ -275,7 +296,15 @@ public class ConfigPageTests
             Assert.Contains("batchId:", call, StringComparison.Ordinal);
         }
         Assert.Contains(route == "operations/restore" ? "selectedFileIds: fileIds" : "selectedFileIds: selected", call, StringComparison.Ordinal);
-        Assert.Contains("idempotencyKey: createIdempotencyKey()", call, StringComparison.Ordinal);
+        AssertKeyedByRequest(html, call);
+    }
+
+    // Every queued request gets its idempotency key from queueOperation, which keeps one key per request body until the
+    // server accepts it, so a retry of the same selection is recorded once.
+    private static void AssertKeyedByRequest(string html, string call)
+    {
+        Assert.DoesNotContain("idempotencyKey", call, StringComparison.Ordinal);
+        Assert.Contains("idempotencyKey: operationKey(path, body)", html, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -409,6 +438,13 @@ public class ConfigPageTests
     {
         var marker = $"queueOperation('{route}', {{";
         var start = html.IndexOf(marker, StringComparison.Ordinal);
+        if (start < 0)
+        {
+            // Quarantine requests go through queueQuarantine, which passes the same body on to queueOperation.
+            marker = $"queueQuarantine('{route}', {{";
+            start = html.IndexOf(marker, StringComparison.Ordinal);
+        }
+
         Assert.True(start >= 0, $"Operation call for route '{route}' was not found.");
         var bodyEnd = html.IndexOf('}', start + marker.Length);
         Assert.True(bodyEnd > start, $"Operation body for route '{route}' was not closed.");

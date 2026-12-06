@@ -103,6 +103,60 @@ public sealed class PhysicalQuarantineFileSystemTests
             File.Delete(target);
         }
     }
+    [Fact]
+    public async Task DeleteOwnedCopyAsync_ShouldDeleteAReadOnlyCopyButDeleteAsyncShouldNotClearTheAttribute()
+    {
+        var root = TemporaryRoot();
+        Directory.CreateDirectory(root);
+        var copy = Path.Combine(root, "copy.font");
+        var library = Path.Combine(root, "library.ttf");
+        await File.WriteAllBytesAsync(copy, [1], TestContext.Current.CancellationToken);
+        await File.WriteAllBytesAsync(library, [1], TestContext.Current.CancellationToken);
+        File.SetAttributes(copy, File.GetAttributes(copy) | FileAttributes.ReadOnly);
+        File.SetAttributes(library, File.GetAttributes(library) | FileAttributes.ReadOnly);
+        var fileSystem = new PhysicalQuarantineFileSystem();
+        try
+        {
+            await fileSystem.DeleteOwnedCopyAsync(copy, TestContext.Current.CancellationToken);
+
+            Assert.False(File.Exists(copy));
+            if (OperatingSystem.IsWindows())
+            {
+                // A read-only library file stays a refusal; only the plugin's own copies have the attribute cleared.
+                await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fileSystem.DeleteAsync(library, TestContext.Current.CancellationToken));
+                Assert.True(File.GetAttributes(library).HasFlag(FileAttributes.ReadOnly));
+            }
+        }
+        finally
+        {
+            if (File.Exists(library))
+            {
+                File.SetAttributes(library, FileAttributes.Normal);
+            }
+
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task VolumeQueries_ShouldAcceptAGeneratedDirectoryThatDoesNotExistYet()
+    {
+        var root = TemporaryRoot();
+        Directory.CreateDirectory(root);
+        try
+        {
+            var fileSystem = new PhysicalQuarantineFileSystem();
+            var missing = Path.Combine(root, "not", "created", "yet", "copy.font");
+
+            Assert.True(fileSystem.IsSameVolume(Path.Combine(root, "source.ttf"), missing));
+            Assert.True(await fileSystem.GetAvailableSpaceAsync(missing, TestContext.Current.CancellationToken) > 0);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static string TemporaryRoot()
         => Path.Combine(Environment.GetEnvironmentVariable("ASS_SUBSETTER_TEST_DIRECTORY") ?? Path.GetTempPath(), nameof(PhysicalQuarantineFileSystemTests), Guid.NewGuid().ToString("N"));
 }

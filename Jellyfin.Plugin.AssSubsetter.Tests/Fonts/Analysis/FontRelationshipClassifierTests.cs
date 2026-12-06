@@ -67,17 +67,84 @@ public sealed class FontRelationshipClassifierTests
     }
 
     [Fact]
+    public void Classify_ExactContentShouldOnlyNeedTheKeptCopyToLoad()
+    {
+        // FreeType or libass not installed, or a layout table the validator cannot read, leaves the strict gate unmet.
+        var left = Face() with { IsFunctionallyVerified = false, IsDeepEvidenceComplete = false };
+        var right = left with { PhysicalFileId = "right.ttf" };
+        var unloadable = right with { IsLoadVerified = false };
+
+        var identical = _classifier.Classify(left, right);
+        var strict = _classifier.Classify(left, right with { FileHash = Bytes("other-file") });
+        var oneLoads = _classifier.Classify(left, unloadable);
+        var nonExact = _classifier.Classify(left, MetadataVariant(left));
+
+        Assert.Equal(FontRelationshipKind.IdenticalFileHash, identical.Kind);
+        Assert.True(identical.LeftCanReplaceRight);
+        Assert.True(identical.RightCanReplaceLeft);
+        Assert.Equal(FontRelationshipKind.StrictFaceDuplicate, strict.Kind);
+        Assert.True(strict.LeftCanReplaceRight);
+        Assert.True(strict.RightCanReplaceLeft);
+        Assert.Equal(FontRelationshipKind.IdenticalFileHash, oneLoads.Kind);
+        Assert.True(oneLoads.LeftCanReplaceRight); // The copy that loads may stay...
+        Assert.False(oneLoads.RightCanReplaceLeft); // ...the one that does not may never be the one kept.
+        Assert.Contains("verification.load-incomplete", oneLoads.EvidenceKeys);
+        Assert.Equal(FontRelationshipKind.Unclassifiable, nonExact.Kind);
+        Assert.Contains("verification.incomplete", nonExact.EvidenceKeys);
+    }
+
+    [Fact]
+    public void Classify_ShouldNeverLetOnePhysicalFileReplaceItself()
+    {
+        // A symlink and its target are one physical file: quarantining either path removes both.
+        var target = Face();
+        var link = target with { FileId = 2, FaceId = 2 };
+        var equivalent = target with { FaceId = 3, FileHash = Bytes("other-file"), StrictFingerprint = Bytes("other-strict") };
+
+        var exact = _classifier.Classify(target, link);
+        var verified = _classifier.Classify(target, equivalent);
+
+        Assert.Equal(FontRelationshipKind.StrictFaceDuplicate, exact.Kind);
+        Assert.False(exact.LeftCanReplaceRight);
+        Assert.False(exact.RightCanReplaceLeft);
+        Assert.Contains("file.same-physical", exact.EvidenceKeys);
+        Assert.Equal(FontRelationshipKind.RenderingAndLayoutEquivalent, verified.Kind);
+        Assert.False(verified.LeftCanReplaceRight);
+        Assert.False(verified.RightCanReplaceLeft);
+        Assert.Contains("file.same-physical", verified.EvidenceKeys);
+    }
+
+    [Fact]
+    public void Classify_CoverageSupersetShouldRequireTheSameGlyphIdsForSharedCharacters()
+    {
+        // GSUB and GPOS rules are keyed by glyph ID, so an identical outline under another glyph ID can shape differently.
+        var larger = Face(coverage: Range(0, 100)) with { GlyphMap = GlyphMap(Range(0, 100), shift: 1) };
+        var smaller = DistinctContainer(Face(coverage: Range(0, 99), marker: "right"));
+
+        var result = _classifier.Classify(larger, smaller);
+
+        Assert.NotEqual(FontRelationshipKind.CoverageSuperset, result.Kind);
+        Assert.False(result.LeftCanReplaceRight);
+        Assert.False(result.RightCanReplaceLeft);
+    }
+
+    [Fact]
     public void Classify_ShouldReturnUnclassifiableWhenDeepGlyphEvidenceIsIncomplete()
     {
-        var right = DistinctContainer(Face(marker: "right")) with
+        // A layout-only difference is a report that compares rendered glyphs, so it needs every fingerprint.
+        var right = SemanticVariant(Face(marker: "right"), FontSemanticGroup.Layout, "layout-b") with
         {
             CharacterFingerprints = new Dictionary<uint, ReadOnlyMemory<byte>>()
         };
+        var unmapped = DistinctContainer(Face(marker: "right")) with { GlyphMap = ReadOnlyMemory<byte>.Empty };
 
         var result = _classifier.Classify(Face(), right);
+        var unmappedResult = _classifier.Classify(Face(), unmapped);
 
         Assert.Equal(FontRelationshipKind.Unclassifiable, result.Kind);
         Assert.Contains("glyphs.incomplete", result.EvidenceKeys);
+        Assert.Equal(FontRelationshipKind.Unclassifiable, unmappedResult.Kind);
+        Assert.Contains("glyphs.incomplete", unmappedResult.EvidenceKeys);
     }
 
     [Fact]
@@ -283,13 +350,7 @@ public sealed class FontRelationshipClassifierTests
     {
         var larger = Face(coverage: Range(0, 100));
         var smaller = DistinctContainer(Face(coverage: Range(0, 99), marker: "right"));
-        smaller = smaller with
-        {
-            Identity = smaller.Identity with
-            {
-                AllNames = new HashSet<string>(smaller.Identity.AllNames) { "EXAMPLE ALIAS" }
-            }
-        };
+        smaller = smaller with { Identity = WithLookupAlias(smaller.Identity, "EXAMPLE ALIAS") };
 
         var result = _classifier.Classify(larger, smaller);
 
@@ -307,9 +368,9 @@ public sealed class FontRelationshipClassifierTests
         };
         var larger = SemanticVariant(Face(), FontSemanticGroup.Mapping, "extra-variation") with
         {
-            VariationFingerprints = new Dictionary<ulong, ReadOnlyMemory<byte>>
+            VariationGlyphs = new Dictionary<ulong, ushort>
             {
-                [((ulong)0xfe0f << 21) | 65] = Bytes("variation-A")
+                [((ulong)0xfe0f << 21) | 65] = 7
             }
         };
 
@@ -327,17 +388,17 @@ public sealed class FontRelationshipClassifierTests
         var addedMapping = ((ulong)0xfe0f << 21) | 66;
         var smaller = DistinctContainer(Face(marker: "right")) with
         {
-            VariationFingerprints = new Dictionary<ulong, ReadOnlyMemory<byte>>
+            VariationGlyphs = new Dictionary<ulong, ushort>
             {
-                [existingMapping] = Bytes("variation-A")
+                [existingMapping] = 7
             }
         };
         var larger = SemanticVariant(Face(), FontSemanticGroup.Mapping, "extra-variation") with
         {
-            VariationFingerprints = new Dictionary<ulong, ReadOnlyMemory<byte>>
+            VariationGlyphs = new Dictionary<ulong, ushort>
             {
-                [existingMapping] = Bytes("variation-A"),
-                [addedMapping] = Bytes("variation-B")
+                [existingMapping] = 7,
+                [addedMapping] = 8
             }
         };
 
@@ -381,10 +442,12 @@ public sealed class FontRelationshipClassifierTests
     [Fact]
     public void Classify_ShouldVerifyGlyphsEvenWhenSemanticFingerprintsMatch()
     {
+        // Equal semantic fingerprints are not trusted on their own: the verified cmap glyph IDs must match too.
         var left = Face();
         var right = GlyphVariant(Face(marker: "right"), 20) with
         {
-            SemanticFingerprints = left.SemanticFingerprints
+            SemanticFingerprints = left.SemanticFingerprints,
+            GlyphMap = GlyphMap(Range(0, 99), shift: 1)
         };
 
         var result = _classifier.Classify(left, right);
@@ -400,6 +463,8 @@ public sealed class FontRelationshipClassifierTests
         return new FontFaceEvidence
         {
             IsClassifiable = true,
+            IsLoadVerified = true,
+            IsFunctionallyVerified = true,
             IsDeepEvidenceComplete = true,
             PhysicalFileId = marker + ".ttf",
             FaceIndex = 0,
@@ -411,9 +476,26 @@ public sealed class FontRelationshipClassifierTests
             UnitsPerEm = 1000,
             IsFixedPitch = false,
             UnicodeCoverage = actualCoverage,
+            GlyphMap = GlyphMap(actualCoverage),
             VariationSelectors = new HashSet<uint> { 0xfe0f },
             CharacterFingerprints = Glyphs(actualCoverage)
         };
+    }
+
+    private static ReadOnlyMemory<byte> GlyphMap(IEnumerable<UnicodeRange> coverage, uint shift = 0)
+    {
+        var glyphs = new List<byte>();
+        foreach (var range in coverage)
+        {
+            for (var value = range.Start; value <= range.End; value++)
+            {
+                var glyph = (ushort)(((value + shift) % 60_000) + 1);
+                glyphs.Add((byte)(glyph >> 8));
+                glyphs.Add((byte)glyph);
+            }
+        }
+
+        return glyphs.ToArray();
     }
 
     private static FontIdentityEvidence Identity(
@@ -422,6 +504,7 @@ public sealed class FontRelationshipClassifierTests
         string style = "REGULAR",
         IReadOnlySet<string>? allNames = null)
     {
+        var names = allNames ?? new HashSet<string> { postScript, family, family + " " + style };
         return new FontIdentityEvidence(
             postScript,
             family,
@@ -431,13 +514,28 @@ public sealed class FontRelationshipClassifierTests
             family + " " + style,
             "VENDOR:" + postScript,
             postScript,
-            allNames ?? new HashSet<string> { postScript, family, family + " " + style },
+            names,
             "TEST",
             400,
             5,
             0,
-            new FontVersionEvidence(null, false, []));
+            new FontVersionEvidence(null, false, []))
+        {
+            FamilyNames = new HashSet<string> { family },
+            FullNames = new HashSet<string> { family + " " + style },
+            PostScriptNames = new HashSet<string> { postScript },
+            LookupNames = new HashSet<string>(names),
+            RuntimeStyle = family + "|" + style,
+            HasLookupNames = true
+        };
     }
+
+    private static FontIdentityEvidence WithLookupAlias(FontIdentityEvidence identity, string alias)
+        => identity with
+        {
+            AllNames = new HashSet<string>(identity.AllNames) { alias },
+            LookupNames = new HashSet<string>(identity.LookupNames) { alias }
+        };
 
     private static FontIdentityEvidence ResolvedIdentity(int weight, int slant, params (ushort Id, string Value)[] names)
     {
@@ -455,10 +553,7 @@ public sealed class FontRelationshipClassifierTests
 
     private static FontFaceEvidence MetadataVariant(FontFaceEvidence face)
     {
-        var identity = face.Identity with
-        {
-            AllNames = new HashSet<string>(face.Identity.AllNames) { "EXAMPLE ALIAS" }
-        };
+        var identity = WithLookupAlias(face.Identity, "EXAMPLE ALIAS");
         return SemanticVariant(face with { Identity = identity, PhysicalFileId = "metadata.ttf" }, FontSemanticGroup.Metadata, "metadata-b");
     }
 

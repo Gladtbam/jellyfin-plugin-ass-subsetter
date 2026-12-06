@@ -138,6 +138,95 @@ public sealed class NativeFontFileSystemTests : IDisposable
         Assert.False(File.Exists(destination));
     }
 
+    [Fact]
+    public void FormatWindowsIdentity_ShouldKeepTheNtfsStringAndWidenOnlyLongerIdentifiers()
+    {
+        // The string earlier releases built from BY_HANDLE_FILE_INFORMATION alone: the 32-bit volume serial number and
+        // nFileIndexHigh:nFileIndexLow.
+        static string Legacy(uint serial, uint indexHigh, uint indexLow) => $"win:{serial:x8}:{((ulong)indexHigh << 32) | indexLow:x16}";
+        const ulong NtfsIndex = 0x0005000000012f3a;
+        var expected = Legacy(0x1a2b3c4d, 0x00050000, 0x00012f3a);
+
+        // NTFS reports its 64-bit file reference number in FILE_ID_INFO widened with zeros, so its strings do not change.
+        Assert.Equal("win:1a2b3c4d:0005000000012f3a", expected);
+        Assert.Equal(expected, NativeFontFileSystem.FormatWindowsIdentity(0x1a2b3c4d, NtfsIndex, true, NtfsIndex, 0));
+        Assert.Equal(expected, NativeFontFileSystem.FormatWindowsIdentity(0x1a2b3c4d, NtfsIndex, true, 0, NtfsIndex));
+        Assert.Equal(expected, NativeFontFileSystem.FormatWindowsIdentity(0x1a2b3c4d, NtfsIndex, false, 0, 0));
+        Assert.Equal(expected, NativeFontFileSystem.FormatWindowsIdentity(0x1a2b3c4d, NtfsIndex, true, 0, 0));
+
+        // ReFS and Dev Drive identifiers need all 128 bits, so two files that share an index stay apart.
+        Assert.Equal("win:0000beef:00000000000000020000000000000567", NativeFontFileSystem.FormatWindowsIdentity(0xbeef, 0x567, true, 0x567, 2));
+        Assert.NotEqual(
+            NativeFontFileSystem.FormatWindowsIdentity(0xbeef, 0x567, true, 0x567, 2),
+            NativeFontFileSystem.FormatWindowsIdentity(0xbeef, 0x567, true, 0x567, 3));
+        Assert.Equal("win:0000beef:00000000000000000000000000000999", NativeFontFileSystem.FormatWindowsIdentity(0xbeef, 0x567, true, 0x999, 0));
+        Assert.Equal("win:0000beef:00000000000000000000000000000999", NativeFontFileSystem.FormatWindowsIdentity(0xbeef, 0, true, 0x999, 0));
+
+        // A zero index without a wider identifier proves nothing, so the caller falls back to the path.
+        Assert.Null(NativeFontFileSystem.FormatWindowsIdentity(0xbeef, 0, false, 0, 0));
+        Assert.Null(NativeFontFileSystem.FormatWindowsIdentity(0xbeef, 0, true, 0, 0));
+    }
+
+    [Theory]
+    [InlineData(362)]
+    [InlineData(1920)]
+    [InlineData(1921)]
+    [InlineData(0x20)]
+    public void CreateWindowsPathException_ShouldTurnErrorsDotNetHasNoTypeForIntoIOExceptions(int error)
+    {
+        // Marshal.GetExceptionForHR returns a COMException for these, which a caller handling IOException misses.
+        var exception = NativeFontFileSystem.CreateWindowsPathException(error, @"C:\Fonts\link.ttf");
+
+        Assert.Equal(typeof(IOException), exception.GetType());
+        Assert.Equal(unchecked((int)0x80070000) | error, exception.HResult);
+        Assert.Contains(@"C:\Fonts\link.ttf", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CreateWindowsPathException_ShouldKeepTheTypesDotNetUsesForMissingPathsAndDeniedAccess()
+    {
+        Assert.IsType<FileNotFoundException>(NativeFontFileSystem.CreateWindowsPathException(2, "a"));
+        Assert.IsType<DirectoryNotFoundException>(NativeFontFileSystem.CreateWindowsPathException(3, "a"));
+        Assert.IsType<UnauthorizedAccessException>(NativeFontFileSystem.CreateWindowsPathException(5, "a"));
+    }
+
+    [Fact]
+    public void ToWindowsNativePath_ShouldPrefixOnlyPathsTooLongForWin32()
+    {
+        var limit = @"C:\Fonts\" + new string('a', 238);
+        Assert.Equal(247, limit.Length);
+        Assert.Equal(limit, NativeFontFileSystem.ToWindowsNativePath(limit));
+        Assert.Equal(@"\\?\" + limit + "a", NativeFontFileSystem.ToWindowsNativePath(limit + "a"));
+        var share = @"\\server\share\" + new string('b', 300);
+        Assert.Equal(@"\\?\UNC\server\share\" + new string('b', 300), NativeFontFileSystem.ToWindowsNativePath(share));
+        Assert.Equal(@"\\?\" + limit + "a", NativeFontFileSystem.ToWindowsNativePath(@"\\?\" + limit + "a"));
+        Assert.Equal(@"\\.\" + limit + "a", NativeFontFileSystem.ToWindowsNativePath(@"\\.\" + limit + "a"));
+    }
+
+    [Fact]
+    public void NativeFileOperations_ShouldReachPathsLongerThanTheWin32Limit()
+    {
+        var directory = _root;
+        while (directory.Length < 300)
+        {
+            directory = Path.Join(directory, new string('d', 60));
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(directory)!);
+        Assert.True(NativeFontFileSystem.CreateSingleDirectory(directory));
+        var source = Path.Join(directory, "source.ttf");
+        File.WriteAllBytes(source, [1, 2, 3]);
+        var identity = NativeFontFileSystem.GetPhysicalIdentity(source);
+        Assert.NotNull(identity);
+        Assert.NotNull(NativeFontFileSystem.GetFileSystemIdentity(source));
+
+        var destination = Path.Join(directory, "destination.ttf");
+        NativeFontFileSystem.MoveFileAtomically(source, destination);
+
+        Assert.False(File.Exists(source));
+        Assert.Equal(identity, NativeFontFileSystem.GetPhysicalIdentity(destination));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))

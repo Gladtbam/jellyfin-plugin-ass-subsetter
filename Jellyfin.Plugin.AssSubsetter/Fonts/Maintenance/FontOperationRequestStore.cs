@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
@@ -122,6 +123,25 @@ public sealed class FontOperationRequestStore
         }
 
         return existing;
+    }
+
+    /// <summary>
+    ///     Queues one analysis to catch up with fonts that were just moved, unless an analysis or derived-data rebuild is still
+    ///     waiting to start and will see the change anyway. A running analysis does not count, because it may already have read
+    ///     the files the change touched.
+    /// </summary>
+    /// <param name="idempotencyKey">The unique key for this follow-up.</param>
+    /// <param name="cancellationToken">A token that cancels the lookup or persistence.</param>
+    /// <returns>The queued analysis, or <see langword="null"/> when one was already waiting.</returns>
+    public async Task<OperationRequest?> QueueFollowUpAnalysisAsync(string idempotencyKey, CancellationToken cancellationToken)
+    {
+        var pending = await _repository.LoadPendingOperationKindsAsync(cancellationToken).ConfigureAwait(false);
+        if (pending.Contains(FontOperationKind.Analyze) || pending.Contains(FontOperationKind.RebuildDerivedData))
+        {
+            return null;
+        }
+
+        return await CreateTaskAsync(FontOperationKind.Analyze, idempotencyKey, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Creates an idempotent scheduled task request that intentionally selects no physical files.</summary>

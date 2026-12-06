@@ -589,6 +589,98 @@ public sealed partial class FontMaintenanceTaskTests
     }
 
     [Fact]
+    public async Task Quarantine_ShouldQueueOneAnalysisAfterMovingFonts()
+    {
+        var repository = new InMemoryFontRepository();
+        var analysis = await PublishOneQuarantineCandidateAsync(repository);
+        using var executor = CreateExecutor(
+            repository,
+            quarantine: (request, _, _) => Task.FromResult(Maintenance(44, request.Id) with { Items = [MovedItem(10, QuarantineItemStatus.Quarantined)] }));
+
+        await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Quarantine, 0, new InlineProgress(_ => { }), CancellationToken.None);
+
+        var quarantine = (await repository.GetOperationRequestByIdempotencyKeyAsync("scheduled-quarantine:" + analysis.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), CancellationToken.None))!;
+        var refresh = await repository.GetOperationRequestByIdempotencyKeyAsync("maintenance-refresh:" + quarantine.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), CancellationToken.None);
+        Assert.Equal(FontOperationKind.Analyze, refresh?.Kind);
+        Assert.Equal(OperationRequestStatus.Pending, refresh?.Status);
+    }
+
+    [Theory]
+    [InlineData(true, QuarantineItemStatus.Restored, false)]
+    [InlineData(false, QuarantineItemStatus.Restored, true)]
+    [InlineData(false, QuarantineItemStatus.DestinationOccupied, false)]
+    public async Task Restore_ShouldQueueAnalysisOnlyWhenItRestoredAFontAndNoneIsWaiting(bool analysisPending, QuarantineItemStatus resultStatus, bool expectQueued)
+    {
+        var repository = new InMemoryFontRepository();
+        var requestStore = new FontOperationRequestStore(repository, TimeProvider.System);
+        if (analysisPending)
+        {
+            await requestStore.CreateTaskAsync(FontOperationKind.Analyze, "already-waiting", CancellationToken.None);
+        }
+
+        var restore = await requestStore.CreateAsync(FontOperationKind.Restore, 5, [10], "restore-1", CancellationToken.None);
+        using var executor = CreateExecutor(
+            repository,
+            requestStore,
+            restore: (request, _) => Task.FromResult(Maintenance(51, request.Id, FontOperationKind.Restore) with { Items = [MovedItem(10, resultStatus), MovedItem(11, QuarantineItemStatus.Restored)] }));
+
+        await executor.RestoreQuarantinedFontsAsync(CancellationToken.None);
+
+        var refresh = await repository.GetOperationRequestByIdempotencyKeyAsync("maintenance-refresh:" + restore.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), CancellationToken.None);
+        Assert.Equal(expectQueued, refresh is not null);
+    }
+
+    [Theory]
+    [InlineData(QuarantineItemStatus.FailedIo, false)]
+    [InlineData(QuarantineItemStatus.Restored, true)]
+    public async Task Restore_ShouldNotCountAFontAnEarlierRequestAlreadyRestored(QuarantineItemStatus retriedStatus, bool expectQueued)
+    {
+        var repository = new InMemoryFontRepository();
+        var requestStore = new FontOperationRequestStore(repository, TimeProvider.System);
+        var quarantined = await repository.SaveMaintenanceBatchAsync(
+            Maintenance(0, 1) with { Status = MaintenanceBatchStatus.Partial, Items = [MovedItem(10, QuarantineItemStatus.Restored), MovedItem(11, QuarantineItemStatus.FailedIo)] },
+            CancellationToken.None);
+        var restore = await requestStore.CreateAsync(FontOperationKind.Restore, quarantined.Id, [10, 11], "restore-retry", CancellationToken.None);
+        using var executor = CreateExecutor(
+            repository,
+            requestStore,
+            restore: (request, _) => Task.FromResult(quarantined with { Items = [MovedItem(10, QuarantineItemStatus.Restored), MovedItem(11, retriedStatus)] }));
+
+        await executor.RestoreQuarantinedFontsAsync(CancellationToken.None);
+
+        var refresh = await repository.GetOperationRequestByIdempotencyKeyAsync("maintenance-refresh:" + restore.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), CancellationToken.None);
+        Assert.Equal(expectQueued, refresh is not null);
+    }
+
+    private static QuarantineItemRecord MovedItem(long fileId, QuarantineItemStatus status)
+        => new() { FileId = fileId, SourcePath = "font.ttf", StagingPath = "staging", QuarantinePath = "quarantine", Sha256 = new byte[32], Status = status };
+
+    private static async Task<AnalysisBatch> PublishOneQuarantineCandidateAsync(InMemoryFontRepository repository)
+    {
+        var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        await repository.WriteInventoryAsync(generationId, [File(10, generationId)], CancellationToken.None);
+        return await repository.PublishAnalysisAsync(
+            Analysis(generationId) with
+            {
+                Groups =
+                [
+                    new DuplicateGroupRecord
+                    {
+                        RetainedFaceId = 100,
+                        ReclaimableBytes = 20,
+                        EvidenceJson = "{}",
+                        Members =
+                        [
+                            new DuplicateGroupMemberRecord { FaceId = 100, FileId = 1, Decision = DuplicateGroupMemberDecision.Retained, ScoreJson = "{}", Reason = "retained" },
+                            new DuplicateGroupMemberRecord { FaceId = 101, FileId = 10, Decision = DuplicateGroupMemberDecision.QuarantineCandidate, ScoreJson = "{}", Reason = "duplicate" }
+                        ]
+                    }
+                ]
+            },
+            CancellationToken.None);
+    }
+
+    [Fact]
     public async Task RestoreAndNormalize_ShouldConsumeOnlyExplicitRequests()
     {
         var repository = new InMemoryFontRepository();

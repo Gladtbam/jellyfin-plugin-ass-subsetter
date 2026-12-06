@@ -19,6 +19,18 @@ public sealed class FontMaintenanceCoordinator
     private readonly HashSet<string> _renamedPaths = new(FontPathComparison.Comparer);
     private int _unavailableCount;
 
+    /// <summary>Gets the number of paths with lease state, for tests that check the map does not grow.</summary>
+    internal int TrackedPathCount
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _states.Count;
+            }
+        }
+    }
+
     /// <summary>Checks the memory-only maintenance fence without inspecting a file or waiting for a writer.</summary>
     /// <param name="path">The selected runtime file path.</param>
     /// <returns>True when maintenance has not invalidated the path.</returns>
@@ -58,6 +70,20 @@ public sealed class FontMaintenanceCoordinator
         }
     }
 
+    /// <summary>Replaces every quarantine fence with the set computed for a newly published runtime generation.</summary>
+    /// <param name="paths">The paths the new generation still lists for a font that is no longer at its path.</param>
+    public void ReplaceQuarantineFences(IEnumerable<string> paths)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        string[] normalized = [.. paths.Select(Path.GetFullPath)];
+        lock (_sync)
+        {
+            _unavailablePaths.Clear();
+            _unavailablePaths.UnionWith(normalized);
+            Volatile.Write(ref _unavailableCount, _unavailablePaths.Count + _renamedPaths.Count);
+        }
+    }
+
     private void SetPathAvailable(HashSet<string> unavailable, string path, bool available)
     {
         var normalized = Path.GetFullPath(path);
@@ -81,10 +107,10 @@ public sealed class FontMaintenanceCoordinator
     /// <returns>True when the file is in use.</returns>
     public bool IsInUse(string path)
     {
-        var state = GetState(path);
+        var normalized = Path.GetFullPath(path);
         lock (_sync)
         {
-            return state.ReaderCount != 0 || state.WriterGate.CurrentCount == 0;
+            return _states.TryGetValue(normalized, out var state) && (state.ReaderCount != 0 || state.WriterGate.CurrentCount == 0);
         }
     }
 
@@ -107,37 +133,70 @@ public sealed class FontMaintenanceCoordinator
     {
         ArgumentNullException.ThrowIfNull(face);
         var state = GetState(face.Path);
-        await state.WriterGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        lock (_sync)
+        try
         {
-            state.ReaderCount++;
-            state.WriterGate.Release();
+            await AcquireSharedAsync(state, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            Unreference(state);
+            throw;
         }
 
-        return new FontFileLease(face.Path, face.FaceIndex, () => ReleaseReadAsync(state));
+        return new FontFileLease(face.Path, face.FaceIndex, () =>
+        {
+            ReleaseRead(state);
+            Unreference(state);
+            return ValueTask.CompletedTask;
+        });
     }
 
     /// <summary>Acquires exclusive access after all active readers of every path have completed.</summary>
     /// <param name="paths">The exact physical paths that a maintenance operation will mutate.</param>
     /// <param name="cancellationToken">A token that cancels exclusive acquisition.</param>
     /// <returns>An exclusive lease that reopens the paths to readers when disposed.</returns>
-    public async Task<IAsyncDisposable> AcquireExclusiveAsync(IEnumerable<string> paths, CancellationToken cancellationToken)
+    public Task<IAsyncDisposable> AcquireExclusiveAsync(IEnumerable<string> paths, CancellationToken cancellationToken)
+        => AcquireAsync(paths, [], cancellationToken);
+
+    /// <summary>
+    ///     Acquires exclusive access to the paths a maintenance operation mutates and shared access to the paths it only
+    ///     verifies, so subtitle generation can keep reading a verified file while no other maintenance changes it.
+    /// </summary>
+    /// <param name="exclusivePaths">The exact physical paths that the operation may move, create or delete.</param>
+    /// <param name="sharedPaths">The exact physical paths that the operation reads but never changes. A path in both sets is exclusive.</param>
+    /// <param name="cancellationToken">A token that cancels acquisition.</param>
+    /// <returns>A lease that releases every path when disposed.</returns>
+    public async Task<IAsyncDisposable> AcquireAsync(IEnumerable<string> exclusivePaths, IEnumerable<string> sharedPaths, CancellationToken cancellationToken)
     {
-        PathState[] states =
-        [
-            .. paths
-                .Select(path => (Path: Path.GetFullPath(path), State: GetState(path)))
-                .DistinctBy(item => item.Path, FontPathComparison.Comparer)
-                .OrderBy(item => item.Path, FontPathComparison.Comparer)
-                .Select(item => item.State)
-        ];
-        var acquired = new List<PathState>(states.Length);
+        ArgumentNullException.ThrowIfNull(exclusivePaths);
+        ArgumentNullException.ThrowIfNull(sharedPaths);
+        var requested = new Dictionary<string, bool>(FontPathComparison.Comparer);
+        foreach (var path in sharedPaths)
+        {
+            requested.TryAdd(Path.GetFullPath(path), false);
+        }
+
+        foreach (var path in exclusivePaths)
+        {
+            requested[Path.GetFullPath(path)] = true;
+        }
+
+        // Every holder takes its paths in this one order, so holding earlier paths while waiting for a later one cannot deadlock.
+        (PathState State, bool Exclusive)[] states = [.. requested.OrderBy(pair => pair.Key, FontPathComparison.Comparer).Select(pair => (GetState(pair.Key), pair.Value))];
+        var acquired = new List<(PathState State, bool Exclusive)>(states.Length);
         try
         {
-            foreach (var state in states)
+            foreach (var (state, exclusive) in states)
             {
+                if (!exclusive)
+                {
+                    await AcquireSharedAsync(state, cancellationToken).ConfigureAwait(false);
+                    acquired.Add((state, false));
+                    continue;
+                }
+
                 await state.WriterGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-                acquired.Add(state);
+                acquired.Add((state, true));
                 Task readersDrained;
                 lock (_sync)
                 {
@@ -147,19 +206,48 @@ public sealed class FontMaintenanceCoordinator
                 await readersDrained.WaitAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            return new ExclusiveLease(acquired);
+            return new MaintenanceLease(this, states, acquired);
         }
         catch
         {
-            foreach (var state in acquired)
-            {
-                state.WriterGate.Release();
-            }
-
+            Release(states, acquired);
             throw;
         }
     }
 
+    private async Task AcquireSharedAsync(PathState state, CancellationToken cancellationToken)
+    {
+        await state.WriterGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        lock (_sync)
+        {
+            state.ReaderCount++;
+            state.WriterGate.Release();
+        }
+    }
+
+    private void Release(IReadOnlyList<(PathState State, bool Exclusive)> referenced, IReadOnlyList<(PathState State, bool Exclusive)> acquired)
+    {
+        for (var index = acquired.Count - 1; index >= 0; index--)
+        {
+            var (state, exclusive) = acquired[index];
+            if (exclusive)
+            {
+                state.WriterGate.Release();
+            }
+            else
+            {
+                ReleaseRead(state);
+            }
+        }
+
+        foreach (var (state, _) in referenced)
+        {
+            Unreference(state);
+        }
+    }
+
+    // An entry lives only while a lease or a waiting caller references it, so the map does not grow with every path
+    // ever read. The reference is taken under the lock, so no caller can wait on an entry that was already removed.
     private PathState GetState(string path)
     {
         var normalized = Path.GetFullPath(path);
@@ -167,15 +255,27 @@ public sealed class FontMaintenanceCoordinator
         {
             if (!_states.TryGetValue(normalized, out var state))
             {
-                state = new PathState();
+                state = new PathState(normalized);
                 _states.Add(normalized, state);
             }
 
+            state.References++;
             return state;
         }
     }
 
-    private ValueTask ReleaseReadAsync(PathState state)
+    private void Unreference(PathState state)
+    {
+        lock (_sync)
+        {
+            if (--state.References == 0 && state.ReaderCount == 0)
+            {
+                _states.Remove(state.Path);
+            }
+        }
+    }
+
+    private void ReleaseRead(PathState state)
     {
         lock (_sync)
         {
@@ -186,34 +286,35 @@ public sealed class FontMaintenanceCoordinator
                 state.ReadersDrained = NewSignal();
             }
         }
-
-        return ValueTask.CompletedTask;
     }
 
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    private sealed class PathState
+    private sealed class PathState(string path)
     {
+        public string Path { get; } = path;
+
         public SemaphoreSlim WriterGate { get; } = new(1, 1);
 
         public int ReaderCount { get; set; }
 
+        public int References { get; set; }
+
         public TaskCompletionSource ReadersDrained { get; set; } = NewSignal();
     }
 
-    private sealed class ExclusiveLease(IReadOnlyList<PathState> states) : IAsyncDisposable
+    private sealed class MaintenanceLease(
+        FontMaintenanceCoordinator owner,
+        IReadOnlyList<(PathState State, bool Exclusive)> referenced,
+        IReadOnlyList<(PathState State, bool Exclusive)> acquired) : IAsyncDisposable
     {
-        private IReadOnlyList<PathState>? _states = states;
+        private int _released;
 
         public ValueTask DisposeAsync()
         {
-            var statesToRelease = Interlocked.Exchange(ref _states, null);
-            if (statesToRelease is not null)
+            if (Interlocked.Exchange(ref _released, 1) == 0)
             {
-                for (var index = statesToRelease.Count - 1; index >= 0; index--)
-                {
-                    statesToRelease[index].WriterGate.Release();
-                }
+                owner.Release(referenced, acquired);
             }
 
             return ValueTask.CompletedTask;

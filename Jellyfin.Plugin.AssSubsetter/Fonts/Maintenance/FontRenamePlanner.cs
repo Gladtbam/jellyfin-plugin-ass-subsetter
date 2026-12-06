@@ -240,7 +240,7 @@ public sealed class FontRenamePlanner
             var knownOther = knownPaths.TryGetValue(candidate, out var owners) && owners.Any(id => id != item.File.Id);
             var reason = (File.Exists(candidate) || Directory.Exists(candidate) || knownOther) && !self
                 ? "target-occupied"
-                : string.Equals(item.File.Path, candidate, StringComparison.Ordinal) ? "already-normalized" : null;
+                : IsAlreadyNormalized(item.File.Path, candidate, directories.IsCaseInsensitive(candidate)) ? "already-normalized" : null;
             items[assignment.Key] = item with
             {
                 NewPath = candidate,
@@ -252,6 +252,21 @@ public sealed class FontRenamePlanner
         cancellationToken.ThrowIfCancellationRequested();
         return new FontRenameSnapshot(generationId, analysisBatchId, rules, rules.GetFingerprint(), [.. items.Values.OrderBy(item => item.File.Id)]);
     }
+
+    /// <summary>
+    ///     Reports whether a file already has its generated name. On a case-insensitive volume a folder whose name differs
+    ///     from the generated one only in case is the same folder, and moving the file cannot change that folder's case, so
+    ///     only the file name itself has to match exactly.
+    /// </summary>
+    /// <param name="path">The file's current path.</param>
+    /// <param name="candidate">The generated path.</param>
+    /// <param name="ignoreCase">Whether the volume matches names without regard to case.</param>
+    /// <returns><see langword="true"/> when renaming would change nothing.</returns>
+    internal static bool IsAlreadyNormalized(string path, string candidate, bool ignoreCase)
+        => string.Equals(path, candidate, StringComparison.Ordinal)
+            || (ignoreCase
+                && string.Equals(path, candidate, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(Path.GetFileName(path), Path.GetFileName(candidate), StringComparison.Ordinal));
 
     private static int GetBudget(string parent) => 240 - Encoding.UTF8.GetByteCount(parent) - 1;
 

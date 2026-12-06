@@ -18,6 +18,11 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Api;
 public sealed class FontManagementQuery
 {
     private static readonly string[] _technologies = ["TrueType", "OpenType", "OpenType CFF", "OpenType CFF2"];
+    private static readonly QuarantineItemStatus[] _inFlightQuarantineStatuses =
+    [
+        QuarantineItemStatus.Pending, QuarantineItemStatus.Staged, QuarantineItemStatus.Promoted, QuarantineItemStatus.Cancelled
+    ];
+
     private readonly IFontManagementReader _repository;
     private readonly Func<FontDirectoryPolicyResolver>? _policy;
 
@@ -89,23 +94,6 @@ public sealed class FontManagementQuery
         return new PagedResult<AnalysisBatchDto>(items, normalizedPage, normalizedSize, result.TotalCount);
     }
 
-    /// <summary>Loads safe pageable direct duplicate groups from one persisted analysis report.</summary>
-    /// <param name="query">The validated pageable group query.</param>
-    /// <param name="cancellationToken">A token that cancels repository reads.</param>
-    /// <returns>The bounded group page.</returns>
-    /// <exception cref="ArgumentException">Thrown when a supplied filter or sort is not allowlisted.</exception>
-    public async Task<PagedResult<FontGroupDto>> GetGroupsAsync(FontGroupQuery query, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(query);
-        (var page, var pageSize) = NormalizePage(query.Page, query.PageSize);
-        var decision = ParseDecision(query.Decision);
-        var sort = NormalizeSort(query.Sort);
-        var offset = ((long)page - 1) * pageSize;
-        var result = await _repository.LoadDuplicateGroupPageAsync(
-            query.AnalysisBatchId, offset, pageSize, decision, sort == "reclaimableBytes", cancellationToken).ConfigureAwait(false);
-        return new PagedResult<FontGroupDto>([.. result.Items.Select(ToDto)], page, pageSize, result.TotalCount);
-    }
-
     /// <summary>Loads pageable relationship and unclassifiable-state rows with safe allowlisted filters.</summary>
     /// <param name="query">The validated pageable report query.</param>
     /// <param name="cancellationToken">A token that cancels repository reads.</param>
@@ -157,7 +145,7 @@ public sealed class FontManagementQuery
         };
         if (filters.Directory is { } directory)
         {
-            filtered = filtered.Where(row => row.Item.Directories.Any(candidate => FontPathComparison.Comparer.Equals(NormalizeDirectory(candidate), directory)));
+            filtered = filtered.Where(row => row.Directories.Any(candidate => FontPathComparison.Comparer.Equals(candidate, directory)));
         }
 
         if (filters.Technology is { } technology)
@@ -268,6 +256,7 @@ public sealed class FontManagementQuery
                 .ThenByDescending(row => row.Item.Replacement?.ReclaimableBytes ?? 0)
                 .ThenBy(row => row.Item.Replacement?.GroupId ?? row.Item.RelationId ?? long.MaxValue)
                 .ThenBy(row => row.Item.FileIds.Count == 0 ? 0 : row.Item.FileIds[0])
+                .Select(row => row with { Directories = [.. row.Item.Directories.Select(NormalizeStoredDirectory)] })
         ];
         return new ReportRows(faces, membersByFace, ordered);
     }
@@ -313,20 +302,6 @@ public sealed class FontManagementQuery
         return new FontGroupDetailDto(groupDto with { Members = members }, pairs, constraints, skipReasons);
     }
 
-    /// <summary>Loads pageable durable maintenance batches.</summary>
-    /// <param name="page">The requested one-based page.</param>
-    /// <param name="pageSize">The requested page size.</param>
-    /// <param name="kinds">The optional allowlisted persisted operation kinds to include.</param>
-    /// <param name="cancellationToken">A token that cancels the repository read.</param>
-    /// <returns>The bounded maintenance-batch page.</returns>
-    public async Task<PagedResult<MaintenanceBatchDto>> GetMaintenanceBatchesAsync(int page, int pageSize, IReadOnlySet<FontOperationKind>? kinds, CancellationToken cancellationToken)
-    {
-        (var normalizedPage, var normalizedSize) = NormalizePage(page, pageSize);
-        var offset = checked(((long)normalizedPage - 1) * normalizedSize);
-        var result = await _repository.LoadMaintenanceBatchSummaryPageAsync(offset, normalizedSize, kinds, cancellationToken).ConfigureAwait(false);
-        return new PagedResult<MaintenanceBatchDto>([.. result.Items.Select(ToDto)], normalizedPage, normalizedSize, result.TotalCount);
-    }
-
     /// <summary>Loads the latest active quarantine state for each source path across batches.</summary>
     /// <param name="page">The requested one-based page.</param>
     /// <param name="pageSize">The requested page size.</param>
@@ -335,29 +310,26 @@ public sealed class FontManagementQuery
     /// <returns>The bounded quarantine item page.</returns>
     public async Task<PagedResult<QuarantineItemDto>> GetQuarantineItemsPageAsync(int page, int pageSize, string status, CancellationToken cancellationToken)
     {
-        HashSet<QuarantineItemStatus> statuses = status?.Trim().ToLowerInvariant() switch
+        var group = status?.Trim().ToLowerInvariant();
+        HashSet<QuarantineItemStatus> statuses = group switch
         {
-            "pending" => [QuarantineItemStatus.Pending, QuarantineItemStatus.Staged, QuarantineItemStatus.Promoted, QuarantineItemStatus.Cancelled],
+            "pending" => [.. _inFlightQuarantineStatuses],
             "quarantined" => [QuarantineItemStatus.Quarantined, QuarantineItemStatus.Restoring],
             "failed" => [QuarantineItemStatus.EvidenceDrift, QuarantineItemStatus.ReplacementMissing, QuarantineItemStatus.DestinationOccupied, QuarantineItemStatus.FailedVerification, QuarantineItemStatus.FailedIo],
             _ => throw new ArgumentException("The quarantine status must be pending, quarantined, or failed.", nameof(status))
         };
         (var normalizedPage, var normalizedSize) = NormalizePage(page, pageSize);
         var offset = checked(((long)normalizedPage - 1) * normalizedSize);
-        var result = await _repository.LoadQuarantineItemPageAsync(offset, normalizedSize, statuses, cancellationToken).ConfigureAwait(false);
-        return new PagedResult<QuarantineItemDto>([.. result.Items.Select(ToDto)], normalizedPage, normalizedSize, result.TotalCount);
-    }
-
-    /// <summary>Loads persisted quarantine items for one durable maintenance batch.</summary>
-    /// <param name="batchId">The persisted maintenance batch identifier.</param>
-    /// <param name="cancellationToken">A token that cancels the repository read.</param>
-    /// <returns>The safe item list, or <see langword="null"/> when absent.</returns>
-    public async Task<IReadOnlyList<QuarantineItemDto>?> GetQuarantineItemsAsync(long batchId, CancellationToken cancellationToken)
-    {
-        var batch = await _repository.GetMaintenanceBatchAsync(batchId, cancellationToken).ConfigureAwait(false);
-        return batch is not { Kind: FontOperationKind.Quarantine }
-            ? null
-            : batch.Items.Select(item => ToDto(item with { MaintenanceBatchId = batch.Id })).ToArray();
+        // Pending lists only work a pending or running request will still carry on. An item whose request ended before it
+        // finished is stopped: it is listed with the failures, since its source font is still in its folder and may be
+        // selected again.
+        var failed = group == "failed";
+        var result = await _repository.LoadQuarantineItemPageAsync(offset, normalizedSize, statuses, failed, cancellationToken).ConfigureAwait(false);
+        return new PagedResult<QuarantineItemDto>(
+            [.. result.Items.Select(item => ToDto(item) with { Stopped = failed && _inFlightQuarantineStatuses.Contains(item.Status) })],
+            normalizedPage,
+            normalizedSize,
+            result.TotalCount);
     }
 
     /// <summary>Loads a safe operation request status by persisted identifier.</summary>
@@ -370,23 +342,24 @@ public sealed class FontManagementQuery
         return request is null ? null : ToDto(request);
     }
 
-    /// <summary>Loads safe database health diagnostics.</summary>
-    /// <param name="cancellationToken">A token that cancels the diagnostic query.</param>
-    /// <returns>The safe health snapshot.</returns>
-    public async Task<DatabaseHealthDto> GetDatabaseHealthAsync(CancellationToken cancellationToken)
+    /// <summary>Loads the newest pending or running operations, so a page can show work it did not start.</summary>
+    /// <param name="maximumCount">The requested maximum count, clamped to 1 through <see cref="FontPageLimits.MaximumPageSize"/>.</param>
+    /// <param name="cancellationToken">A token that cancels the repository read.</param>
+    /// <returns>The active operations, newest first.</returns>
+    public async Task<IReadOnlyList<OperationRequestDto>> GetActiveOperationsAsync(int maximumCount, CancellationToken cancellationToken)
     {
-        var health = await _repository.GetDatabaseHealthAsync(cancellationToken).ConfigureAwait(false);
-        return ToDto(health);
+        var requests = await _repository.LoadActiveOperationRequestsAsync(null, Math.Clamp(maximumCount, 1, FontPageLimits.MaximumPageSize), cancellationToken).ConfigureAwait(false);
+        return [.. requests.Select(ToDto)];
     }
 
-    /// <summary>Loads bounded persisted performance samples.</summary>
-    /// <param name="maximumCount">The requested maximum sample count.</param>
-    /// <param name="cancellationToken">A token that cancels the repository read.</param>
-    /// <returns>The bounded samples.</returns>
-    public async Task<IReadOnlyList<PerformanceSampleDto>> GetPerformanceSamplesAsync(int maximumCount, CancellationToken cancellationToken)
+    /// <summary>Explains why a saved analysis can or cannot authorize current work.</summary>
+    /// <param name="batch">Saved report summary.</param>
+    /// <param name="cancellationToken">Cancels current input reads.</param>
+    /// <returns>The report with explicit stale reasons.</returns>
+    public Task<AnalysisBatchDto> GetAnalysisStateAsync(AnalysisBatchSummary batch, CancellationToken cancellationToken)
     {
-        var samples = await _repository.LoadRecentPerformanceSamplesAsync(Math.Clamp(maximumCount, 1, FontPageLimits.MaximumPageSize), cancellationToken).ConfigureAwait(false);
-        return [.. samples.Select(ToDto)];
+        ArgumentNullException.ThrowIfNull(batch);
+        return GetAnalysisStateAsync(ToDto(batch), batch.EvidenceVersion, cancellationToken);
     }
 
     /// <summary>Explains why a saved analysis can or cannot authorize current work.</summary>
@@ -446,7 +419,10 @@ public sealed class FontManagementQuery
         return batch with { IsCurrent = reasons.Count == 0, StaleReasons = reasons };
     }
 
-    internal static QuarantineItemDto ToDto(QuarantineItemRecord item) => new(item.Id, item.MaintenanceBatchId, item.FileId, item.Status, item.SourcePath, item.QuarantinePath, item.QuarantinedUtc, item.ExpiresUtc, item.RestoredUtc, item.Error);
+    internal static QuarantineItemDto ToDto(QuarantineItemRecord item) => new(item.Id, item.MaintenanceBatchId, item.FileId, item.Status, item.SourcePath, item.QuarantinePath, item.QuarantinedUtc, item.ExpiresUtc, item.RestoredUtc, item.Error)
+    {
+        CanRestore = QuarantineRestoreRule.CanRestore(item, File.Exists)
+    };
 
     private static FontScanOutcomeDto? ReadScanResult(OperationRequest? request)
         {
@@ -461,10 +437,6 @@ public sealed class FontManagementQuery
     internal static AnalysisBatchDto ToDto(AnalysisBatch batch) => new(batch.Id, batch.GenerationId, batch.Status, batch.StartedUtc, batch.CompletedUtc, batch.CandidateCount, batch.ComparisonCount, batch.ReclaimableBytes, batch.Groups.Count);
 
     private static AnalysisBatchDto ToDto(AnalysisBatchSummary batch) => new(batch.Id, batch.GenerationId, batch.Status, batch.StartedUtc, batch.CompletedUtc, batch.CandidateCount, batch.ComparisonCount, batch.ReclaimableBytes, batch.GroupCount);
-
-    internal static MaintenanceBatchDto ToDto(MaintenanceBatch batch) => new(batch.Id, batch.OperationRequestId, batch.Kind, batch.Status, batch.StartedUtc, batch.CompletedUtc, batch.Items.Count + batch.RenameItems.Count);
-
-    private static MaintenanceBatchDto ToDto(MaintenanceBatchSummary batch) => new(batch.Id, batch.OperationRequestId, batch.Kind, batch.Status, batch.StartedUtc, batch.CompletedUtc, batch.ItemCount);
 
     internal static DatabaseHealthDto ToDto(FontDatabaseHealth health) => new(health.SchemaVersion, health.JournalMode, health.Size, health.PublishedGenerationId, health.CheckedUtc, health.RecoveredCorruptDatabasePath);
 
@@ -514,23 +486,6 @@ public sealed class FontManagementQuery
         return new PagedResult<T>(selected, page, pageSize, items.Count);
     }
 
-    private static DuplicateGroupMemberDecision? ParseDecision(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            return null;
-        }
-
-        return value switch
-        {
-            "retained" => DuplicateGroupMemberDecision.Retained,
-            "quarantineCandidate" => DuplicateGroupMemberDecision.QuarantineCandidate,
-            _ => throw new ArgumentException("The group decision filter is not supported.", nameof(value))
-        };
-    }
-
-    private static string NormalizeSort(string? value) => string.IsNullOrWhiteSpace(value) || value == "id" ? "id" : value == "reclaimableBytes" ? value : throw new ArgumentException("The group sort field is not supported.", nameof(value));
-
     private static T? ParseNamedEnum<T>(string? value, string filterName)
         where T : struct, Enum
     {
@@ -568,6 +523,19 @@ public sealed class FontManagementQuery
         return trimmed.Length <= 4096 && trimmed.IndexOf('\0', StringComparison.Ordinal) < 0
             ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(trimmed))
             : throw new ArgumentException("The directory filter is not supported.", nameof(value));
+    }
+
+    // Normalizes once per report what the directory filter compares, and never fails on a stored path it cannot normalize.
+    private static string NormalizeStoredDirectory(string value)
+    {
+        try
+        {
+            return NormalizeDirectory(value) ?? string.Empty;
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or IOException)
+        {
+            return value;
+        }
     }
 
     private static string? NormalizeTechnology(string? value)
@@ -689,7 +657,7 @@ public sealed class FontManagementQuery
             face.IsItalic,
             face.NameRecords.FirstOrDefault(name => name.NameId == 6)?.Value,
             face.Version,
-            Convert.ToHexString(face.StrictFingerprint.Span));
+            Convert.ToHexStringLower(face.StrictFingerprint.Span));
 
     private static string? ReadString(JsonElement root, string name)
         => root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
@@ -749,7 +717,10 @@ public sealed class FontManagementQuery
 
     private readonly record struct ReportFilters(FontRelationshipKind? Relationship, UnclassifiableFilter Unclassifiable, FontReportAction? Action, string? Directory, string? Technology);
 
-    private readonly record struct ReportRow(FontReportItemDto Item, FontReportRelation? Relation = null, FontReportFile? UnclassifiableFile = null);
+    private readonly record struct ReportRow(FontReportItemDto Item, FontReportRelation? Relation = null, FontReportFile? UnclassifiableFile = null)
+    {
+        public IReadOnlyList<string> Directories { get; init; } = [];
+    }
 
     private readonly record struct PairFace(long FileId, string Path, int FileFaceCount, FontFaceRecord Face);
 

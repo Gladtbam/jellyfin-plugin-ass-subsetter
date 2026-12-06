@@ -12,8 +12,12 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 /// <summary>Orchestrates bounded direct comparison, retention selection, immutable persistence, and report pruning.</summary>
 public sealed class FontDuplicateAnalyzer
 {
-    internal const int CurrentEvidenceVersion = 3;
+    // Version 4 compares names role by role and accepts exact copies that only load; analyses from older versions can no
+    // longer authorize quarantine. Manifests written under older versions stay readable, see
+    // QuarantineManifest.OldestSupportedEvidenceVersion.
+    internal const int CurrentEvidenceVersion = 4;
     private const int MaxDeepFilesPerBatch = 64;
+    private const int FilesPerComponentBlock = MaxDeepFilesPerBatch / 2;
     private static readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web);
     private readonly IFontAnalysisEvidenceSource _evidenceSource;
     private readonly FontRelationshipClassifier _classifier;
@@ -53,57 +57,77 @@ public sealed class FontDuplicateAnalyzer
         progress?.Report(5);
         var policy = snapshot.Policy;
         var relations = new FontRelationRecord[candidates.Pairs.Count];
-        if (_evidenceSource is IFontDeepAnalysisEvidenceSource deepSource && candidates.Pairs.Count > 0)
+
+        // With a deep source the snapshot holds only scanned records; a Face is inspected once a deep load proves it.
+        var deepSource = _evidenceSource as IFontDeepAnalysisEvidenceSource;
+        HashSet<long>? inspectedFaces = deepSource is null ? null : [];
+        if (deepSource is not null && candidates.Pairs.Count > 0)
         {
             var files = policy.Files.ToDictionary(file => file.FileId);
             var completedPairs = 0;
             foreach ((var fileIds, var pairIndexes) in BuildCandidateBatches(candidates.Pairs, faces))
             {
                 cancellationToken.ThrowIfCancellationRequested();
+
+                // Verified glyph IDs decide every relationship that can authorize a replacement. Rendered glyph
+                // fingerprints are loaded afterwards, only for the pairs whose report-only relationship needs them.
+                var deep = await deepSource.LoadFilesAsync(
+                    generationId,
+                    fileIds,
+                    new HashSet<long>(),
+                    cancellationToken).ConfigureAwait(false);
+                Apply(deep);
+                var fingerprintPairs = new List<int>();
                 var glyphFaceIds = new HashSet<long>();
                 foreach (var index in pairIndexes)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var pair = candidates.Pairs[index];
-                    if (FontRelationshipClassifier.ExactMatch(faces[pair.LeftFaceId], faces[pair.RightFaceId]) is null)
+                    var result = _classifier.Classify(faces[pair.LeftFaceId], faces[pair.RightFaceId]);
+                    relations[index] = ToRelation(pair, result, faces[pair.LeftFaceId], faces[pair.RightFaceId]);
+                    if (result.Kind == FontRelationshipKind.Unclassifiable
+                        && result.EvidenceKeys.Contains("glyphs.incomplete", StringComparer.Ordinal)
+                        && (faces[pair.LeftFaceId].IsMappingOnlyEvidence || faces[pair.RightFaceId].IsMappingOnlyEvidence))
                     {
+                        fingerprintPairs.Add(index);
                         glyphFaceIds.Add(pair.LeftFaceId);
                         glyphFaceIds.Add(pair.RightFaceId);
                     }
                 }
 
-                var deep = await deepSource.LoadFilesAsync(
-                    generationId,
-                    fileIds,
-                    glyphFaceIds,
-                    cancellationToken).ConfigureAwait(false);
-                foreach (var face in deep.Faces)
+                if (fingerprintPairs.Count > 0)
                 {
-                    faces[face.FaceId] = face;
-                }
-
-                foreach (var file in deep.Files)
-                {
-                    files[file.FileId] = file;
-                }
-
-                foreach (var index in pairIndexes)
-                {
-                    var pair = candidates.Pairs[index];
-                    var result = _classifier.Classify(faces[pair.LeftFaceId], faces[pair.RightFaceId]);
-                    relations[index] = ToRelation(pair, result, faces[pair.LeftFaceId], faces[pair.RightFaceId]);
+                    long[] fingerprintFiles =
+                    [
+                        .. fingerprintPairs
+                            .SelectMany(index => new[] { faces[candidates.Pairs[index].LeftFaceId].FileId, faces[candidates.Pairs[index].RightFaceId].FileId })
+                            .Distinct()
+                            .Order()
+                    ];
+                    Apply(await deepSource.LoadFilesAsync(generationId, fingerprintFiles, glyphFaceIds, cancellationToken).ConfigureAwait(false));
+                    foreach (var index in fingerprintPairs)
+                    {
+                        var pair = candidates.Pairs[index];
+                        var result = _classifier.Classify(faces[pair.LeftFaceId], faces[pair.RightFaceId]);
+                        relations[index] = ToRelation(pair, result, faces[pair.LeftFaceId], faces[pair.RightFaceId]);
+                    }
                 }
 
                 // Retain only the small fields needed for final scores; glyph evidence belongs to this group.
-                foreach (var face in deep.Faces)
+                foreach (var fileId in fileIds)
                 {
-                    faces[face.FaceId] = face with
+                    foreach (var face in files[fileId].Faces)
                     {
-                        CharacterFingerprints = new Dictionary<uint, ReadOnlyMemory<byte>>(),
-                        VariationFingerprints = new Dictionary<ulong, ReadOnlyMemory<byte>>(),
-                        UnicodeCoverage = [],
-                        VariationSelectors = new HashSet<uint>()
-                    };
+                        faces[face.FaceId] = faces[face.FaceId] with
+                        {
+                            CharacterFingerprints = new Dictionary<uint, ReadOnlyMemory<byte>>(),
+                            VariationFingerprints = new Dictionary<ulong, ReadOnlyMemory<byte>>(),
+                            GlyphMap = ReadOnlyMemory<byte>.Empty,
+                            VariationGlyphs = new Dictionary<ulong, ushort>(),
+                            UnicodeCoverage = [],
+                            VariationSelectors = new HashSet<uint>()
+                        };
+                    }
                 }
 
                 completedPairs += pairIndexes.Length;
@@ -111,6 +135,28 @@ public sealed class FontDuplicateAnalyzer
             }
 
             policy = new DirectoryPolicySnapshot([.. files.Values.OrderBy(file => file.FileId)]);
+
+            void Apply(FontDeepAnalysisEvidence deep)
+            {
+                foreach (var face in deep.Faces)
+                {
+                    if (face.IsClassifiable)
+                    {
+                        inspectedFaces!.Add(face.FaceId);
+                    }
+
+                    faces[face.FaceId] = face with
+                    {
+                        ScannedRuntimePreferred = faces[face.FaceId].ScannedRuntimePreferred,
+                        ScannedRetentionScore = faces[face.FaceId].ScannedRetentionScore
+                    };
+                }
+
+                foreach (var file in deep.Files)
+                {
+                    files[file.FileId] = file;
+                }
+            }
         }
         else
         {
@@ -129,7 +175,7 @@ public sealed class FontDuplicateAnalyzer
         var retention = _retentionSelector.Select(relations, policy);
         var groups = BuildGroups(retention, policy);
         progress?.Report(95);
-        var faceScores = BuildFaceScores(faces, policy);
+        var faceScores = BuildFaceScores(faces, policy, relations, inspectedFaces);
         var classCounts = relations
             .GroupBy(relation => relation.RelationshipKind.ToString())
             .OrderBy(group => group.Key, StringComparer.Ordinal)
@@ -229,6 +275,36 @@ public sealed class FontDuplicateAnalyzer
         var batchPairs = new List<int>();
         foreach ((var fileIds, var pairIndexes) in components)
         {
+            if (fileIds.Length > MaxDeepFilesPerBatch)
+            {
+                // A component too large for one load is cut into blocks of files; each pair is classified in the
+                // load holding the two blocks of its files. Pairs only compare their own two Faces, so the
+                // relationships are the same as with the whole component in memory.
+                var blockOf = new Dictionary<long, int>();
+                for (var position = 0; position < fileIds.Length; position++)
+                {
+                    blockOf[fileIds[position]] = position / FilesPerComponentBlock;
+                }
+
+                foreach (var blockPair in pairIndexes
+                    .GroupBy(index =>
+                    {
+                        var leftBlock = blockOf[faces[pairs[index].LeftFaceId].FileId];
+                        var rightBlock = blockOf[faces[pairs[index].RightFaceId].FileId];
+                        return (Math.Min(leftBlock, rightBlock), Math.Max(leftBlock, rightBlock));
+                    })
+                    .OrderBy(group => group.Key))
+                {
+                    long[] blockFiles =
+                    [
+                        .. fileIds.Where(fileId => blockOf[fileId] == blockPair.Key.Item1 || blockOf[fileId] == blockPair.Key.Item2)
+                    ];
+                    batches.Add((blockFiles, [.. blockPair]));
+                }
+
+                continue;
+            }
+
             if (batchFiles.Count > 0 && batchFiles.Count + fileIds.Length > MaxDeepFilesPerBatch)
             {
                 batches.Add(([.. batchFiles.Order()], [.. batchPairs]));
@@ -296,30 +372,43 @@ public sealed class FontDuplicateAnalyzer
         return leftHas == rightHas && (!leftHas || leftHash.Span.SequenceEqual(rightHash.Span));
     }
 
-    private static FontFaceAnalysisRecord[] BuildFaceScores(IReadOnlyDictionary<long, FontFaceEvidence> faces, DirectoryPolicySnapshot policy)
+    private static FontFaceAnalysisRecord[] BuildFaceScores(
+        IReadOnlyDictionary<long, FontFaceEvidence> faces,
+        DirectoryPolicySnapshot policy,
+        IReadOnlyList<FontRelationRecord> relations,
+        IReadOnlySet<long>? inspectedFaces)
     {
-        var scores = FontRetentionSelector.ScoreFaces(policy);
-        var directoryPolicies = policy.Files
-            .SelectMany(file => file.Faces.Select(face => (face.FaceId, file.DirectoryPolicy)))
-            .ToDictionary(pair => pair.FaceId, pair => pair.DirectoryPolicy);
-        var best = faces.Values.GroupBy(RuntimeIdentity, StringComparer.Ordinal)
+        var scores = FontRetentionSelector.ScoreFaces(policy, relations);
+        var retentionFaces = policy.Files
+            .SelectMany(file => file.Faces.Select(face => (Face: face, file.DirectoryPolicy)))
+            .ToDictionary(pair => pair.Face.FaceId);
+
+        // A Face this analysis never inspected (no candidate pair, or its file changed) keeps what the scan recorded.
+        // Inspected Faces are scored from their verified quality, and only those that load compete for preference.
+        bool Inspected(FontFaceEvidence face)
+            => face.IsClassifiable && (inspectedFaces is null || inspectedFaces.Contains(face.FaceId));
+        bool Eligible(FontFaceEvidence face) => Inspected(face) && (face.IsLoadVerified || face.IsFunctionallyVerified);
+        var best = faces.Values.Where(Eligible).GroupBy(RuntimeIdentity, StringComparer.Ordinal)
             .ToDictionary(
                 group => group.Key,
-                group => group.Max(face => FontRetentionSelector.Rank(scores[face.FaceId], directoryPolicies[face.FaceId])),
+                group => group.Max(face => FontRetentionSelector.Rank(scores[face.FaceId], retentionFaces[face.FaceId].DirectoryPolicy)),
                 StringComparer.Ordinal);
+        var unscored = JsonSerializer.Serialize(new RetentionScore(0, 0, 0, 0, 0, new Dictionary<string, int>()), _jsonOptions);
         return
         [
             .. policy.Files.SelectMany(file => file.Faces.Select(face =>
             {
                 var evidence = faces[face.FaceId];
+                var inspected = Inspected(evidence);
                 return new FontFaceAnalysisRecord
                 {
                     FaceId = face.FaceId,
                     FileId = file.FileId,
-                    RetentionScore = scores[face.FaceId].Total,
-                    IsRuntimePreferred = (evidence.IsDeepEvidenceComplete || evidence.IsMappingOnlyEvidence)
-                        && FontRetentionSelector.Rank(scores[face.FaceId], file.DirectoryPolicy) == best[RuntimeIdentity(evidence)],
-                    ScoreJson = JsonSerializer.Serialize(scores[face.FaceId], _jsonOptions),
+                    RetentionScore = inspected ? scores[face.FaceId].Total : evidence.ScannedRetentionScore,
+                    IsRuntimePreferred = inspected
+                        ? Eligible(evidence) && FontRetentionSelector.Rank(scores[face.FaceId], file.DirectoryPolicy) == best[RuntimeIdentity(evidence)]
+                        : evidence.ScannedRuntimePreferred,
+                    ScoreJson = inspected ? JsonSerializer.Serialize(scores[face.FaceId], _jsonOptions) : unscored,
                     VerificationJson = JsonSerializer.Serialize(face.Quality.Verification, _jsonOptions)
                 };
             })).OrderBy(face => face.FaceId)

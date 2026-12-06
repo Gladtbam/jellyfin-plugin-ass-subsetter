@@ -235,9 +235,10 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
                     .Where(pair => pair.Key is "skia" or "harfbuzz" or "freetype" or "libass" && pair.Value != FontVerificationStatus.Passed)
             ];
             Assert.NotEmpty(blocked); // The generated fixture has no renderable outlines for libass.
-            Assert.False(face.IsClassifiable);
+            Assert.True(face.IsClassifiable); // Re-hashed and parsed: enough to be the removed copy of exact content.
+            Assert.False(face.IsFunctionallyVerified);
             Assert.False(face.IsDeepEvidenceComplete);
-            Assert.False(deep.Files[0].Faces[0].IsClassifiable);
+            Assert.True(deep.Files[0].Faces[0].IsClassifiable);
             foreach ((var check, var status) in blocked)
             {
                 Assert.Contains(check, face.ClassificationError, StringComparison.Ordinal);
@@ -250,20 +251,26 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
         }
     }
 
+    // The strict gate (non-identical relationships) needs every native verifier and capability check; the load gate
+    // (the kept copy of exact content) needs Skia and HarfBuzz and no Failed check.
     [Theory]
-    [InlineData("skia", FontVerificationStatus.Unknown, false)]
-    [InlineData("harfbuzz", FontVerificationStatus.Failed, false)]
-    [InlineData("freetype", FontVerificationStatus.Unknown, false)]
-    [InlineData("libass", FontVerificationStatus.Failed, false)]
-    [InlineData("libass", FontVerificationStatus.NotApplicable, false)]
-    [InlineData("layout", FontVerificationStatus.Unknown, false)]
-    [InlineData("layout", FontVerificationStatus.NotApplicable, true)]
-    [InlineData("vertical", FontVerificationStatus.Failed, false)]
-    [InlineData("color", FontVerificationStatus.Unknown, false)]
-    [InlineData("axes", FontVerificationStatus.Failed, false)]
-    [InlineData("checksums", FontVerificationStatus.Failed, true)]
-    [InlineData("embeddingRights", FontVerificationStatus.Unknown, true)]
-    public async Task LoadFiles_ShouldEnforceFunctionalVerificationOnCachedEvidence(string check, FontVerificationStatus status, bool classifiable)
+    [InlineData("skia", FontVerificationStatus.Unknown, false, false)]
+    [InlineData("harfbuzz", FontVerificationStatus.Failed, false, false)]
+    [InlineData("harfbuzz", FontVerificationStatus.Unknown, false, false)]
+    [InlineData("freetype", FontVerificationStatus.Unknown, false, true)]
+    [InlineData("freetype", FontVerificationStatus.Failed, false, false)]
+    [InlineData("libass", FontVerificationStatus.Failed, false, false)]
+    [InlineData("libass", FontVerificationStatus.Unknown, false, true)]
+    [InlineData("libass", FontVerificationStatus.NotApplicable, false, true)]
+    [InlineData("layout", FontVerificationStatus.Unknown, false, true)]
+    [InlineData("layout", FontVerificationStatus.Failed, false, false)]
+    [InlineData("layout", FontVerificationStatus.NotApplicable, true, true)]
+    [InlineData("vertical", FontVerificationStatus.Failed, false, false)]
+    [InlineData("color", FontVerificationStatus.Unknown, false, true)]
+    [InlineData("axes", FontVerificationStatus.Failed, false, false)]
+    [InlineData("checksums", FontVerificationStatus.Failed, true, true)]
+    [InlineData("embeddingRights", FontVerificationStatus.Unknown, true, true)]
+    public async Task LoadFiles_ShouldEnforceFunctionalVerificationOnCachedEvidence(string check, FontVerificationStatus status, bool functional, bool loads)
     {
         var root = Path.Combine(Path.GetTempPath(), "ass-strict-cache-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -288,10 +295,12 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             var deep = await source.LoadFilesAsync(1, [file.Id], TestContext.Current.CancellationToken);
 
             var face = Assert.Single(deep.Faces);
-            Assert.Equal(classifiable, face.IsClassifiable);
-            Assert.Equal(classifiable, face.IsDeepEvidenceComplete);
-            Assert.Equal(classifiable, deep.Files[0].Faces[0].IsClassifiable);
-            if (classifiable)
+            Assert.True(face.IsClassifiable);
+            Assert.Equal(functional, face.IsFunctionallyVerified);
+            Assert.Equal(loads, face.IsLoadVerified);
+            Assert.Equal(functional, face.IsDeepEvidenceComplete);
+            Assert.True(deep.Files[0].Faces[0].IsClassifiable);
+            if (functional)
             {
                 Assert.Null(face.ClassificationError);
             }
@@ -340,9 +349,9 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             var deep = await source.LoadFilesAsync(1, [file.Id], token);
 
             var face = Assert.Single(deep.Faces);
-            Assert.False(face.IsClassifiable);
+            Assert.False(face.IsFunctionallyVerified);
             Assert.False(face.IsDeepEvidenceComplete);
-            Assert.False(deep.Files[0].Faces[0].IsClassifiable);
+            Assert.True(face.IsLoadVerified); // Skia and HarfBuzz passed and nothing failed.
             Assert.Contains("freetype", face.ClassificationError, StringComparison.Ordinal);
             Assert.Contains("libass", face.ClassificationError, StringComparison.Ordinal);
         }
@@ -379,6 +388,48 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             Directory.Delete(root, recursive: true);
         }
     }
+    [Fact]
+    public async Task LoadFiles_ShouldReadCachedEvidenceForEveryFileInOneBatchQuery()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.Combine(Path.GetTempPath(), "ass-deep-batch-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var left = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create());
+            var right = await WriteFileAsync(root, "right.ttf", extraAlias: true, variationGlyph: 3);
+            var cached = FontDeepEvidenceJson.Serialize(await CompleteCacheFixtureAsync(left));
+            var repository = new Mock<IFontRepository>();
+            repository.Setup(value => value.LoadInventoryAsync(1, It.IsAny<CancellationToken>()))
+                .ReturnsAsync([left with { GenerationId = 1 }, right with { GenerationId = 1 }]);
+            var batches = new List<long[]>();
+            repository.As<IFontDeepEvidenceBatchReader>()
+                .Setup(value => value.LoadReusableDeepEvidenceAsync(It.IsAny<IReadOnlyList<FontFileRecord>>(), PhysicalFontAnalysisEvidenceSource.DeepEvidenceKey, It.IsAny<CancellationToken>()))
+                .Callback<IReadOnlyList<FontFileRecord>, string, CancellationToken>((files, _, _) => batches.Add([.. files.Select(file => file.Id).Order()]))
+                .ReturnsAsync(new Dictionary<long, string> { [left.Id] = cached });
+            var reads = new List<string>();
+            var source = SourceWithPassingExternalNativeChecks(repository.Object, async (path, cancellation) =>
+            {
+                reads.Add(Path.GetFileName(path));
+                return await File.ReadAllBytesAsync(path, cancellation);
+            });
+
+            var deep = await source.LoadFilesAsync(1, [left.Id, right.Id], token);
+
+            Assert.Equal([1L, 2L], Assert.Single(batches));
+            repository.Verify(
+                value => value.LoadReusableDeepEvidenceAsync(It.IsAny<FontFileRecord>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
+                Times.Never);
+            Assert.Equal(["right.ttf"], reads); // The left file's evidence came from the cache.
+            Assert.Equal([1L, 2L], deep.Faces.Select(face => face.FileId).Order());
+            Assert.All(deep.Faces, face => Assert.True(face.IsClassifiable, face.ClassificationError));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task LoadFiles_ShouldReuseCompleteEvidenceAcrossUnchangedStagedGenerations()
     {
@@ -490,6 +541,92 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     }
 
     [Fact]
+    public async Task LoadFiles_ShouldReadAFileThatCannotBeClassifiedOncePerAnalysisRun()
+    {
+        // Unclassifiable evidence is never cached durably, so each block-pair load of a large component read it again.
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.Join(Path.GetTempPath(), "ass-unclassifiable-once-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var data = GeneratedAnalysisFont.Create();
+            var file = await WriteDataAsync(root, "left.ttf", data);
+            data[^1] ^= 1;
+            await File.WriteAllBytesAsync(file.Path, data, token);
+            File.SetLastWriteTimeUtc(file.Path, file.ModifiedUtc.UtcDateTime);
+            var repository = new InMemoryFontRepository();
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+            await repository.WriteInventoryAsync(generation, [file with { GenerationId = generation }], token);
+            var reads = 0;
+            var source = SourceWithPassingExternalNativeChecks(repository, (path, cancellation) =>
+            {
+                reads++;
+                return File.ReadAllBytesAsync(path, cancellation);
+            });
+
+            await source.LoadAsync(generation, token);
+            var first = await source.LoadFilesAsync(generation, [file.Id], token);
+            var second = await source.LoadFilesAsync(generation, [file.Id], token);
+            var readsInFirstRun = reads;
+            await source.LoadAsync(generation, token);
+            await source.LoadFilesAsync(generation, [file.Id], token);
+
+            Assert.Equal(1, readsInFirstRun);
+            Assert.Equal(2, reads);
+            Assert.Contains("changed after inventory", Assert.Single(first.Faces).ClassificationError, StringComparison.Ordinal);
+            Assert.False(Assert.Single(second.Faces).IsClassifiable);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task LoadFiles_ShouldNotVerifyAFaceAgainWhenTheNextLoadAsksForItsRenderedGlyphs()
+    {
+        // The analyzer loads a batch for glyph IDs first and then again for rendered fingerprints of some pairs.
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.Join(Path.GetTempPath(), "ass-verify-once-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var file = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create());
+            var repository = new InMemoryFontRepository();
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+            await repository.WriteInventoryAsync(generation, [file with { GenerationId = generation }], token);
+            var reads = 0;
+            var nativeChecks = 0;
+            var source = new PhysicalFontAnalysisEvidenceSource(
+                repository,
+                (path, cancellation) =>
+                {
+                    reads++;
+                    return File.ReadAllBytesAsync(path, cancellation);
+                },
+                (_, _, _) =>
+                {
+                    nativeChecks++;
+                    return FontVerificationStatus.Passed;
+                },
+                (_, _) => FontVerificationStatus.Passed);
+
+            await source.LoadAsync(generation, token);
+            var mappings = await source.LoadFilesAsync(generation, [file.Id], new HashSet<long>(), token);
+            var glyphs = await source.LoadFilesAsync(generation, [file.Id], new HashSet<long> { file.Faces[0].Id }, token);
+
+            Assert.True(Assert.Single(mappings.Faces).IsMappingOnlyEvidence, mappings.Faces[0].ClassificationError);
+            Assert.True(Assert.Single(glyphs.Faces).IsDeepEvidenceComplete, glyphs.Faces[0].ClassificationError);
+            Assert.Equal(2, reads);
+            Assert.Equal(1, nativeChecks);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task LoadFiles_ShouldReparseWhenContentHashChangesEvenIfSizeAndTimestampMatch()
     {
         var root = Path.Combine(Path.GetTempPath(), "ass-deep-invalidate-" + Guid.NewGuid().ToString("N"));
@@ -570,6 +707,40 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             var request = new FontDescriptor(lower.FamilyName, null, false, false);
             Assert.Equal(right.Path, new RuntimeFontIndex(faces).Find(request)!.Path);
             Assert.Equal(left.Path, new RuntimeFontIndex([lower, higher with { Weight = 700 }]).Find(request)!.Path);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Analyze_ShouldQuarantineAnIdenticalCopyWhenOnlySkiaAndHarfBuzzCanVerifyIt()
+    {
+        // FreeType and libass are not installed: they report Unknown, which blocks every non-identical relationship.
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.Combine(Path.GetTempPath(), "ass-exact-load-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var repository = new InMemoryFontRepository();
+            var left = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create());
+            var right = await WriteDataAsync(root, "right.ttf", GeneratedAnalysisFont.Create());
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+            await repository.WriteInventoryAsync(generation, [left with { GenerationId = generation }, right with { GenerationId = generation }], token);
+            var source = new PhysicalFontAnalysisEvidenceSource(
+                repository,
+                File.ReadAllBytesAsync,
+                (_, _, _) => FontVerificationStatus.Unknown,
+                (_, _) => FontVerificationStatus.Unknown);
+            var analyzer = new FontDuplicateAnalyzer(source, new FontRelationshipClassifier(), new FontRetentionSelector(), TimeProvider.System);
+
+            var analysis = await analyzer.AnalyzeAsync(generation, null, token);
+
+            var relation = Assert.Single(analysis.Relations);
+            Assert.Equal(FontRelationshipKind.IdenticalFileHash, relation.RelationshipKind);
+            Assert.Equal(FontReplacementDirection.Both, relation.ReplacementDirection);
+            Assert.Single(Assert.Single(analysis.Groups).Members, member => member.Decision == DuplicateGroupMemberDecision.QuarantineCandidate);
         }
         finally
         {

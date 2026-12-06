@@ -108,6 +108,46 @@ public sealed class FontRenameStateQueryTests : IDisposable
         Assert.Equal(batch.Id, page.Items[0].MaintenanceBatchId);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PendingRowOfARetainedReplacementIsNotExecutableAndSaysWhy(bool anotherManifestDamaged)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var manifests = new InMemoryQuarantineManifestStore();
+        await PrepareAsync(2, anotherManifestDamaged ? new FontRenameCandidateServiceTests.UnreadableManifestStore(manifests) : manifests);
+        var retainedPath = Path.Combine(_root, "old-1.ttf");
+        await manifests.SaveAsync(new QuarantineManifest
+        {
+            Version = 2,
+            EvidenceVersion = FontDuplicateAnalyzer.CurrentEvidenceVersion,
+            BatchId = 100,
+            AnalysisBatchId = 200,
+            OperationIdempotencyKey = "previous-quarantine",
+            OperationRequestJson = "{}",
+            Items = [new QuarantineManifestItem
+            {
+                SourcePath = Path.Combine(_root, "duplicate.ttf"),
+                SourcePhysicalIdentity = "duplicate",
+                StagingPath = Path.Combine(_root, "quarantine", "staging"),
+                QuarantinePath = Path.Combine(_root, "quarantine", "duplicate.ttf"),
+                Sha256 = new byte[32],
+                Replacements = [new QuarantineReplacementEvidence(101, retainedPath, 4, new byte[32])],
+                FaceReplacementProofs = [],
+                Status = QuarantineItemStatus.Quarantined
+            }]
+        }, token);
+
+        var page = await _query.GetPageAsync("pending", 1, 50, token);
+
+        var retained = Assert.Single(page.Items, row => row.FileId == 1);
+        var other = Assert.Single(page.Items, row => row.FileId == 2);
+        Assert.False(retained.CanExecute);
+        Assert.Equal("retained-replacement", retained.Item.Error);
+        Assert.True(other.CanExecute);
+        Assert.Null(other.Item.Error);
+    }
+
     private FontDirectoryPolicyResolver Policy() => new(_root, null, null, false);
     private FontAnalysisInputSnapshot Input() => FontInventoryInputComparer.Capture([], Policy(), PhysicalFontAnalysisEvidenceSource.AnalysisCompatibilityKey);
     private async Task<AnalysisBatch> PublishAsync(long generation)
@@ -117,7 +157,7 @@ public sealed class FontRenameStateQueryTests : IDisposable
         await _repository.SaveRenameCandidatesAsync(prepared with { State = prepared.State with { AnalysisBatchId = analysis.Id } }, _candidates.ReadRequirements(), null, CancellationToken.None);
         return analysis;
     }
-    private async Task PrepareAsync(int count = 1)
+    private async Task PrepareAsync(int count = 1, IQuarantineManifestStore? quarantineManifests = null)
     {
         Directory.CreateDirectory(_root);
         var generation = await _repository.BeginGenerationAsync(Input(), [], CancellationToken.None);
@@ -130,7 +170,7 @@ public sealed class FontRenameStateQueryTests : IDisposable
             files.Add(FontNamingTestData.File(path, FontNamingTestData.Face(names: [(1, "Example" + i)])) with { Id = i, GenerationId = generation, PhysicalIdentity = new PlatformPhysicalFileIdentityProvider().GetIdentity(path), Size = bytes.Length, ModifiedUtc = File.GetLastWriteTimeUtc(path), Sha256 = SHA256.HashData(bytes) });
         }
         await _repository.WriteInventoryAsync(generation, files, CancellationToken.None);
-        _candidates = new(_repository, new FontRenamePlanner(new PhysicalFontRenameDirectoryOperations()), () => _rules, Policy, TimeProvider.System, new PhysicalQuarantineFileSystem(), new PhysicalFontRenameDirectoryOperations(), new FontMaintenanceCoordinator());
+        _candidates = new(_repository, new FontRenamePlanner(new PhysicalFontRenameDirectoryOperations()), () => _rules, Policy, TimeProvider.System, new PhysicalQuarantineFileSystem(), new PhysicalFontRenameDirectoryOperations(), new FontMaintenanceCoordinator(), quarantineManifests);
         await PublishAsync(generation);
         _query = new(_repository, _candidates);
     }
