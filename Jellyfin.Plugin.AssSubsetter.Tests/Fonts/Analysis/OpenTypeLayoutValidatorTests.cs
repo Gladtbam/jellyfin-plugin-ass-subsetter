@@ -262,7 +262,9 @@ public sealed class OpenTypeLayoutValidatorTests
             @"C:\Windows\Fonts\msyh.ttc",
             "/System/Library/Fonts/Supplemental/Arial.ttf",
             "/System/Library/Fonts/Supplemental/Verdana.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+
+            // Not DejaVuSans.ttf: it also holds a MATH table, which is not parsed and so leaves its layout unknown.
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         ];
         var present = candidates.Where(File.Exists).ToArray();
         if (present.Length == 0)
@@ -275,7 +277,7 @@ public sealed class OpenTypeLayoutValidatorTests
             var data = File.ReadAllBytes(path);
             var face = OpenTypeFontReader.Read(data).Faces[0];
             Assert.True(face.Tables.ContainsKey(OpenTypeTag.FromString("GPOS")) || face.Tables.ContainsKey(OpenTypeTag.FromString("GSUB")), path);
-            Assert.True(OpenTypeFeatureVerifier.VerifyLayout(face, data, cancellationToken: TestContext.Current.CancellationToken) == FontVerificationStatus.Passed, path);
+            Assert.Equal((path, FontVerificationStatus.Passed), (path, OpenTypeFeatureVerifier.VerifyLayout(face, data, cancellationToken: TestContext.Current.CancellationToken)));
         }
     }
 
