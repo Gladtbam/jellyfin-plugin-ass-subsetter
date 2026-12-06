@@ -28,8 +28,7 @@ public sealed partial class SqliteFontRepositoryTests
         Assert.DoesNotContain(commands, sql => sql.Contains("\"evidence_json\"", StringComparison.Ordinal)
             || sql.Contains("\"summary_json\"", StringComparison.Ordinal)
             || sql.Contains("\"score_json\"", StringComparison.Ordinal)
-            || sql.Contains("\"face_name\"", StringComparison.Ordinal)
-            || sql.Contains("\"face_name_evidence\"", StringComparison.Ordinal));
+            || sql.Contains("face_detail", StringComparison.Ordinal));
 
         // The empty page kept the report metadata, so each later read costs only the evidence of its own rows.
         async Task<(IReadOnlyList<FontReportItemDto> Items, int Queries, int Rows, int ScoreRows)> ReadPageAsync(int pageSize)
@@ -39,9 +38,9 @@ public sealed partial class SqliteFontRepositoryTests
             var before = queries.Count;
             var page = await query.GetReportsAsync(new FontReportQuery(1, pageSize, batch.Id, null, null, null, null, null), token);
             Assert.Equal(2, page.TotalCount);
-            Assert.InRange(commands.Count(sql => sql.Contains("face_name", StringComparison.Ordinal)), 1, 2);
+            Assert.InRange(commands.Count(sql => sql.Contains("face_detail", StringComparison.Ordinal)), 1, 2);
             Assert.DoesNotContain(commands, sql => sql.Contains("\"font_path_alias\"", StringComparison.Ordinal)
-                || sql.Contains("\"face_coverage\"", StringComparison.Ordinal));
+                || sql.Contains("\"coverage\"", StringComparison.Ordinal));
             return (page.Items, queries.Count - before, reads.Sum(read => read.Rows),
                 reads.Where(read => read.Sql.Contains("summary_json", StringComparison.Ordinal)).Sum(read => read.Rows));
         }

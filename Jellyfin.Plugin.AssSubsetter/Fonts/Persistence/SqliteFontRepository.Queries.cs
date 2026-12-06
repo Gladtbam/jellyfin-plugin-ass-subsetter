@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
@@ -123,8 +122,7 @@ public sealed partial class SqliteFontRepository
         var aliases = await context.Set<FontPathAliasRow>()
             .Where(alias => filesQuery.Select(file => file.Id).Contains(alias.FileId)).OrderBy(alias => alias.NormalizedPath)
             .ToListAsync(cancellationToken).ConfigureAwait(false);
-        var metadata = await LoadFaceMetadataAsync(context, facesQuery.Select(face => face.Id), includeCoverage, cancellationToken).ConfigureAwait(false);
-        var variation = await FontVariationCodec.LoadAsync(context, facesQuery.Select(face => face.Id), cancellationToken).ConfigureAwait(false);
+        var details = await LoadFaceDetailsAsync(context, facesQuery.Select(face => face.Id), includeCoverage, cancellationToken).ConfigureAwait(false);
         var facesByFile = faces.ToLookup(face => face.FileId);
         var aliasesByFile = aliases.ToLookup(alias => alias.FileId);
         return
@@ -136,22 +134,7 @@ public sealed partial class SqliteFontRepository
                 Size = file.Size, ModifiedUtc = ParseDate(file.ModifiedUtc), Sha256 = file.Sha256,
                 DirectoryPolicy = (FontDirectoryPolicy)file.DirectoryPolicy, LinkKind = (FontLinkKind)file.LinkKind,
                 Health = (FontFileHealth)file.Health, Error = file.Error,
-                Faces =
-                [
-                    .. facesByFile[file.Id].Select(face => new FontFaceRecord
-                    {
-                        Id = face.Id, FaceIndex = face.FaceIndex, StrictFingerprint = face.StrictFingerprint,
-                        FamilyName = face.FamilyName, StyleName = face.StyleName, Weight = face.Weight, Width = face.Width,
-                        Slant = face.Slant, IsItalic = face.IsItalic, IsFixedPitch = face.IsFixedPitch,
-                        Technology = face.Technology, UnitsPerEm = face.UnitsPerEm, Version = face.Version,
-                        RetentionScore = face.RetentionScore, IsRuntimePreferred = face.IsRuntimePreferred,
-                        Names = [.. metadata.Names[face.Id].Select(name => name.Name)],
-                        NameRecords = metadata.Evidence.GetValueOrDefault(face.Id) ?? [],
-                        UnicodeCoverage = metadata.Coverage.GetValueOrDefault(face.Id) ?? [],
-                        VariationAxes = [.. variation.Axes[face.Id]],
-                        NamedInstances = [.. variation.Instances[face.Id]]
-                    })
-                ]
+                Faces = [.. facesByFile[file.Id].Select(face => ToFaceRecord(face, details.GetValueOrDefault(face.Id) ?? FaceDetail.Empty))]
             })
         ];
     }
@@ -164,40 +147,31 @@ public sealed partial class SqliteFontRepository
         await using var transactionScope = transaction.ConfigureAwait(false);
         var generation = generationId ?? await PublishedGenerationAsync(context, cancellationToken).ConfigureAwait(false);
         var faceIds = from file in context.Set<FontFileRow>()
-                                   join face in context.Set<FontFaceRow>() on file.Id equals face.FileId
-                                   where file.GenerationId == generation
-                                   select face.Id;
-        var names = await context.Set<FaceNameRow>().Where(name => faceIds.Contains(name.FaceId)).OrderBy(name => name.Ordinal)
-            .Select(name => new { name.FaceId, name.Name }).ToListAsync(cancellationToken).ConfigureAwait(false);
-        var namesByFace = names.ToLookup(name => name.FaceId, name => name.Name);
-        var variation = await FontVariationCodec.LoadAsync(context, faceIds, cancellationToken).ConfigureAwait(false);
-        // Stream the joined projection and build each runtime face once, avoiding metadata dictionaries and record copies.
+                      join face in context.Set<FontFaceRow>() on file.Id equals face.FileId
+                      where file.GenerationId == generation
+                      select face.Id;
+        var details = await LoadFaceDetailsAsync(context, faceIds, includeCoverage: true, cancellationToken).ConfigureAwait(false);
         var query = from file in context.Set<FontFileRow>()
                     join face in context.Set<FontFaceRow>() on file.Id equals face.FileId
-                    join evidence in context.Set<FaceNameEvidenceRow>() on face.Id equals evidence.FaceId into evidenceRows
-                    from evidence in evidenceRows.DefaultIfEmpty()
-                    join coverage in context.Set<FaceCoverageRow>().Where(row => row.CoverageKind == 1) on face.Id equals coverage.FaceId into coverageRows
-                    from coverage in coverageRows.DefaultIfEmpty()
                     where file.GenerationId == generation
                     orderby file.NormalizedPath, face.FaceIndex
                     select new
                     {
                         face.Id, file.Path, file.Sha256, face.FaceIndex, face.FamilyName, face.StyleName, face.Weight, face.Width, face.Slant,
-                        face.IsItalic, face.IsFixedPitch, face.Technology, face.RetentionScore, face.IsRuntimePreferred,
-                        NamesJson = evidence == null ? null : evidence.NamesJson,
-                        Coverage = coverage == null ? null : coverage.CompactValue
+                        face.IsItalic, face.IsFixedPitch, face.Technology, face.RetentionScore, face.IsRuntimePreferred
                     };
         var faces = new List<RuntimeFontFace>();
         await foreach (var face in query.AsAsyncEnumerable().WithCancellation(cancellationToken).ConfigureAwait(false))
         {
+            var detail = details.GetValueOrDefault(face.Id) ?? FaceDetail.Empty;
             faces.Add(
-                new RuntimeFontFace(face.Id, face.Path, face.FaceIndex, face.FamilyName, face.StyleName, [.. namesByFace[face.Id]], face.Weight, face.Width, face.Slant, face.IsItalic, face.IsFixedPitch, face.Technology, face.RetentionScore, face.IsRuntimePreferred)
+                new RuntimeFontFace(face.Id, face.Path, face.FaceIndex, face.FamilyName, face.StyleName, detail.Names, face.Weight, face.Width, face.Slant, face.IsItalic, face.IsFixedPitch, face.Technology, face.RetentionScore, face.IsRuntimePreferred)
             {
                 ContentHash = Convert.ToHexString(face.Sha256),
-                NameRecords = face.NamesJson is null ? [] : JsonSerializer.Deserialize<OpenTypeNameRecord[]>(face.NamesJson) ?? [],
-                UnicodeCoverage = face.Coverage is null ? [] : UnicodeCoverageCodec.Decode(face.Coverage),
-                VariationAxes = [.. variation.Axes[face.Id]],
-                NamedInstances = [.. variation.Instances[face.Id]]
+                NameRecords = detail.NameRecords,
+                UnicodeCoverage = detail.Coverage,
+                VariationAxes = detail.Axes,
+                NamedInstances = detail.Instances
             });
         }
 
@@ -205,28 +179,53 @@ public sealed partial class SqliteFontRepository
         return faces;
     }
 
-    private static async Task<(ILookup<long, FaceNameRow> Names, Dictionary<long, IReadOnlyList<OpenTypeNameRecord>> Evidence, Dictionary<long, IReadOnlyList<UnicodeRange>> Coverage)>
-        LoadFaceMetadataAsync(FontDbContext context, IQueryable<long> faceIds, bool includeCoverage, CancellationToken cancellationToken)
+    // Faces with the same content share one stored detail, which is read and decoded once for all of them.
+    private static async Task<Dictionary<long, FaceDetail>> LoadFaceDetailsAsync(
+        FontDbContext context, IQueryable<long> faceIds, bool includeCoverage, CancellationToken cancellationToken)
     {
-        var names = await context.Set<FaceNameRow>().Where(name => faceIds.Contains(name.FaceId))
-            .OrderBy(name => name.Ordinal).ToListAsync(cancellationToken).ConfigureAwait(false);
-        var evidence = await context.Set<FaceNameEvidenceRow>().Where(row => faceIds.Contains(row.FaceId))
-            .ToListAsync(cancellationToken).ConfigureAwait(false);
-        var coverage = new Dictionary<long, IReadOnlyList<UnicodeRange>>();
+        var links = context.Set<FontFaceDetailRow>().Where(link => faceIds.Contains(link.FaceId));
+        var detailRows = context.Set<FaceDetailRow>().Where(detail => links.Select(link => link.DetailId).Contains(detail.Id));
+        var decoded = new Dictionary<long, FaceDetail>();
         if (includeCoverage)
         {
-            var rows = await context.Set<FaceCoverageRow>().Where(row => row.CoverageKind == 1 && faceIds.Contains(row.FaceId))
-                .ToListAsync(cancellationToken).ConfigureAwait(false);
-            foreach (var row in rows)
+            var rows = detailRows.Select(detail => new { detail.Id, detail.NamesJson, detail.AxesJson, detail.InstancesJson, detail.NameRecordsJson, detail.Coverage });
+            await foreach (var row in rows.AsAsyncEnumerable().WithCancellation(cancellationToken).ConfigureAwait(false))
             {
-                coverage.Add(row.FaceId, UnicodeCoverageCodec.Decode(row.CompactValue));
+                decoded.Add(row.Id, FaceDetailCodec.Decode(row.NamesJson, row.AxesJson, row.InstancesJson, row.NameRecordsJson, row.Coverage));
+            }
+        }
+        else
+        {
+            var rows = detailRows.Select(detail => new { detail.Id, detail.NamesJson, detail.AxesJson, detail.InstancesJson, detail.NameRecordsJson });
+            await foreach (var row in rows.AsAsyncEnumerable().WithCancellation(cancellationToken).ConfigureAwait(false))
+            {
+                decoded.Add(row.Id, FaceDetailCodec.Decode(row.NamesJson, row.AxesJson, row.InstancesJson, row.NameRecordsJson, null));
             }
         }
 
-        return (names.ToLookup(row => row.FaceId),
-            evidence.ToDictionary(row => row.FaceId, row => (IReadOnlyList<OpenTypeNameRecord>)(JsonSerializer.Deserialize<OpenTypeNameRecord[]>(row.NamesJson) ?? [])),
-            coverage);
+        // Outside a read snapshot, a pruned generation can take a detail away between the two reads; its Faces go with it.
+        var byFace = new Dictionary<long, FaceDetail>();
+        await foreach (var link in links.AsAsyncEnumerable().WithCancellation(cancellationToken).ConfigureAwait(false))
+        {
+            if (decoded.TryGetValue(link.DetailId, out var detail))
+            {
+                byFace.Add(link.FaceId, detail);
+            }
+        }
+
+        return byFace;
     }
+
+    private static FontFaceRecord ToFaceRecord(FontFaceRow face, FaceDetail detail) => new()
+    {
+        Id = face.Id, FaceIndex = face.FaceIndex, StrictFingerprint = face.StrictFingerprint,
+        FamilyName = face.FamilyName, StyleName = face.StyleName, Weight = face.Weight, Width = face.Width,
+        Slant = face.Slant, IsItalic = face.IsItalic, IsFixedPitch = face.IsFixedPitch,
+        Technology = face.Technology, UnitsPerEm = face.UnitsPerEm, Version = face.Version,
+        RetentionScore = face.RetentionScore, IsRuntimePreferred = face.IsRuntimePreferred,
+        Names = detail.Names, NameRecords = detail.NameRecords, UnicodeCoverage = detail.Coverage,
+        VariationAxes = detail.Axes, NamedInstances = detail.Instances
+    };
 
     private static Task<long?> PublishedGenerationAsync(FontDbContext context, CancellationToken cancellationToken)
         => context.Set<SchemaInfoRow>().Where(row => row.SingletonId == 1).Select(row => row.PublishedGenerationId).SingleAsync(cancellationToken);

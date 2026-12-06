@@ -327,7 +327,7 @@ public sealed partial class SqliteFontRepositoryTests
         Assert.Equal(candidate.Size, overview.ReclaimableBytes);
         var history = await query.GetAnalysisBatchesAsync(1, 1, token);
         Assert.Equal(2, Assert.Single(history.Items).GroupCount);
-        Assert.DoesNotContain(commands, sql => sql.Contains("\"face_name\"", StringComparison.Ordinal));
+        Assert.DoesNotContain(commands, sql => sql.Contains("face_detail", StringComparison.Ordinal));
         Assert.DoesNotContain(commands, sql => sql.Contains("\"summary_json\"", StringComparison.Ordinal)
             || sql.Contains("\"evidence_json\"", StringComparison.Ordinal) || sql.Contains("\"score_json\"", StringComparison.Ordinal));
     }

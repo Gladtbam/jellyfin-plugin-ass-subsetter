@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
@@ -18,11 +17,9 @@ internal sealed class SqliteInventoryWriter : IAsyncDisposable
     private SqliteCommand? _insertFile;
     private SqliteCommand? _insertAlias;
     private SqliteCommand? _insertFace;
-    private SqliteCommand? _insertName;
-    private SqliteCommand? _insertCoverage;
-    private SqliteCommand? _insertNameEvidence;
-    private SqliteCommand? _insertAxis;
-    private SqliteCommand? _insertInstance;
+    private SqliteCommand? _findDetail;
+    private SqliteCommand? _insertDetail;
+    private SqliteCommand? _insertFaceDetail;
 
     internal SqliteInventoryWriter(SqliteConnection connection, SqliteTransaction transaction)
     {
@@ -90,71 +87,13 @@ internal sealed class SqliteInventoryWriter : IAsyncDisposable
                     ("$score", face.RetentionScore),
                     ("$preferred", face.IsRuntimePreferred));
                 var faceId = Convert.ToInt64(await faceCommand.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture);
-                for (var ordinal = 0; ordinal < face.Names.Count; ordinal++)
-                {
-                    var name = face.Names[ordinal];
-                    await Bind(
-                        ref _insertName,
-                        "INSERT INTO face_name(face_id, ordinal, name, normalized_name) VALUES ($faceId, $ordinal, $name, $normalized);",
-                        ("$faceId", faceId),
-                        ("$ordinal", ordinal),
-                        ("$name", name),
-                        ("$normalized", name.ToUpperInvariant()))
-                        .ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-                }
-
-                if (face.UnicodeCoverage.Count > 0)
-                {
-                    await Bind(
-                        ref _insertCoverage,
-                        "INSERT INTO face_coverage(face_id, coverage_kind, compact_value) VALUES ($faceId, 1, $coverage);",
-                        ("$faceId", faceId),
-                        ("$coverage", UnicodeCoverageCodec.Encode(face.UnicodeCoverage)))
-                        .ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-                }
-
+                var detailId = await StoreDetailAsync(FaceDetailCodec.Encode(face), cancellationToken).ConfigureAwait(false);
                 await Bind(
-                    ref _insertNameEvidence,
-                    "INSERT INTO face_name_evidence(face_id, names_json) VALUES ($faceId, $json);",
+                    ref _insertFaceDetail,
+                    "INSERT INTO font_face_detail(face_id, detail_id) VALUES ($faceId, $detailId);",
                     ("$faceId", faceId),
-                    ("$json", JsonSerializer.Serialize(face.NameRecords)))
+                    ("$detailId", detailId))
                     .ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-
-                // Axes are inserted in fvar order, which their identifiers keep for the readers.
-                foreach (var axis in face.VariationAxes)
-                {
-                    await Bind(
-                        ref _insertAxis,
-                        "INSERT INTO font_axis(face_id, tag, minimum_value, default_value, maximum_value, flags, name_id) VALUES ($faceId, $tag, $minimum, $default, $maximum, $flags, $nameId);",
-                        ("$faceId", faceId),
-                        ("$tag", (long)axis.Tag),
-                        ("$minimum", (double)axis.MinimumValue),
-                        ("$default", (double)axis.DefaultValue),
-                        ("$maximum", (double)axis.MaximumValue),
-                        ("$flags", (int)axis.Flags),
-                        ("$nameId", (int)axis.NameId))
-                        .ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-                }
-
-                foreach (var instance in face.NamedInstances)
-                {
-                    await Bind(
-                        ref _insertInstance,
-                        """
-                        INSERT INTO font_named_instance(face_id, instance_index, subfamily_name, full_name, post_script_name, weight, width, is_italic, coordinates_json)
-                        VALUES ($faceId, $index, $subfamily, $fullName, $postScriptName, $weight, $width, $italic, $coordinates);
-                        """,
-                        ("$faceId", faceId),
-                        ("$index", instance.Index),
-                        ("$subfamily", instance.SubfamilyName),
-                        ("$fullName", instance.FullName),
-                        ("$postScriptName", instance.PostScriptName),
-                        ("$weight", instance.Weight),
-                        ("$width", instance.Width),
-                        ("$italic", instance.IsItalic),
-                        ("$coordinates", FontVariationCodec.EncodeCoordinates(instance.Coordinates)))
-                        .ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-                }
             }
         }
     }
@@ -165,6 +104,33 @@ internal sealed class SqliteInventoryWriter : IAsyncDisposable
         {
             await command.DisposeAsync().ConfigureAwait(false);
         }
+    }
+
+    // Details already stored for another Face or generation are referred to, not written again.
+    private async Task<long> StoreDetailAsync(EncodedFaceDetail detail, CancellationToken cancellationToken)
+    {
+        var existing = await Bind(ref _findDetail, "SELECT id FROM face_detail WHERE digest = $digest;", ("$digest", detail.Digest))
+            .ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+        if (existing is not null)
+        {
+            return Convert.ToInt64(existing, CultureInfo.InvariantCulture);
+        }
+
+        var inserted = await Bind(
+            ref _insertDetail,
+            """
+            INSERT INTO face_detail(digest, names_json, axes_json, instances_json, name_records_json, coverage)
+            VALUES ($digest, $names, $axes, $instances, $records, $coverage);
+            SELECT last_insert_rowid();
+            """,
+            ("$digest", detail.Digest),
+            ("$names", detail.NamesJson),
+            ("$axes", detail.AxesJson),
+            ("$instances", detail.InstancesJson),
+            ("$records", detail.NameRecordsJson),
+            ("$coverage", detail.Coverage))
+            .ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+        return Convert.ToInt64(inserted, CultureInfo.InvariantCulture);
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "This private helper receives only the fixed inventory INSERT statements above; all values are bound parameters.")]

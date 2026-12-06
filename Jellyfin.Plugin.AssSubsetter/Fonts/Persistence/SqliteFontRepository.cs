@@ -63,7 +63,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
             cancellationToken);
     }
 
-    /// <summary>Deletes unused inventory generations one at a time to bound each SQLite transaction, then the deep evidence no remaining file holds.</summary>
+    /// <summary>Deletes unused inventory generations one at a time to bound each SQLite transaction, then the deep evidence and Face details no remaining file holds.</summary>
     /// <param name="publishedGenerationRetentionCount">Number of recent published generations to keep; zero retains them all.</param>
     /// <param name="abandonedBeforeUtc">Building generations older than this instant are considered abandoned.</param>
     /// <param name="progress">Reports the share of candidate generations completed.</param>
@@ -131,7 +131,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
                     progress?.Report(processed * 100d / candidates.Count);
                 }
 
-                // Evidence is kept while any remaining generation, published or not, holds the same content.
+                // Evidence and Face details are kept while any remaining generation, published or not, holds the same content.
                 var collect = connection.CreateCommand();
                 await using (collect.ConfigureAwait(false))
                 {
@@ -141,6 +141,8 @@ public sealed partial class SqliteFontRepository : IFontRepository
                             SELECT 1 FROM font_file f
                             WHERE f.physical_identity = deep_evidence_cache.physical_identity AND f.size = deep_evidence_cache.size
                               AND f.modified_utc = deep_evidence_cache.modified_utc AND f.sha256 = deep_evidence_cache.sha256);
+                        DELETE FROM face_detail
+                        WHERE NOT EXISTS (SELECT 1 FROM font_face_detail l WHERE l.detail_id = face_detail.id);
                         """;
                     await collect.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                 }

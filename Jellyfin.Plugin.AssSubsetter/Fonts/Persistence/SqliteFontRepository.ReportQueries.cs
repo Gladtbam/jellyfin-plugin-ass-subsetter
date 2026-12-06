@@ -204,20 +204,8 @@ public sealed partial class SqliteFontRepository
                             where pairFaceIds.Contains(face.Id) && file.GenerationId == generationId
                             select face;
             var faceRows = await faceQuery.ToListAsync(cancellationToken).ConfigureAwait(false);
-            var metadata = await LoadFaceMetadataAsync(context, faceQuery.Select(face => face.Id), false, cancellationToken).ConfigureAwait(false);
-            faces =
-            [
-                .. faceRows.Select(face => new FontFaceRecord
-                {
-                    Id = face.Id, FaceIndex = face.FaceIndex, StrictFingerprint = face.StrictFingerprint,
-                    FamilyName = face.FamilyName, StyleName = face.StyleName, Weight = face.Weight, Width = face.Width,
-                    Slant = face.Slant, IsItalic = face.IsItalic, IsFixedPitch = face.IsFixedPitch, Technology = face.Technology,
-                    UnitsPerEm = face.UnitsPerEm, Version = face.Version, RetentionScore = face.RetentionScore,
-                    IsRuntimePreferred = face.IsRuntimePreferred,
-                    Names = [.. metadata.Names[face.Id].Select(name => name.Name)],
-                    NameRecords = metadata.Evidence.GetValueOrDefault(face.Id) ?? []
-                })
-            ];
+            var details = await LoadFaceDetailsAsync(context, faceQuery.Select(face => face.Id), false, cancellationToken).ConfigureAwait(false);
+            faces = [.. faceRows.Select(face => ToFaceRecord(face, details.GetValueOrDefault(face.Id) ?? FaceDetail.Empty))];
         }
 
         var scores = scoreFaceIds.Length == 0

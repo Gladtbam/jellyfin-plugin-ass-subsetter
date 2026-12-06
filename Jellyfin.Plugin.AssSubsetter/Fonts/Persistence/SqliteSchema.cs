@@ -13,10 +13,10 @@ using static Jellyfin.Plugin.AssSubsetter.Fonts.Persistence.FontDatabaseRows;
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 
 /// <summary>Creates the catalog from the single EF persistence model and upgrades catalogs written by earlier releases.</summary>
-public static class SqliteSchema
+public static partial class SqliteSchema
 {
     /// <summary>The supported font catalog schema version.</summary>
-    public const int CurrentVersion = 10;
+    public const int CurrentVersion = 11;
 
     // Version 8 shipped from v4.0.0.0 through v4.2.0.0. Deep evidence moves from a row per file, deleted with its
     // generation, to a row per content. The newest file's evidence wins when several files share one content.
@@ -98,7 +98,7 @@ public static class SqliteSchema
             throw new InvalidDataException($"Font catalog schema version {previousVersion} was written by a newer release; this release supports version {CurrentVersion}.");
         }
 
-        if (previousVersion < 0 || (previousVersion > 0 && Enumerable.Range(previousVersion, CurrentVersion - previousVersion).Any(version => UpgradeScript(version) is null)))
+        if (previousVersion < 0 || (previousVersion > 0 && Enumerable.Range(previousVersion, CurrentVersion - previousVersion).Any(version => UpgradeStep(version) is null)))
         {
             throw new InvalidDataException($"Font catalog schema version {previousVersion} is not supported; the current version is {CurrentVersion}.");
         }
@@ -119,8 +119,7 @@ public static class SqliteSchema
         {
             for (var version = previousVersion; version < CurrentVersion; version++)
             {
-                command.CommandText = UpgradeScript(version);
-                await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                await UpgradeStep(version)!(connection, transaction, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -129,12 +128,24 @@ public static class SqliteSchema
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    // Each script upgrades a catalog from the given version to the next one. After the last one, the catalog must
-    // equal one created from the current model; a new version needs a script here as well as the model change.
-    private static string? UpgradeScript(int fromVersion) => fromVersion switch
+    // Each step upgrades a catalog from the given version to the next one, inside the caller's transaction. After the
+    // last one, the catalog must equal one created from the current model; a new version needs a step here as well as
+    // the model change.
+    private static Func<SqliteConnection, SqliteTransaction, CancellationToken, Task>? UpgradeStep(int fromVersion) => fromVersion switch
     {
-        8 => UpgradeFrom8,
-        9 => UpgradeFrom9,
+        8 => (connection, transaction, cancellationToken) => ExecuteAsync(connection, transaction, UpgradeFrom8, cancellationToken),
+        9 => (connection, transaction, cancellationToken) => ExecuteAsync(connection, transaction, UpgradeFrom9, cancellationToken),
+        10 => UpgradeFrom10Async,
         _ => null,
     };
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "Commands contain only compile-time upgrade scripts.")]
+    private static async Task ExecuteAsync(SqliteConnection connection, SqliteTransaction transaction, string sql, CancellationToken cancellationToken)
+    {
+        var command = connection.CreateCommand();
+        await using var commandScope = command.ConfigureAwait(false);
+        command.Transaction = transaction;
+        command.CommandText = sql;
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
 }

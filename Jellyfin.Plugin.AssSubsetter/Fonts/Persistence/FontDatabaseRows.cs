@@ -98,96 +98,31 @@ internal static class FontDatabaseRows
         public string NormalizedPath { get; set; } = null!;
     }
 
-    internal sealed class FaceNameRow
+    // Face details stored once per distinct content, however many Faces and generations share them. The digest
+    // covers every column; the large columns come last so reads that skip coverage stop before it.
+    internal sealed class FaceDetailRow
     {
         public long Id { get; set; }
 
-        public long FaceId { get; set; }
-
-        public int Ordinal { get; set; }
-
-        public string Name { get; set; } = null!;
-
-        public string NormalizedName { get; set; } = null!;
-    }
-
-    internal sealed class FaceNameEvidenceRow
-    {
-        public long FaceId { get; set; }
+        public byte[] Digest { get; set; } = [];
 
         public string NamesJson { get; set; } = null!;
+
+        public string AxesJson { get; set; } = null!;
+
+        public string InstancesJson { get; set; } = null!;
+
+        public string NameRecordsJson { get; set; } = null!;
+
+        public byte[] Coverage { get; set; } = [];
     }
 
-    // One row per variation axis, inserted in fvar order, which the identifier keeps.
-    internal sealed class FontAxisRow
+    // Which details a Face has; deleted with the Face, while the details stay as long as another Face refers to them.
+    internal sealed class FontFaceDetailRow
     {
-        public long Id { get; set; }
-
         public long FaceId { get; set; }
 
-        public long Tag { get; set; }
-
-        public double MinimumValue { get; set; }
-
-        public double DefaultValue { get; set; }
-
-        public double MaximumValue { get; set; }
-
-        public int Flags { get; set; }
-
-        public int NameId { get; set; }
-    }
-
-    // One row per named instance, with the names, style and coordinates lookup resolves it by.
-    internal sealed class FontNamedInstanceRow
-    {
-        public long Id { get; set; }
-
-        public long FaceId { get; set; }
-
-        public int InstanceIndex { get; set; }
-
-        public string SubfamilyName { get; set; } = null!;
-
-        public string FullName { get; set; } = null!;
-
-        public string? PostScriptName { get; set; }
-
-        public int Weight { get; set; }
-
-        public int Width { get; set; }
-
-        public bool IsItalic { get; set; }
-
-        public string CoordinatesJson { get; set; } = null!;
-    }
-
-    internal sealed class FaceTableRow
-    {
-        public long Id { get; set; }
-
-        public long FaceId { get; set; }
-
-        public int Tag { get; set; }
-
-        public long Length { get; set; }
-
-        public byte[] RawDigest { get; set; } = [];
-
-        public int SemanticGroup { get; set; }
-
-        public byte[] SemanticDigest { get; set; } = [];
-    }
-
-    internal sealed class FaceCoverageRow
-    {
-        public long Id { get; set; }
-
-        public long FaceId { get; set; }
-
-        public int CoverageKind { get; set; }
-
-        public byte[] CompactValue { get; set; } = [];
+        public long DetailId { get; set; }
     }
 
     internal sealed class DeepEvidenceCacheRow

@@ -38,29 +38,13 @@ internal sealed class FontDbContext : DbContext
         font_path_alias.HasIndex(nameof(FontPathAliasRow.FileId), nameof(FontPathAliasRow.NormalizedPath)).IsUnique();
         font_path_alias.HasOne<FontFileRow>().WithMany().HasForeignKey(row => row.FileId).OnDelete(DeleteBehavior.Cascade);
 
-        var face_name = Configure<FaceNameRow>(modelBuilder, "face_name", nameof(FaceNameRow.Id));
-        face_name.HasIndex(nameof(FaceNameRow.FaceId), nameof(FaceNameRow.Ordinal)).IsUnique();
-        face_name.HasOne<FontFaceRow>().WithMany().HasForeignKey(row => row.FaceId).OnDelete(DeleteBehavior.Cascade);
+        var face_detail = Configure<FaceDetailRow>(modelBuilder, "face_detail", nameof(FaceDetailRow.Id));
+        face_detail.HasIndex(nameof(FaceDetailRow.Digest)).IsUnique();
 
-        var face_name_evidence = Configure<FaceNameEvidenceRow>(modelBuilder, "face_name_evidence", nameof(FaceNameEvidenceRow.FaceId));
-        face_name_evidence.Property(row => row.FaceId).ValueGeneratedNever();
-        face_name_evidence.HasOne<FontFaceRow>().WithMany().HasForeignKey(row => row.FaceId).OnDelete(DeleteBehavior.Cascade);
-
-        var font_axis = Configure<FontAxisRow>(modelBuilder, "font_axis", nameof(FontAxisRow.Id));
-        font_axis.HasIndex(nameof(FontAxisRow.FaceId), nameof(FontAxisRow.Tag)).IsUnique();
-        font_axis.HasOne<FontFaceRow>().WithMany().HasForeignKey(row => row.FaceId).OnDelete(DeleteBehavior.Cascade);
-
-        var font_named_instance = Configure<FontNamedInstanceRow>(modelBuilder, "font_named_instance", nameof(FontNamedInstanceRow.Id));
-        font_named_instance.HasIndex(nameof(FontNamedInstanceRow.FaceId), nameof(FontNamedInstanceRow.InstanceIndex)).IsUnique();
-        font_named_instance.HasOne<FontFaceRow>().WithMany().HasForeignKey(row => row.FaceId).OnDelete(DeleteBehavior.Cascade);
-
-        var face_table = Configure<FaceTableRow>(modelBuilder, "face_table", nameof(FaceTableRow.Id));
-        face_table.HasIndex(nameof(FaceTableRow.FaceId), nameof(FaceTableRow.Tag)).IsUnique();
-        face_table.HasOne<FontFaceRow>().WithMany().HasForeignKey(row => row.FaceId).OnDelete(DeleteBehavior.Cascade);
-
-        var face_coverage = Configure<FaceCoverageRow>(modelBuilder, "face_coverage", nameof(FaceCoverageRow.Id));
-        face_coverage.HasIndex(nameof(FaceCoverageRow.FaceId), nameof(FaceCoverageRow.CoverageKind)).IsUnique();
-        face_coverage.HasOne<FontFaceRow>().WithMany().HasForeignKey(row => row.FaceId).OnDelete(DeleteBehavior.Cascade);
+        var font_face_detail = Configure<FontFaceDetailRow>(modelBuilder, "font_face_detail", nameof(FontFaceDetailRow.FaceId));
+        font_face_detail.Property(row => row.FaceId).ValueGeneratedNever();
+        font_face_detail.HasOne<FontFaceRow>().WithMany().HasForeignKey(row => row.FaceId).OnDelete(DeleteBehavior.Cascade);
+        font_face_detail.HasOne<FaceDetailRow>().WithMany().HasForeignKey(row => row.DetailId).OnDelete(DeleteBehavior.Restrict);
 
         // Keyed by file content rather than by a file row, so the evidence outlives the generations that observed it.
         // One row per content: evidence from an older parser is replaced when the content is analyzed again.
@@ -140,7 +124,6 @@ internal sealed class FontDbContext : DbContext
         font_file.HasIndex(nameof(FontFileRow.Sha256)).HasDatabaseName("ix_font_file_sha256");
         font_path_alias.HasIndex(nameof(FontPathAliasRow.NormalizedPath)).HasDatabaseName("ix_font_path_alias_normalized");
         font_face.HasIndex(nameof(FontFaceRow.StrictFingerprint)).HasDatabaseName("ix_font_face_strict_fingerprint");
-        face_name.HasIndex(nameof(FaceNameRow.NormalizedName)).HasDatabaseName("ix_face_name_normalized");
         analysis_batch.HasIndex(nameof(AnalysisBatchRow.Status), nameof(AnalysisBatchRow.CompletedUtc)).HasDatabaseName("ix_analysis_batch_status");
         font_relation.HasIndex(nameof(FontRelationRow.AnalysisBatchId), nameof(FontRelationRow.RelationshipKind)).HasDatabaseName("ix_font_relation_kind");
         operation_request.HasIndex(nameof(OperationRequestRow.OperationKind), nameof(OperationRequestRow.Status), nameof(OperationRequestRow.CreatedUtc)).HasDatabaseName("ix_operation_request_status");
