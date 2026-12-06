@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Cryptography;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
@@ -196,13 +197,14 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
             await repository.WriteInventoryAsync(generation, [shortLength with { GenerationId = generation }, whole with { GenerationId = generation }], token);
 
-            var checkedFonts = new List<(byte[] Data, int FaceIndex)>();
+            // Files are checked in parallel.
+            var checkedFonts = new ConcurrentQueue<(byte[] Data, int FaceIndex)>();
             var source = new PhysicalFontAnalysisEvidenceSource(
                 repository,
                 File.ReadAllBytesAsync,
                 (data, faceIndex, _) =>
                 {
-                    checkedFonts.Add((data, faceIndex));
+                    checkedFonts.Enqueue((data, faceIndex));
                     return FontVerificationStatus.Passed;
                 },
                 (_, _) => FontVerificationStatus.Passed);
@@ -219,6 +221,42 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             Assert.Equal(FontVerificationStatus.Passed, quality.Verification["harfbuzz"]);
             Assert.Equal(FontVerificationStatus.Passed, quality.Verification["checksums"]);
             Assert.Equal(quality.Signals, result.Files[1].Faces[0].Quality.Signals);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task LoadFiles_ShouldVerifyFacesWithMonochromeBitmapsAndStillTellThemApartByTheBitmaps()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.Join(Path.GetTempPath(), "ass-embedded-bitmaps-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            // The same glyphs with different bitmaps for small sizes, as two builds of Calibri might have.
+            static byte[] WithBitmaps(byte strike) => GeneratedAnalysisFont.Create(modify: tables =>
+            {
+                tables["EBDT"] = [0, 2, 0, 0, strike, 0, 0, 0];
+                tables["EBLC"] = [0, 2, 0, 0, 0, 0, 0, 0];
+            });
+            var left = await WriteDataAsync(root, "left.ttf", WithBitmaps(1));
+            var right = await WriteDataAsync(root, "right.ttf", WithBitmaps(2));
+            var repository = new InMemoryFontRepository();
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+            await repository.WriteInventoryAsync(generation, [left with { GenerationId = generation }, right with { GenerationId = generation }], token);
+
+            var result = await SourceWithPassingExternalNativeChecks(repository).LoadFilesAsync(generation, [left.Id, right.Id], token);
+
+            Assert.All(result.Faces, face => Assert.True(face.IsFunctionallyVerified, face.ClassificationError));
+            Assert.All(result.Files, file => Assert.Equal(FontVerificationStatus.NotApplicable, file.Faces[0].Quality.Verification["color"]));
+
+            // The bitmaps are still compared: neither Face stands in for the other.
+            var relationship = new FontRelationshipClassifier().Classify(result.Faces[0], result.Faces[1]);
+            Assert.Equal(FontRelationshipKind.SameIdentityContentConflict, relationship.Kind);
+            Assert.False(relationship.LeftCanReplaceRight || relationship.RightCanReplaceLeft);
         }
         finally
         {

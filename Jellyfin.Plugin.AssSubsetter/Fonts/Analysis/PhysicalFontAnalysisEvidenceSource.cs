@@ -27,7 +27,7 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
     // evidence keeps the names the inspector decoded, so a new inspection version is part of it.
     internal static readonly string DeepEvidenceKey = string.Join(
         '|',
-        "deep-v9",
+        "deep-v10",
         "inspection-" + FontFaceInspector.InspectionVersion.ToString(CultureInfo.InvariantCulture),
         RuntimeInformation.ProcessArchitecture,
         typeof(SKTypeface).Assembly.GetName().Version,

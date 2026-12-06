@@ -11,7 +11,10 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 internal static class OpenTypeFeatureVerifier
 {
     private static readonly string[] _layoutTags = ["GDEF", "GPOS", "GSUB", "BASE", "JSTF", "MATH", "kern", "kerx", "morx"];
-    private static readonly string[] _colorTags = ["COLR", "CPAL", "CBDT", "CBLC", "sbix", "SVG ", "EBDT", "EBLC"];
+    // EBDT and EBLC hold monochrome or grayscale bitmaps, not color glyphs: hb-subset drops them, and libass loads every
+    // glyph with FT_LOAD_NO_BITMAP, so no subset is drawn from them. Faces are still compared on them, in the
+    // ColorAndBitmap semantic group.
+    private static readonly string[] _colorTags = ["COLR", "CPAL", "CBDT", "CBLC", "sbix", "SVG "];
     private static readonly string[] _variationTags = ["fvar", "gvar", "CFF2", "avar", "HVAR", "VVAR", "MVAR", "STAT", "cvar"];
 
     /// <summary>

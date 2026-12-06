@@ -245,6 +245,29 @@ public sealed class FontQualityVerifierTests
         Assert.Equal(FontVerificationStatus.Failed, Verify(overlapping)["color"]);
     }
 
+    [Theory]
+    [InlineData("EBDT EBLC", false, FontVerificationStatus.NotApplicable)] // As in Calibri: bitmaps for small sizes.
+    [InlineData("EBDT EBLC", true, FontVerificationStatus.Passed)]
+    [InlineData("CBDT CBLC", false, FontVerificationStatus.Unknown)]
+    public void Verify_ShouldCheckOnlyColorGlyphTablesAsColor(string bitmapTables, bool colorLayers, FontVerificationStatus expected)
+    {
+        // Monochrome and grayscale bitmaps are no color glyphs, and no subset is drawn from them.
+        var data = GeneratedAnalysisFont.Create(modify: tables =>
+        {
+            if (colorLayers)
+            {
+                AddColorTables(tables, 0);
+            }
+
+            foreach (var tag in bitmapTables.Split(' '))
+            {
+                tables[tag] = [0, 2, 0, 0, 0, 0, 0, 0];
+            }
+        });
+
+        Assert.Equal(expected, Verify(data)["color"]);
+    }
+
     [Fact]
     public void Verify_ShouldValidateVariableAxisAndGlyphOffsets()
     {
