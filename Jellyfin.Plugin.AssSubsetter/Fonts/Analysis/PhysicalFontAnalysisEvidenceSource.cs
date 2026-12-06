@@ -426,10 +426,14 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
                     continue;
                 }
 
+                // A Face drawn through a legacy cmap is checked as the Unicode copy its subsets are made from: Skia,
+                // FreeType, HarfBuzz and libass find characters through a Unicode cmap, and libass without iconv only so.
+                var unicodeFont = LegacyCmap.ToUnicodeFont(sourceFace);
+                var (checkedData, checkedFace) = unicodeFont is null ? (data, sourceFace) : (unicodeFont, OpenTypeFontReader.Read(unicodeFont).Faces[0]);
                 var includeFingerprints = glyphIndexes?.Contains(record.FaceIndex) != false;
                 var mapping = ValidateMappings(
-                    data,
-                    sourceFace,
+                    checkedData,
+                    checkedFace,
                     inspected,
                     includeFingerprints,
                     cancellationToken,
@@ -439,7 +443,7 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
                 var verificationKey = new VerificationKey(file.Id, record.FaceIndex, mapping is not null);
                 if (!earlierVerifications.TryGetValue(verificationKey, out var verification))
                 {
-                    verification = FontQualityVerifier.Verify(data, sourceFace, inspected, mapping is not null, _verifyFreeType, _verifyLibass, cancellationToken);
+                    verification = FontQualityVerifier.Verify(checkedData, checkedFace, inspected, mapping is not null, _verifyFreeType, _verifyLibass, sourceFace, cancellationToken);
                 }
 
                 verifications[verificationKey] = verification;

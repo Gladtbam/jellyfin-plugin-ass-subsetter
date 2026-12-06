@@ -59,7 +59,10 @@ public static class FontIdentityResolver
             face.Weight,
             face.Width,
             face.Slant,
-            ResolveVersion(face, names));
+            ResolveVersion(face, names))
+        {
+            MapsThroughLegacyCmap = face.MapsThroughLegacyCmap
+        };
         return WithNameRoles(identity, face.NameRecords);
     }
 
@@ -115,8 +118,11 @@ public static class FontIdentityResolver
                 instance.IsItalic ? "italic" : "upright"));
         }
 
+        // An embedded subset of a Face drawn through a legacy cmap borrows a tricky name, so FreeType runs its hinting
+        // programs as GDI does, unless the Face's own family already carries one.
         var tricky = FreeTypeTrickyFonts.Match(face.FamilyName)
-            ?? records.Where(record => record.NameId is 1 or 16).Select(record => FreeTypeTrickyFonts.Match(record.Value)).FirstOrDefault(name => name is not null);
+            ?? records.Where(record => record.NameId is 1 or 16).Select(record => FreeTypeTrickyFonts.Match(record.Value)).FirstOrDefault(name => name is not null)
+            ?? (identity.MapsThroughLegacyCmap ? FreeTypeTrickyFonts.BorrowedName : null);
         return WithNameRoles(identity, records) with
         {
             FamilyNames = familyNames,

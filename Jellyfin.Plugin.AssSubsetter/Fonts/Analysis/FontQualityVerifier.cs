@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using Jellyfin.Plugin.AssSubsetter.Core;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Native;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -13,6 +14,21 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 /// <summary>Verifies quality evidence and distinguishes absent or unsupported optional capabilities.</summary>
 internal static class FontQualityVerifier
 {
+    private const string HarfBuzzProbeFamily = "AssSubsetterQualityProbe";
+
+    /// <summary>Runs every quality check on one Face.</summary>
+    /// <param name="data">The font file the Face is read from.</param>
+    /// <param name="face">The Face that renderers read.</param>
+    /// <param name="inspected">The Face's inspection, whose mappings the checks look characters up by.</param>
+    /// <param name="skiaSucceeded">Whether Skia mapped every character as the inspection did.</param>
+    /// <param name="verifyFreeType">Replaces the FreeType check.</param>
+    /// <param name="verifyLibass">Replaces the libass check.</param>
+    /// <param name="source">
+    /// The Face as its file holds it, when <paramref name="face"/> is a standalone copy of it with a Unicode cmap in place
+    /// of a legacy one: the checksums are those of the file's own tables.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the layout check.</param>
+    /// <returns>The status of each check by name.</returns>
     internal static Dictionary<string, FontVerificationStatus> Verify(
         byte[] data,
         OpenTypeFace face,
@@ -20,16 +36,19 @@ internal static class FontQualityVerifier
         bool skiaSucceeded,
         Func<byte[], int, InspectedFontFace, FontVerificationStatus>? verifyFreeType = null,
         Func<byte[], InspectedFontFace, FontVerificationStatus>? verifyLibass = null,
+        OpenTypeFace? source = null,
         CancellationToken cancellationToken = default)
     {
+        // The checks open the Face at the index of the bytes they are given, which a standalone copy changes.
+        var probed = inspected.FaceIndex == face.FaceIndex ? inspected : inspected with { FaceIndex = face.FaceIndex };
         return new Dictionary<string, FontVerificationStatus>(StringComparer.Ordinal)
         {
-            ["checksums"] = Status(face.Tables.Values.All(HasValidChecksum)),
+            ["checksums"] = Status((source ?? face).Tables.Values.All(HasValidChecksum)),
             ["embeddingRights"] = EmbeddingRights(face),
             ["skia"] = Status(skiaSucceeded),
-            ["harfbuzz"] = VerifyHarfBuzz(data, face.FaceIndex, inspected),
-            ["freetype"] = (verifyFreeType ?? FreeTypeFontVerifier.Verify)(data, face.FaceIndex, inspected),
-            ["libass"] = (verifyLibass ?? LibassFontVerifier.Verify)(data, inspected),
+            ["harfbuzz"] = VerifyHarfBuzz(data, face.FaceIndex, probed),
+            ["freetype"] = (verifyFreeType ?? FreeTypeFontVerifier.Verify)(data, face.FaceIndex, probed),
+            ["libass"] = (verifyLibass ?? LibassFontVerifier.Verify)(data, probed),
             ["layout"] = OpenTypeFeatureVerifier.VerifyLayout(face, data, cancellationToken),
             ["vertical"] = VerifyVertical(face),
             ["color"] = OpenTypeFeatureVerifier.VerifyColor(face),
@@ -104,6 +123,10 @@ internal static class FontQualityVerifier
 
         var scalar = inspected.UnicodeMappings.Keys.Min();
         var subset = HarfBuzzSubsetNative.SubsetFont(data, checked((uint)faceIndex), [scalar], NullLogger.Instance);
+
+        // hb-subset keeps only US-English Windows names, and every embedded subset is renamed, which writes them where
+        // missing: a Face named only in other languages or on the Macintosh platform is embedded as the renamed subset.
+        subset = subset is { Length: > 0 } ? FontNameRewriter.RenameFontFamily(subset, HarfBuzzProbeFamily) : null;
         if (subset is null || subset.Length == 0)
         {
             return FontVerificationStatus.Failed;

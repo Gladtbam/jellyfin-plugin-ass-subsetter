@@ -26,7 +26,7 @@ public static class FontFaceInspector
     public const string Cff2Technology = "OpenType CFF2";
 
     /// <summary>The <see cref="InspectionVersion"/> on every platform but macOS, which adds one to it.</summary>
-    internal const int BaseInspectionVersion = 5;
+    internal const int BaseInspectionVersion = 6;
 
     /// <summary>
     /// Gets the version of the evidence this inspector extracts. Inventory records written by an earlier version are
@@ -40,7 +40,8 @@ public static class FontFaceInspector
     /// also refused every collection Face past the first, which Skia could not open there by its index; macOS is one
     /// version ahead, so those files were inspected again there while Windows and Linux kept what they inspected.
     /// Version 4, 5 on macOS, refused a Face whose Unicode cmap maps a character to two glyphs or maps a surrogate,
-    /// where it now leaves those characters out of the coverage.
+    /// where it now leaves those characters out of the coverage. Version 5, 6 on macOS, refused a Face that maps
+    /// characters only through a Windows legacy CJK cmap, which it now reads by the cmap's code page.
     /// </remarks>
     public static int InspectionVersion { get; } = OperatingSystem.IsMacOS() ? BaseInspectionVersion + 1 : BaseInspectionVersion;
 
@@ -135,6 +136,9 @@ public static class FontFaceInspector
                 HeadRevision = headRevision,
                 VendorId = ReadVendorId(face),
                 ValidCmapCount = validCmaps,
+
+                // Characters with neither a valid Unicode nor a symbol subtable can only come from a legacy one.
+                MapsThroughLegacyCmap = validCmaps == 0,
                 UnicodeCoverage = coverage,
                 UnicodeMappings = ordinary.Dictionary ?? new Dictionary<uint, ushort>(),
                 IsMappingComplete = complete,
@@ -333,6 +337,17 @@ public static class FontFaceInspector
         if (!sawUnicodeRecord && symbolOffset is { } symbolSubtable && ReadSymbolCoverage(data[symbolSubtable..], ranges, ordinary))
         {
             validCount++;
+        }
+        else if (!sawUnicodeRecord && symbolOffset is null && LegacyCmap.Read(data) is { } legacy)
+        {
+            // Renderers draw a font with neither a Unicode nor a symbol cmap through its first Windows legacy cmap, by
+            // each character's code in that cmap's code page. That is still no Unicode cmap, so it is not counted valid.
+            complete &= legacy.Complete;
+            foreach (var (scalar, glyph) in legacy.Mappings)
+            {
+                AddMapping(ordinary, excluded, scalar, glyph);
+                ranges.Add(new UnicodeRange(scalar, scalar));
+            }
         }
 
         // A character the Unicode subtables map to two glyphs, within one subtable or across them, is drawn with

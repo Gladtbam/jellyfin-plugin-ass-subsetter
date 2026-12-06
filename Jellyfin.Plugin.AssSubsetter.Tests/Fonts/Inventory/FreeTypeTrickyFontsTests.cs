@@ -19,6 +19,12 @@ public sealed class FreeTypeTrickyFontsTests
         Assert.Equal(expected, FreeTypeTrickyFonts.Match(familyName));
     }
 
+    [Fact]
+    public void BorrowedName_ShouldBeOneFreeTypeRecognisesAfterAPrefix()
+    {
+        Assert.Equal(FreeTypeTrickyFonts.BorrowedName, FreeTypeTrickyFonts.Match("ABCD1234-" + FreeTypeTrickyFonts.BorrowedName));
+    }
+
     [Theory]
     [InlineData("DFKai-SB", true)]
     [InlineData("MingLiU", true)]

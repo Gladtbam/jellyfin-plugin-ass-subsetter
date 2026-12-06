@@ -218,6 +218,47 @@ public sealed class HarfBuzzSubsetNativeTests
         Assert.Equal((400, 5, false), (inspected.Weight, inspected.Width, inspected.IsItalic));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SubsetFont_ShouldGiveAFaceWithOnlyALegacyCmapAUnicodeCmap(bool inCollection)
+    {
+        // Big5 A4A4 is U+4E2D and the user-defined FA40 is U+E000; hb-subset alone would keep no mapping of either.
+        var legacy = GeneratedAnalysisFont.Create(CmapTables.Format2Big5((0x20, 1), (0xA4A4, 2), (0xFA40, 4)));
+        var font = inCollection ? TestFontBuilder.Collection(GeneratedAnalysisFont.Create(), legacy) : legacy;
+
+        var subset = HarfBuzzSubsetNative.SubsetFont(font, inCollection ? 1U : 0U, [0x4E2D, 0xE000], NullLogger.Instance);
+
+        Assert.NotNull(subset);
+        var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(subset).Faces[0]);
+        Assert.True(inspected.IsClassifiable, inspected.Error);
+        Assert.True(inspected.ValidCmapCount > 0);
+        Assert.Equal([0x4E2DU, 0xE000U], inspected.UnicodeMappings.Keys.Order());
+        Assert.Equal(520, Advance(subset, inspected.UnicodeMappings[0x4E2D]));
+        Assert.Equal(540, Advance(subset, inspected.UnicodeMappings[0xE000]));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SubsetFont_ShouldKeepTheHintingProgramsOnlyOfAFaceWithOnlyALegacyCmap(bool legacy)
+    {
+        // Such a font was made for GDI, which runs them, and some assemble their strokes there.
+        var cmap = legacy ? CmapTables.Format2Big5((0xA4A4, 2)) : CmapTables.Format4(((3, 1), [(0x4E2D, 0x4E2D, 2)]));
+        var font = GeneratedAnalysisFont.Create(cmap, tables =>
+        {
+            tables["fpgm"] = [0xB0, 0x00, 0x2C];
+            tables["prep"] = [0xB0, 0x00, 0x2C];
+            tables["cvt "] = [0x00, 0x10, 0x00, 0x20];
+        });
+
+        var subset = Subset(font, [0x4E2D]);
+
+        Assert.Equal(legacy, Table(subset, "fpgm").Length > 0);
+        Assert.Equal(legacy, Table(subset, "prep").Length > 0);
+        Assert.Equal(legacy, Table(subset, "cvt ").Length > 0);
+    }
+
     private static byte[] Subset(byte[] font, uint[] codepoints)
         => HarfBuzzSubsetNative.SubsetFont(font, 0, codepoints, NullLogger.Instance) ?? throw new InvalidOperationException("Subsetting failed.");
 

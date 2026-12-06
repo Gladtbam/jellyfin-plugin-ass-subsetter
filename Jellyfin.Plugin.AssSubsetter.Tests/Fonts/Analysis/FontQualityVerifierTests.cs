@@ -121,6 +121,65 @@ public sealed class FontQualityVerifierTests
     }
 
     [Fact]
+    public void Verify_ShouldSubsetAFaceNamedOnlyInAnotherLanguageAsItIsEmbedded()
+    {
+        // HarfBuzz drops the Traditional Chinese names; renaming the subset, as every embedded subset is, writes them.
+        var names = TestFontBuilder.Sfnt().WithNameRecords((3, 1, 0x0404, 1, "華康測試體"), (3, 1, 0x0404, 2, "Regular"), (3, 1, 0x0404, 6, "DFTest-W3")).Build();
+        var font = GeneratedAnalysisFont.Create(modify: tables => tables["name"] = OpenTypeFontReader.Read(names).Faces[0].Tables[OpenTypeTag.FromString("name")].Data.ToArray());
+
+        Assert.Equal(FontVerificationStatus.Passed, Verify(font)["harfbuzz"]);
+    }
+
+    [Fact]
+    public void Verify_ShouldCheckTheChecksumsOfTheTablesTheFileHolds()
+    {
+        // The Unicode copy writes its cmap with the checksum of the new bytes, but the file's own one is still wrong.
+        var font = GeneratedAnalysisFont.Create(CmapTables.Format4(((3, 4), [(0xA4A4, 0xA4A4, 2)])));
+        var cmapTag = OpenTypeTag.FromString("cmap");
+        var record = Enumerable.Range(0, BinaryPrimitives.ReadUInt16BigEndian(font.AsSpan(4))).Select(index => 12 + (index * 16)).Single(offset => BinaryPrimitives.ReadUInt32BigEndian(font.AsSpan(offset)) == cmapTag);
+        BinaryPrimitives.WriteUInt32BigEndian(font.AsSpan(record + 4), BinaryPrimitives.ReadUInt32BigEndian(font.AsSpan(record + 4)) ^ 1);
+        var legacy = OpenTypeFontReader.Read(font).Faces[0];
+        var unicode = LegacyCmap.ToUnicodeFont(legacy)!;
+        var copy = OpenTypeFontReader.Read(unicode).Faces[0];
+        var inspected = FontFaceInspector.Inspect(legacy);
+
+        var withSource = FontQualityVerifier.Verify(unicode, copy, inspected, true, (_, _, _) => FontVerificationStatus.Unknown, (_, _) => FontVerificationStatus.Unknown, legacy, TestContext.Current.CancellationToken);
+        var copyAlone = FontQualityVerifier.Verify(unicode, copy, inspected, true, (_, _, _) => FontVerificationStatus.Unknown, (_, _) => FontVerificationStatus.Unknown, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(FontVerificationStatus.Failed, withSource["checksums"]);
+        Assert.Equal(FontVerificationStatus.Passed, copyAlone["checksums"]);
+    }
+
+    [Fact]
+    public void Verify_ShouldDrawACollectionFaceWithOnlyALegacyCmapThroughItsUnicodeCopy()
+    {
+        Assert.SkipUnless(LibassFontVerifier.IsAvailable, "Requires a loadable libass.");
+        var path = new[]
+        {
+            @"C:\Windows\Fonts\arial.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        }.FirstOrDefault(File.Exists);
+        Assert.SkipWhen(path is null, "Requires a renderable single-face system font.");
+        var source = OpenTypeFontReader.Read(File.ReadAllBytes(path!)).Faces[0];
+        var glyph = FontFaceInspector.Inspect(source).UnicodeMappings['A'];
+
+        // The real outline of "A", reachable only through Big5 A4A4, which is U+4E2D, in the second Face of a collection.
+        var cmap = CmapTables.Format4(((3, 4), [(0xA4A4, 0xA4A4, glyph)]));
+        var legacyFont = StandaloneFace.Copy(source, new Dictionary<uint, byte[]> { [OpenTypeTag.FromString("cmap")] = cmap });
+        var legacy = OpenTypeFontReader.Read(TestFontBuilder.Collection(GeneratedAnalysisFont.Create(), legacyFont!)).Faces[1];
+        var inspected = FontFaceInspector.Inspect(legacy);
+        var unicode = LegacyCmap.ToUnicodeFont(legacy)!;
+
+        var verification = FontQualityVerifier.Verify(unicode, OpenTypeFontReader.Read(unicode).Faces[0], inspected, true, source: legacy, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Equal(0x4E2DU, Assert.Single(inspected.UnicodeMappings).Key);
+        Assert.Equal(FontVerificationStatus.Passed, verification["harfbuzz"]);
+        Assert.Equal(FontVerificationStatus.Passed, verification["libass"]);
+        Assert.NotEqual(FontVerificationStatus.Failed, verification["freetype"]);
+    }
+
+    [Fact]
     public void LibassProbe_ShouldRenderARealFontOnLinux()
     {
         const string FontPath = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";

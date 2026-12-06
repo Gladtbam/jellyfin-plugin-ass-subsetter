@@ -28,6 +28,9 @@ public static class FontNameRewriter
     // Family, full and PostScript names that renderers (libass, GDI) read from US-English Windows records.
     private static readonly ushort[] _requiredWindowsNameIds = [1, 4, 6];
 
+    // The same, when the typographic family is given a name of its own, which FreeType reads before the family.
+    private static readonly ushort[] _requiredWindowsNameIdsWithTypographicFamily = [1, 4, 6, 16];
+
     /// <summary>
     ///     Generates a random 8-character uppercase alphanumeric prefix, matching the style used by mkvlib/mkvtool.
     /// </summary>
@@ -45,7 +48,21 @@ public static class FontNameRewriter
     /// <param name="fontData">The raw binary font data (TTF/OTF).</param>
     /// <param name="newFamilyName">The new family name to set (e.g., a random 8-char prefix).</param>
     /// <returns>The modified font binary with the renamed family, or null if the operation failed.</returns>
-    public static byte[]? RenameFontFamily(byte[] fontData, string newFamilyName)
+    public static byte[]? RenameFontFamily(byte[] fontData, string newFamilyName) => RenameFontFamily(fontData, newFamilyName, null);
+
+    /// <summary>
+    ///     Renames the font family, giving the typographic family (Name ID 16) a name of its own when one is given.
+    ///     FreeType names a Face by its typographic family before its family; libass, and GDI, match only the family
+    ///     and full names.
+    /// </summary>
+    /// <param name="fontData">The raw binary font data (TTF/OTF).</param>
+    /// <param name="newFamilyName">The new family name to set.</param>
+    /// <param name="typographicFamilyName">
+    ///     The typographic family to write, with a US-English Windows record where there is none, or
+    ///     <see langword="null"/> to give it the new family name as well.
+    /// </param>
+    /// <returns>The modified font binary with the renamed family, or null if the operation failed.</returns>
+    internal static byte[]? RenameFontFamily(byte[] fontData, string newFamilyName, string? typographicFamilyName)
     {
         if (fontData == null || fontData.Length < 12)
         {
@@ -132,7 +149,7 @@ public static class FontNameRewriter
             if (isTargetNameId)
             {
                 // Replace with new family name, PostScript name: ASCII, no spaces
-                stringBytes = GetEncodedString(newFamilyName, platformId, nameId == 6);
+                stringBytes = GetEncodedString(nameId == 16 ? typographicFamilyName ?? newFamilyName : newFamilyName, platformId, nameId == 6);
             }
             else
             {
@@ -154,7 +171,7 @@ public static class FontNameRewriter
             newStringData.AddRange(stringBytes);
         }
 
-        AddMissingWindowsNames(newRecords, newStringData, newFamilyName);
+        AddMissingWindowsNames(newRecords, newStringData, newFamilyName, typographicFamilyName);
 
         // Build the new name table
         var newNameTableSize = 6 + (newRecords.Count * 12) + newStringData.Count;
@@ -190,10 +207,10 @@ public static class FontNameRewriter
     /// <summary>
     ///     HarfBuzz keeps only US-English Windows name records when subsetting, so a font whose family names
     ///     were Mac-only or in other languages comes back without them, and renaming has nothing to replace.
-    ///     Add the renamed family, full and PostScript names as US-English Windows records where missing,
-    ///     then restore the record order the OpenType specification requires.
+    ///     Add the renamed family, full and PostScript names, and a given typographic family, as US-English Windows
+    ///     records where missing, then restore the record order the OpenType specification requires.
     /// </summary>
-    private static void AddMissingWindowsNames(List<NameRecord> records, List<byte> stringData, string newFamilyName)
+    private static void AddMissingWindowsNames(List<NameRecord> records, List<byte> stringData, string newFamilyName, string? typographicFamilyName)
     {
         // Follow the encoding the font already uses on the Windows platform, e.g. 0 for symbol fonts.
         var encodingId = UnicodeBmpEncodingId;
@@ -206,14 +223,15 @@ public static class FontNameRewriter
             }
         }
 
-        foreach (var nameId in _requiredWindowsNameIds)
+        var nameIds = typographicFamilyName is null ? _requiredWindowsNameIds : _requiredWindowsNameIdsWithTypographicFamily;
+        foreach (var nameId in nameIds)
         {
             if (records.Exists(record => record._platformId == WindowsPlatformId && record._languageId == UsEnglishLanguageId && record._nameId == nameId))
             {
                 continue;
             }
 
-            var bytes = GetEncodedString(newFamilyName, WindowsPlatformId, nameId == 6);
+            var bytes = GetEncodedString(nameId == 16 ? typographicFamilyName! : newFamilyName, WindowsPlatformId, nameId == 6);
             records.Add(new NameRecord
             {
                 _platformId = WindowsPlatformId,

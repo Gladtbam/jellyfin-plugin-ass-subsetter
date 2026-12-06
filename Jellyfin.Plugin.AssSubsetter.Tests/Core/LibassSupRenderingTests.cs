@@ -8,6 +8,7 @@ using Jellyfin.Plugin.AssSubsetter.Helpers;
 using Jellyfin.Plugin.AssSubsetter.Models;
 using Jellyfin.Plugin.AssSubsetter.Native;
 using Jellyfin.Plugin.AssSubsetter.Services;
+using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Fixtures;
 using Jellyfin.Plugin.AssSubsetter.Tests.Middleware;
 using Jellyfin.Plugin.AssSubsetter.Tests.Services;
 using Microsoft.Extensions.Logging;
@@ -120,6 +121,33 @@ public sealed class LibassSupRenderingTests : IDisposable
         Assert.Equal(0, sup.UncoveredCharacterCount);
         Assert.Single(ass.Fonts);
         Assert.Null(ass.FallbackFamily);
+    }
+
+    [Fact]
+    public async Task GenerateSupArtifactAsync_ShouldHaveFreeTypeRunTheHintingProgramsOfAFallbackFaceWithOnlyALegacyCmap()
+    {
+        // Big5 A4A4 is U+4E2D, which only the fallback Face draws.
+        const string Family = "Deterministic Subset Fixture";
+        var path = Path.Join(_root, "big5.ttf");
+        var data = GeneratedAnalysisFont.Create(CmapTables.Format2Big5((0xA4A4, 2)));
+        await File.WriteAllBytesAsync(path, data, TestContext.Current.CancellationToken);
+        var fallback = new RuntimeFontFace(0, path, 0, Family, "Regular", [Family], 400, 5, 0, false, false, "TrueType", 0, true)
+        {
+            ContentHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)),
+            UnicodeCoverage = [new UnicodeRange(0x4E2D, 0x4E2D)]
+        };
+        var library = await PublishAsync(await FaceAsync("primary.ttf", "Primary Sans", ('A', Short)), fallback);
+        var source = await SourceAsync(Script("Primary Sans", "A\u4E2D"));
+        var processor = new AssProcessor(() => new PluginConfiguration(), library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
+
+        var sup = await processor.GenerateSupArtifactAsync(source, TestContext.Current.CancellationToken);
+
+        Assert.NotNull(sup);
+        Assert.Equal(0, sup.UncoveredCharacterCount);
+        Assert.Equal(2, sup.Fonts.Count);
+        var names = FontNameRewriterTests.ReadNames(sup.Fonts[1].Data.ToArray());
+        Assert.Contains((3, 1, 0x0409, 1, sup.FallbackFamily!), names);
+        Assert.Contains((3, 1, 0x0409, 16, sup.FallbackFamily + "-" + FreeTypeTrickyFonts.BorrowedName), names);
     }
 
     [Fact]

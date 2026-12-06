@@ -170,6 +170,21 @@ public sealed class FontIdentityResolverTests
     }
 
     [Fact]
+    public void CoversLookupNames_ShouldTellAFaceDrawnThroughALegacyCmapFromItsUnicodeCopy()
+    {
+        // The legacy Face's subsets borrow a tricky name, so FreeType runs its hinting programs; the copy's do not.
+        var record = Record("Example", Name(1, "Example"));
+        var legacy = FontIdentityResolver.WithLookupNames(FontIdentityResolver.Resolve(Face(Name(1, "Example")) with { MapsThroughLegacyCmap = true }), record);
+        var unicode = LookupIdentity(record);
+
+        Assert.Equal(FreeTypeTrickyFonts.BorrowedName, legacy.TrickyFamily);
+        Assert.Null(unicode.TrickyFamily);
+        Assert.False(FontIdentityResolver.CoversLookupNames(unicode, legacy));
+        Assert.False(FontIdentityResolver.CoversLookupNames(legacy, unicode));
+        Assert.True(FontIdentityResolver.CoversLookupNames(legacy, FontIdentityResolver.WithLookupNames(legacy, record)));
+    }
+
+    [Fact]
     public void CoversLookupNames_ShouldRejectIdentitiesWithoutLookupNames()
     {
         var resolved = FontIdentityResolver.Resolve(Face(Name(1, "Foo")));

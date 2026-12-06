@@ -146,6 +146,40 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
         }
     }
 
+    [Fact]
+    public async Task LoadFiles_ShouldCheckAFaceWithOnlyALegacyCmapAsTheUnicodeCopyItsSubsetsComeFrom()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.Join(Path.GetTempPath(), "ass-legacy-cmap-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            // The same glyphs, once through a Big5 cmap and once through the Unicode cmap it reads as.
+            var legacy = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create(CmapTables.Format2Big5((0x20, 1), (0xA4A4, 2), (0xFA40, 3))));
+            var unicode = await WriteDataAsync(root, "right.ttf", GeneratedAnalysisFont.Create(CmapTables.Format4(((3, 1), [(0x20, 0x20, 1), (0x4E2D, 0x4E2D, 2), (0xE000, 0xE000, 3)]))));
+            var repository = new InMemoryFontRepository();
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+            await repository.WriteInventoryAsync(generation, [legacy with { GenerationId = generation }, unicode with { GenerationId = generation }], token);
+
+            var result = await SourceWithPassingExternalNativeChecks(repository).LoadFilesAsync(generation, [legacy.Id, unicode.Id], token);
+
+            Assert.All(result.Faces, face => Assert.True(face.IsDeepEvidenceComplete, face.ClassificationError));
+            Assert.Equal([0x20U, 0x4E2DU, 0xE000U], result.Faces[0].CharacterFingerprints.Keys.Order());
+            Assert.All(result.Faces[1].CharacterFingerprints, pair => Assert.Equal(pair.Value.ToArray(), result.Faces[0].CharacterFingerprints[pair.Key].ToArray()));
+            var quality = result.Files[0].Faces[0].Quality;
+            Assert.Equal(FontVerificationStatus.Passed, quality.Verification["harfbuzz"]);
+            Assert.Equal(FontVerificationStatus.Passed, quality.Verification["checksums"]);
+
+            // Of two otherwise identical copies, the one with a Unicode cmap scores higher.
+            Assert.DoesNotContain(FontQualitySignal.ValidCmap, quality.Signals);
+            Assert.Contains(FontQualitySignal.ValidCmap, result.Files[1].Faces[0].Quality.Signals);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

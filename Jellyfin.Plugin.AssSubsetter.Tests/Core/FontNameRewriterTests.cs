@@ -66,6 +66,24 @@ public sealed class FontNameRewriterTests
     }
 
     [Fact]
+    public void RenameFontFamily_ShouldWriteAGivenTypographicFamilyWhereverItGoes()
+    {
+        const string Typographic = NewName + "-DFKaiShu";
+        var withOne = TestFontBuilder.Sfnt().WithNameRecords((1, 0, 0, 16, "Example"), (3, 1, 0x0409, 1, "Example"), (3, 1, 0x0409, 16, "Example")).Build();
+        var withoutOne = TestFontBuilder.Sfnt().WithNameRecords((3, 1, 0x0409, 1, "Example")).Build();
+
+        Assert.Equal(
+            [
+                (1, 0, 0, 16, Typographic), (3, 1, 0x0409, 1, NewName), (3, 1, 0x0409, 4, NewName),
+                (3, 1, 0x0409, 6, NewName), (3, 1, 0x0409, 16, Typographic),
+            ],
+            ReadNames(Assert.IsType<byte[]>(FontNameRewriter.RenameFontFamily(withOne, NewName, Typographic))));
+        Assert.Equal(
+            [(3, 1, 0x0409, 1, NewName), (3, 1, 0x0409, 4, NewName), (3, 1, 0x0409, 6, NewName), (3, 1, 0x0409, 16, Typographic)],
+            ReadNames(Assert.IsType<byte[]>(FontNameRewriter.RenameFontFamily(withoutOne, NewName, Typographic))));
+    }
+
+    [Fact]
     public void RenameFontFamily_ShouldKeepSymbolEncodingForAddedWindowsNames()
     {
         var font = TestFontBuilder.Sfnt().WithNameRecords((3, 0, 0x0409, 2, "Regular")).Build();

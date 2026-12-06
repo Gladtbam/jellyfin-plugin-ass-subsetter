@@ -355,7 +355,7 @@ public class AssProcessor
                         continue;
                     }
 
-                    var rewrittenData = FontNameRewriter.RenameFontFamily(subsetData, first.Prefix);
+                    var rewrittenData = FontNameRewriter.RenameFontFamily(subsetData, first.Prefix, TypographicFamily(fontData, first.FaceIndex, first.Prefix));
                     if (rewrittenData is null)
                     {
                         hasMissingFonts = true;
@@ -572,7 +572,7 @@ public class AssProcessor
             // A variable fallback Face is drawn at its regular instance, the weight libass asks for by default.
             var options = new HarfBuzzSubsetOptions(HarfBuzzSubsetNative.ResolveAxisLocations(fontData, faceIndex, FontDescriptor.RegularWeight), keepKerning);
             var subsetData = HarfBuzzSubsetNative.SubsetFont(fontData, faceIndex, assigned[index], options, _logger);
-            var rewrittenData = subsetData is { Length: > 0 } ? FontNameRewriter.RenameFontFamily(subsetData, family) : null;
+            var rewrittenData = subsetData is { Length: > 0 } ? FontNameRewriter.RenameFontFamily(subsetData, family, TypographicFamily(fontData, part.Face.FaceIndex, family)) : null;
             if (rewrittenData is null)
             {
                 uncovered.UnionWith(assigned[index]);
@@ -591,6 +591,20 @@ public class AssProcessor
 
         return (embedded == 0 ? null : family, uncovered.Count);
     }
+
+    /// <summary>
+    ///     The typographic family a subset gets besides its new family, or <see langword="null"/>. GDI runs every font's
+    ///     hinting programs, but FreeType, when libass asks for no hinting, runs only those of the tricky fonts it knows
+    ///     by the family it reads, which is the typographic family before the family. Fonts that map characters only
+    ///     through a legacy cmap were made for GDI, some assemble their strokes in those programs without being on
+    ///     FreeType's list, and their subsets keep the programs; the typographic family borrows a name from the list.
+    /// </summary>
+    /// <param name="fontData">The font file the subset comes from.</param>
+    /// <param name="faceIndex">The Face's index in the file.</param>
+    /// <param name="family">The subset's new family.</param>
+    /// <returns>The typographic family, or <see langword="null"/> to give it the new family.</returns>
+    private static string? TypographicFamily(byte[] fontData, int faceIndex, string family)
+        => FreeTypeTrickyFonts.Match(family) is null && LegacyCmap.MapsThroughLegacyCmap(fontData, faceIndex) ? family + "-" + FreeTypeTrickyFonts.BorrowedName : null;
 
     /// <summary>Reads a leased font file once for every request and Face of the subtitle that uses it.</summary>
     /// <param name="path">The leased font path.</param>

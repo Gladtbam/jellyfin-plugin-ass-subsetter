@@ -55,8 +55,14 @@ public sealed record FontIdentityEvidence(
     /// <summary>Gets the published Face's normalized family and style, which runtime lookup ranks and groups by.</summary>
     public string? RuntimeStyle { get; init; }
 
-    /// <summary>Gets the family name FreeType treats as tricky, matched case-sensitively, or <see langword="null"/>.</summary>
+    /// <summary>
+    /// Gets the family name FreeType treats as tricky, matched case-sensitively, or the one an embedded subset of the Face
+    /// borrows to be treated so; otherwise <see langword="null"/>.
+    /// </summary>
     public string? TrickyFamily { get; init; }
+
+    /// <summary>Gets a value indicating whether the Face maps characters only through a Windows legacy CJK cmap.</summary>
+    public bool MapsThroughLegacyCmap { get; init; }
 
     /// <summary>Gets a value indicating whether the lookup-name roles were resolved from a published Face.</summary>
     public bool HasLookupNames { get; init; }

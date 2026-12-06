@@ -14,6 +14,12 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 /// </remarks>
 internal static class FreeTypeTrickyFonts
 {
+    /// <summary>
+    ///     The name a font that needs its hinting programs, but is not one FreeType knows, carries in the family name
+    ///     FreeType reads, so that FreeType runs them as well: a DynaLab name from the list, like the old fonts that need it.
+    /// </summary>
+    internal const string BorrowedName = "DFKaiShu";
+
     private static readonly string[] _familyNames =
     [
         "cpop", "DFGirl-W6-WIN-BF", "DFGothic-EB", "DFGyoSho-Lt", "DFHei", "DFHSGothic-W5", "DFHSMincho-W3",

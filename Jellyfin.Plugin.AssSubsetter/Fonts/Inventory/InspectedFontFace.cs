@@ -61,6 +61,12 @@ public sealed record InspectedFontFace
     /// <summary>Gets the number of structurally valid cmap subtables.</summary>
     public int ValidCmapCount { get; init; }
 
+    /// <summary>
+    /// Gets a value indicating whether the Face maps characters only through a Windows legacy CJK cmap, which renderers
+    /// read by its code page.
+    /// </summary>
+    public bool MapsThroughLegacyCmap { get; init; }
+
     /// <summary>Gets normalized Unicode scalar-value coverage.</summary>
     public IReadOnlyList<UnicodeRange> UnicodeCoverage { get; init; } = [];
 

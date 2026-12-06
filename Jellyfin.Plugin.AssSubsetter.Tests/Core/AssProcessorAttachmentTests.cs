@@ -145,6 +145,60 @@ public sealed class AssProcessorAttachmentTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GenerateSubsetArtifactAsync_ShouldHaveFreeTypeRunTheHintingProgramsOfAFaceWithOnlyALegacyCmap(bool legacy)
+    {
+        var root = Path.Join(Path.GetTempPath(), "AssProcessorAttachmentTests_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            // Big5 A4A4 is U+4E2D. The fixture's family is on no FreeType list.
+            var fontPath = Path.Join(root, "big5.ttf");
+            var cmap = legacy ? CmapTables.Format2Big5((0xA4A4, 2)) : CmapTables.Format4(((3, 1), [(0x4E2D, 0x4E2D, 2)]));
+            var font = GeneratedAnalysisFont.Create(cmap, tables =>
+            {
+                tables["fpgm"] = [0xB0, 0x00, 0x2C];
+                tables["prep"] = [0xB0, 0x00, 0x2C];
+                tables["cvt "] = [0x00, 0x10, 0x00, 0x20];
+            });
+            await File.WriteAllBytesAsync(fontPath, font, TestContext.Current.CancellationToken);
+            var input = Path.Join(root, "input.ass");
+            const string Content = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Regular,Deterministic Subset Fixture,20\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Regular,\u4E2D";
+            await File.WriteAllTextAsync(input, Content, TestContext.Current.CancellationToken);
+            var processor = new AssProcessor(
+                () => new PluginConfiguration(),
+                (_, _, _) => Task.FromResult<FontFileLease?>(new FontFileLease(fontPath, 0, () => ValueTask.CompletedTask)),
+                () => "SHAREDFAMILY",
+                new AssDocumentParser(),
+                NullLogger<AssProcessor>.Instance);
+
+            var artifact = await processor.GenerateSubsetArtifactAsync(input, TestContext.Current.CancellationToken);
+
+            // libass matches the family, which the script names; FreeType reads the typographic family, which carries
+            // a name from its tricky-font list, and then runs the programs the subset keeps even unhinted.
+            Assert.NotNull(artifact);
+            var subset = Assert.Single(artifact.Fonts).Data.ToArray();
+            Assert.Contains("Style: Regular,SHAREDFAMILY,20", artifact.AssContent, StringComparison.Ordinal);
+            var names = FontNameRewriterTests.ReadNames(subset);
+            Assert.Contains(names, name => name is { PlatformId: 3, LanguageId: 0x0409, NameId: 1, Value: "SHAREDFAMILY" });
+            Assert.Equal(legacy, names.Contains((3, 1, 0x0409, 16, "SHAREDFAMILY-" + FreeTypeTrickyFonts.BorrowedName)));
+            Assert.Equal(legacy ? 1 : 0, names.Count(name => name.NameId == 16));
+            var face = OpenTypeFontReader.Read(subset).Faces[0];
+            Assert.Equal(0x4E2DU, Assert.Single(FontFaceInspector.Inspect(face).UnicodeMappings).Key);
+            Assert.Equal(legacy, face.Tables.ContainsKey(OpenTypeTag.FromString("fpgm")));
+            if (FreeTypeFontVerifier.IsAvailable)
+            {
+                Assert.Equal(legacy, FreeTypeFontVerifier.IsTricky(subset, 0));
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
     private static byte[] DefaultFontData()
     {
         using var stream = SKTypeface.Default.OpenStream();
