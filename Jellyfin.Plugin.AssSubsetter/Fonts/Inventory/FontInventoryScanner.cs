@@ -5,7 +5,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Security;
 using System.Security.Cryptography;
 using System.Text;
@@ -16,7 +15,6 @@ using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 using Microsoft.Extensions.Logging;
 using Microsoft.Win32.SafeHandles;
-using SkiaSharp;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 
@@ -940,10 +938,11 @@ public sealed class FontInventoryScanner : IDisposable
             return CreateUnclassifiable(observed, size, modified, hash, exception.Message);
         }
 
-        // Skia reads every Face of a collection from one view of the bytes already in memory.
+        // Skia reads every Face of a collection from one view of the bytes already in memory, pinned until Skia
+        // releases its last reference instead of copied.
         var faces = new List<FontFaceRecord>(container.Faces.Count);
         var errors = new List<(int FaceIndex, string Error)>();
-        using (var skiaData = CreateSkiaData(data))
+        using (var skiaData = SkiaFaceLoader.Wrap(data))
         {
             foreach (var face in container.Faces)
             {
@@ -1007,26 +1006,6 @@ public sealed class FontInventoryScanner : IDisposable
             Health = FontFileHealth.Healthy,
             Faces = faces
         };
-    }
-
-    // Lends Skia the managed bytes, pinned until Skia releases its last reference, instead of copying the file.
-    private static SKData CreateSkiaData(byte[] data)
-    {
-        var pin = GCHandle.Alloc(data, GCHandleType.Pinned);
-        try
-        {
-            return SKData.Create(pin.AddrOfPinnedObject(), data.Length, static (_, context) => ((GCHandle)context).Free(), pin)
-                ?? throw new InvalidOperationException("Skia could not wrap the font bytes.");
-        }
-        catch
-        {
-            if (pin.IsAllocated)
-            {
-                pin.Free();
-            }
-
-            throw;
-        }
     }
 
     private static FontFileRecord CreateUnclassifiable(

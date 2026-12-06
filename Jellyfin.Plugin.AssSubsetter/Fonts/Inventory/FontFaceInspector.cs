@@ -22,6 +22,12 @@ public static class FontFaceInspector
     private static readonly uint _postTag = OpenTypeTag.FromString("post");
     private static readonly uint _fvarTag = OpenTypeTag.FromString("fvar");
 
+    /// <summary>The technology of a Face whose outlines are CFF2, which HarfBuzz 8.3 cannot pin to an instance.</summary>
+    public const string Cff2Technology = "OpenType CFF2";
+
+    /// <summary>The <see cref="InspectionVersion"/> on every platform but macOS, which adds one to it.</summary>
+    internal const int BaseInspectionVersion = 4;
+
     /// <summary>
     /// Gets the version of the evidence this inspector extracts. Inventory records written by an earlier version are
     /// inspected again on the next scan instead of being reused.
@@ -30,12 +36,11 @@ public static class FontFaceInspector
     /// Version 1 decoded legacy CJK and Macintosh name encodings as UTF-16 or Latin-1, and refused fonts that map
     /// characters only through a Windows symbol cmap. Version 2 recorded neither the variation axes nor the named
     /// instances that lookup now resolves instance names and weights to. Version 3 refused a cmap format 4 subtable
-    /// whose length runs past the end of the cmap table, which FreeType and HarfBuzz cut to fit.
+    /// whose length runs past the end of the cmap table, which FreeType and HarfBuzz cut to fit. On macOS, version 4
+    /// also refused every collection Face past the first, which Skia could not open there by its index; macOS is one
+    /// version ahead, so those files are inspected again there while Windows and Linux keep what they inspected.
     /// </remarks>
-    public const int InspectionVersion = 4;
-
-    /// <summary>The technology of a Face whose outlines are CFF2, which HarfBuzz 8.3 cannot pin to an instance.</summary>
-    public const string Cff2Technology = "OpenType CFF2";
+    public static int InspectionVersion { get; } = OperatingSystem.IsMacOS() ? BaseInspectionVersion + 1 : BaseInspectionVersion;
 
     /// <summary>Extracts deterministic evidence from a validated Face without opening the source file again.</summary>
     /// <param name="face">The bounds-checked Face table directory.</param>
@@ -46,7 +51,7 @@ public static class FontFaceInspector
     /// <param name="data">The whole font file, shared by every Face of a collection.</param>
     /// <param name="face">The bounds-checked Face table directory parsed from the same bytes.</param>
     /// <returns>A classifiable result only when both direct parsing and Skia validation succeed.</returns>
-    public static InspectedFontFace Inspect(SKData data, OpenTypeFace face) => VerifyWithSkia(Inspect(face, inventoryOnly: false), data);
+    public static InspectedFontFace Inspect(SKData data, OpenTypeFace face) => VerifyWithSkia(Inspect(face, inventoryOnly: false), data, face);
 
     /// <summary>
     /// Extracts only what the inventory stores, and verifies that Skia can open the Face. The classification, coverage,
@@ -57,9 +62,9 @@ public static class FontFaceInspector
     /// <param name="data">The whole font file, shared by every Face of a collection.</param>
     /// <param name="face">The bounds-checked Face table directory parsed from the same bytes.</param>
     /// <returns>A classifiable result only when both direct parsing and Skia validation succeed.</returns>
-    internal static InspectedFontFace InspectForInventory(SKData data, OpenTypeFace face) => VerifyWithSkia(Inspect(face, inventoryOnly: true), data);
+    internal static InspectedFontFace InspectForInventory(SKData data, OpenTypeFace face) => VerifyWithSkia(Inspect(face, inventoryOnly: true), data, face);
 
-    private static InspectedFontFace VerifyWithSkia(InspectedFontFace inspected, SKData data)
+    private static InspectedFontFace VerifyWithSkia(InspectedFontFace inspected, SKData data, OpenTypeFace face)
     {
         ArgumentNullException.ThrowIfNull(data);
         if (!inspected.IsClassifiable)
@@ -67,7 +72,7 @@ public static class FontFaceInspector
             return inspected;
         }
 
-        using var typeface = SKTypeface.FromData(data, inspected.FaceIndex);
+        using var typeface = SkiaFaceLoader.Open(data, face);
         return typeface is null
             ? InspectedFontFace.Unclassifiable(inspected.FaceIndex, "Skia could not open the parsed physical Face.")
             : inspected;
@@ -158,7 +163,7 @@ public static class FontFaceInspector
             return inspected;
         }
 
-        using var typeface = SKTypeface.FromFile(path, face.FaceIndex);
+        using var typeface = SkiaFaceLoader.Open(path, face);
         return typeface is null
             ? InspectedFontFace.Unclassifiable(face.FaceIndex, "Skia could not open the parsed physical Face.")
             : inspected;
