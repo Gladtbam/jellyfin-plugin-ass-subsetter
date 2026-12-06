@@ -284,10 +284,14 @@ public sealed class FontInventoryScanner : IDisposable
         cancellationToken.ThrowIfCancellationRequested();
 
         var carried = carryForward ? CarryForward(policy, discovery.InaccessibleDirectories, published, previous.Count > 0, records) : [];
-        IReadOnlyList<FontFileRecord> all = carried.Count == 0
+        IEnumerable<FontFileRecord> all = carried.Count == 0
             ? records
-            : [.. records.Concat(carried).OrderBy(file => file.Path, FontPathComparison.Comparer)];
-        return new Observation(all, reusedCount + carried.Count, verifiedCount, [.. carried.Select(file => file.Path)], discovery.VanishedLinks);
+            : records.Concat(carried).OrderBy(file => file.Path, FontPathComparison.Comparer);
+
+        // Inspected, reused and carried records alike keep only the name records the inventory reads, so records
+        // published while the inventory kept the whole name table are trimmed as they are reused, without reading their
+        // files again.
+        return new Observation([.. all.Select(InventoryNameRecords.Trim)], reusedCount + carried.Count, verifiedCount, [.. carried.Select(file => file.Path)], discovery.VanishedLinks);
 
         async ValueTask ObserveAtIndexAsync(int index, CancellationToken token)
         {

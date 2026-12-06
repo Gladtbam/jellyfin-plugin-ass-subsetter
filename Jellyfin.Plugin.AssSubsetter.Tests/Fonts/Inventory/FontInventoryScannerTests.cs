@@ -439,8 +439,11 @@ public sealed class FontInventoryScannerTests : IDisposable
         using var scanner = CreateScanner(repository);
         await StageAndPublishAsync(scanner, repository);
         var legacy = Assert.Single(repository.PublishedFiles);
-        var incompleteGeneration = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
-        await repository.WriteInventoryAsync(incompleteGeneration, [legacy with { GenerationId = incompleteGeneration, Faces = [.. legacy.Faces.Select(face => face with { NameRecords = [] })] }], TestContext.Current.CancellationToken);
+
+        // The same inspector published the records, so only their missing names keep them from being reused.
+        var stripped = legacy with { Faces = [.. legacy.Faces.Select(face => face with { NameRecords = [] })] };
+        var incompleteGeneration = await repository.BeginGenerationAsync(CaptureInput(stripped), [], TestContext.Current.CancellationToken);
+        await repository.WriteInventoryAsync(incompleteGeneration, [stripped with { GenerationId = incompleteGeneration }], TestContext.Current.CancellationToken);
         await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = incompleteGeneration, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, TestContext.Current.CancellationToken);
         await StageAndPublishAsync(scanner, repository);
         Assert.Equal(0, repository.PerformanceSamples[^1].ReusedCount);
@@ -450,6 +453,39 @@ public sealed class FontInventoryScannerTests : IDisposable
         var face = Assert.Single(file.Faces);
         Assert.Contains(face.NameRecords, name => name.NameId == 6 && !string.IsNullOrWhiteSpace(name.Value));
         Assert.Equal(1, repository.PerformanceSamples[^1].ReusedCount);
+    }
+
+    [Fact]
+    public async Task RefreshAsync_ShouldTrimTheUnreadNamesOfAReusedRecordWithoutReadingTheFileAgain()
+    {
+        var token = TestContext.Current.CancellationToken;
+        Directory.CreateDirectory(_root);
+        await File.WriteAllBytesAsync(Path.Combine(_root, "named.ttf"), DefaultFontBytes(), token);
+        var repository = new InMemoryFontRepository();
+        using var scanner = CreateScanner(repository);
+        await StageAndPublishAsync(scanner, repository);
+        var current = Assert.Single(repository.PublishedFiles);
+        Assert.All(current.Faces.SelectMany(face => face.NameRecords), name => Assert.True(InventoryNameRecords.IsKept(name.NameId), $"Name ID {name.NameId}"));
+
+        // A generation the same inspector published while the inventory kept the whole name table.
+        OpenTypeNameRecord[] unread = [new(3, 1, 0x409, 0, "Copyright"), new(3, 1, 0x409, 13, "License"), new(3, 1, 0x409, 256, "Instance")];
+        var whole = current with { Faces = [.. current.Faces.Select(face => face with { NameRecords = [unread[0], .. face.NameRecords, .. unread[1..]] })] };
+        var earlier = await repository.BeginGenerationAsync(CaptureInput(whole), [], token);
+        await repository.WriteInventoryAsync(earlier, [whole with { GenerationId = earlier }], token);
+        await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = earlier, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, token);
+
+        var scan = await scanner.StageAsync(cancellationToken: token);
+        await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = scan.GenerationId, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" }, token);
+
+        Assert.Equal(["files-changed"], scan.ChangeReasons);
+        Assert.Equal(1, repository.PerformanceSamples[^1].ReusedCount);
+        var file = Assert.Single(repository.PublishedFiles);
+        Assert.Equal(scan.GenerationId, file.GenerationId);
+        Assert.Equal(current.Faces.Count, file.Faces.Count);
+        for (var index = 0; index < file.Faces.Count; index++)
+        {
+            Assert.Equal(current.Faces[index].NameRecords, file.Faces[index].NameRecords);
+        }
     }
 
     [Fact]
@@ -1057,6 +1093,13 @@ public sealed class FontInventoryScannerTests : IDisposable
         await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = generationId, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" }, TestContext.Current.CancellationToken);
 
     }
+
+    // The input a scan by the current inspector records for these files.
+    private FontAnalysisInputSnapshot CaptureInput(params FontFileRecord[] files)
+        => FontInventoryInputComparer.Capture(
+            files,
+            new FontDirectoryPolicyResolver(_root, null, null, includePlatformDefaults: false),
+            Jellyfin.Plugin.AssSubsetter.Fonts.Analysis.PhysicalFontAnalysisEvidenceSource.AnalysisCompatibilityKey);
 
     private FontInventoryScanner CreateScanner(InMemoryFontRepository repository)
     {
