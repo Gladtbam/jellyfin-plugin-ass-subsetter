@@ -1,6 +1,5 @@
 using System;
 using System.Buffers.Binary;
-using System.Collections.Generic;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 
@@ -16,24 +15,14 @@ internal static class Format4Length
 {
     private static readonly uint _cmapTag = OpenTypeTag.FromString("cmap");
 
-    /// <summary>Builds a standalone copy of a Face whose cmap format 4 subtables declare the length they use.</summary>
+    /// <summary>Builds a copy of a Face's cmap whose format 4 subtables declare the length they use.</summary>
     /// <param name="face">The bounds-checked Face table directory.</param>
-    /// <returns>The SFNT bytes, or <see langword="null"/> when no subtable looks a glyph ID up past its length.</returns>
-    internal static byte[]? Repair(OpenTypeFace face)
+    /// <returns>The cmap table, or <see langword="null"/> when no subtable looks a glyph ID up past its length.</returns>
+    internal static byte[]? LengthenedCmap(OpenTypeFace face)
     {
         ArgumentNullException.ThrowIfNull(face);
-        return face.Tables.TryGetValue(_cmapTag, out var cmap) && Lengthen(cmap.Data.Span) is { } lengthened
-            ? StandaloneFace.Copy(face, new Dictionary<uint, byte[]> { [_cmapTag] = lengthened })
-            : null;
+        return face.Tables.TryGetValue(_cmapTag, out var cmap) ? Lengthen(cmap.Data.Span) : null;
     }
-
-    /// <summary>
-    /// Builds a standalone copy of one Face of a font file whose cmap format 4 subtables declare the length they use.
-    /// </summary>
-    /// <param name="font">The whole font file.</param>
-    /// <param name="faceIndex">The Face's index in the file.</param>
-    /// <returns>The SFNT bytes, or <see langword="null"/> when the Face needs no copy or cannot be parsed.</returns>
-    internal static byte[]? Repair(byte[] font, int faceIndex) => OpenTypeFontReader.FindFace(font, faceIndex) is { } face ? Repair(face) : null;
 
     private static byte[]? Lengthen(ReadOnlySpan<byte> cmap)
     {

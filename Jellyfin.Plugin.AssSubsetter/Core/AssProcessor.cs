@@ -306,6 +306,9 @@ public class AssProcessor
                 readPaths.Add(file.Key);
                 CheckReadRequests();
 
+                // The file's own bytes are what the dependencies record; a Mac font suitcase is subset from its sfnt resources.
+                fontData = MacFontSuitcase.Standardize(fontData);
+
                 // Every request of a static Face, and the requests that pin a variable Face to the same instance, share
                 // one subset of the union of their characters.
                 var instances = new Dictionary<(int FaceIndex, int Weight), IReadOnlyList<KeyValuePair<uint, float>>>();
@@ -566,7 +569,7 @@ public class AssProcessor
         for (var index = 0; index < plan.Parts.Count; index++)
         {
             var part = plan.Parts[index];
-            var fontData = files[FontAcquisition.PathKey(part.Face.Path)];
+            var fontData = MacFontSuitcase.Standardize(files[FontAcquisition.PathKey(part.Face.Path)]);
             var faceIndex = (uint)part.Face.FaceIndex;
 
             // A variable fallback Face is drawn at its regular instance, the weight libass asks for by default.

@@ -178,18 +178,16 @@ public static partial class HarfBuzzSubsetNative
 
         // hb-subset writes only Unicode cmaps, so a Face that maps characters only through a legacy CJK cmap is subset as
         // the Unicode font that cmap reads as; the client's libass then draws it without converting characters itself.
-        // Such a font was made for GDI, which always runs its hinting programs, and some assemble their strokes there.
-        if (faceIndex <= int.MaxValue && LegacyCmap.ToUnicodeFont(fontData, (int)faceIndex) is { } unicode)
+        // HarfBuzz 8.3 would not find the glyph IDs a format 4 subtable looks up past its declared length, and refuses a
+        // Face whose post table it cannot read; those are subset from a copy that HarfBuzz reads as libass does.
+        if (faceIndex <= int.MaxValue && SubsetSource.For(fontData, (int)faceIndex) is { } source)
         {
-            fontData = unicode;
+            fontData = source.Data;
             faceIndex = 0;
-            options = options with { KeepHinting = true };
-        }
-        else if (faceIndex <= int.MaxValue && Format4Length.Repair(fontData, (int)faceIndex) is { } lengthened)
-        {
-            // HarfBuzz 8.3 would not find the glyph IDs a format 4 subtable looks up past its declared length.
-            fontData = lengthened;
-            faceIndex = 0;
+            if (source.KeepsHinting)
+            {
+                options = options with { KeepHinting = true };
+            }
         }
 
         var pin = GCHandle.Alloc(fontData, GCHandleType.Pinned);

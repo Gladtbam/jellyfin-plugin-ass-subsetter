@@ -213,7 +213,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
 
             // Every check reads a cmap that HarfBuzz and Skia's platform font engines read as FreeType does.
             Assert.Equal(2, checkedFonts.Count);
-            Assert.All(checkedFonts, font => Assert.Null(Format4Length.Repair(font.Data, font.FaceIndex)));
+            Assert.All(checkedFonts, font => Assert.Null(SubsetSource.For(font.Data, font.FaceIndex)));
             Assert.All(result.Faces, face => Assert.True(face.IsDeepEvidenceComplete, face.ClassificationError));
             Assert.Equal([0x20U, 0x4E2DU, 0xFFE5U], result.Faces[0].CharacterFingerprints.Keys.Order());
             Assert.All(result.Faces[1].CharacterFingerprints, pair => Assert.Equal(pair.Value.ToArray(), result.Faces[0].CharacterFingerprints[pair.Key].ToArray()));
@@ -257,6 +257,40 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             var relationship = new FontRelationshipClassifier().Classify(result.Faces[0], result.Faces[1]);
             Assert.Equal(FontRelationshipKind.SameIdentityContentConflict, relationship.Kind);
             Assert.False(relationship.LeftCanReplaceRight || relationship.RightCanReplaceLeft);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task LoadFiles_ShouldVerifyTheFaceOfAMacFontSuitcaseWhosePostTableHarfBuzzCannotRead()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.Join(Path.GetTempPath(), "ass-suitcase-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            // As in DynaFont's TTM fonts: a suitcase whose TrueType font has Apple's version 4.0 post table.
+            var post = new byte[32 + (2 * GeneratedAnalysisFont.GlyphCount)];
+            BinaryPrimitives.WriteUInt32BigEndian(post, 0x00040000);
+            var font = GeneratedAnalysisFont.Create(modify: tables => tables["post"] = post);
+            var left = await WriteDataAsync(root, "left.ttm", MacSuitcaseBuilder.Build(("FOND", 1, [0]), ("sfnt", 1, font)));
+            var right = await WriteDataAsync(root, "right.ttf", font);
+            var repository = new InMemoryFontRepository();
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+            await repository.WriteInventoryAsync(generation, [left with { GenerationId = generation }, right with { GenerationId = generation }], token);
+
+            var result = await SourceWithPassingExternalNativeChecks(repository).LoadFilesAsync(generation, [left.Id, right.Id], token);
+
+            Assert.All(result.Faces, face => Assert.True(face.IsFunctionallyVerified, face.ClassificationError));
+            Assert.All(result.Files, file => Assert.Equal(FontVerificationStatus.Passed, file.Faces[0].Quality.Verification["harfbuzz"]));
+            Assert.All(result.Files, file => Assert.Equal(FontVerificationStatus.Passed, file.Faces[0].Quality.Verification["checksums"]));
+
+            // The suitcase holds the very same Face as the plain font.
+            var relationship = new FontRelationshipClassifier().Classify(result.Faces[0], result.Faces[1]);
+            Assert.Equal(FontRelationshipKind.StrictFaceDuplicate, relationship.Kind);
         }
         finally
         {
@@ -1281,7 +1315,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             ModifiedUtc = File.GetLastWriteTimeUtc(path),
             Sha256 = SHA256.HashData(data),
             Health = FontFileHealth.Healthy,
-            Faces = [.. OpenTypeFontReader.Read(data).Faces.Select(face =>
+            Faces = [.. OpenTypeFontReader.Read(MacFontSuitcase.Standardize(data)).Faces.Select(face =>
             {
                 var inspected = FontFaceInspector.Inspect(face);
                 return new FontFaceRecord

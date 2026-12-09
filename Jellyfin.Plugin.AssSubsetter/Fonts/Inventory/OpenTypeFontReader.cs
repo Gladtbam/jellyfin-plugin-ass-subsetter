@@ -87,7 +87,10 @@ public static class OpenTypeFontReader
         var scalerType = BinaryPrimitives.ReadUInt32BigEndian(header[..4]);
         if (scalerType is not TrueTypeScaler and not CffScaler and not AppleTrueScaler and not TypeOneScaler)
         {
-            throw new InvalidDataException("The SFNT scaler signature is unsupported.");
+            // A suitcase that MacFontSuitcase could read would have been given as its SFNT or TTC instead.
+            throw new InvalidDataException(directoryOffset == 0 && MacFontSuitcase.IsSuitcase(data.Span)
+                ? "The Mac font suitcase holds no sfnt (TrueType) resource that can be read."
+                : "The SFNT scaler signature is unsupported.");
         }
 
         var tableCount = BinaryPrimitives.ReadUInt16BigEndian(header.Slice(4, 2));

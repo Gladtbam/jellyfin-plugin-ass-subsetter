@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.Naming;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 
@@ -556,7 +557,7 @@ public sealed class FileRenameManifestStore
             if (item.Evidence.Sha256.Length != 32 || item.Evidence.Id != item.FileId || item.Evidence.Path != item.OldPath
                 || !Path.IsPathFullyQualified(item.SourceRoot) || !Path.IsPathFullyQualified(item.OldPath) || !Path.IsPathFullyQualified(item.NewPath)
                 || !FontPathComparison.IsWithin(item.OldPath, item.SourceRoot) || !FontPathComparison.IsWithin(item.NewPath, item.SourceRoot)
-                || !string.Equals(Path.GetExtension(item.OldPath), Path.GetExtension(item.NewPath), StringComparison.OrdinalIgnoreCase) || Path.GetExtension(item.NewPath) is not ".ttf" and not ".otf" and not ".ttc" and not ".otc"
+                || !string.Equals(Path.GetExtension(item.OldPath), Path.GetExtension(item.NewPath), StringComparison.OrdinalIgnoreCase) || !FontDirectoryPolicyResolver.IsSupportedFont(item.NewPath)
                 || !string.Equals(item.TemporaryPath, Path.Combine(parent!, ".ass-subsetter-rename-" + manifest.Batch.Id.ToString(CultureInfo.InvariantCulture) + "-" + item.FileId.ToString(CultureInfo.InvariantCulture) + ".tmp"), StringComparison.Ordinal))
             {
                 throw new InvalidDataException("A rename manifest contains invalid root-bounded file evidence.");

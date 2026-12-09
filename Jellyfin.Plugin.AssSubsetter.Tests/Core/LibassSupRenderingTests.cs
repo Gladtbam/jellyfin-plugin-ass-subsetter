@@ -151,6 +151,35 @@ public sealed class LibassSupRenderingTests : IDisposable
     }
 
     [Fact]
+    public async Task GenerateSupArtifactAsync_ShouldSubsetAFallbackFaceFromAMacFontSuitcaseWhosePostTableHarfBuzzCannotRead()
+    {
+        // As in DynaFont's TTM fonts; U+0021 is a character only the fallback Face draws.
+        const string Family = "Deterministic Subset Fixture";
+        var post = new byte[32];
+        BinaryPrimitives.WriteUInt32BigEndian(post, 0x00040000);
+        var path = Path.Join(_root, "fallback.ttm");
+        var data = MacSuitcaseBuilder.Build(("FOND", 1, [0]), ("sfnt", 1, GeneratedAnalysisFont.Create(modify: tables => tables["post"] = post)));
+        await File.WriteAllBytesAsync(path, data, TestContext.Current.CancellationToken);
+        var fallback = new RuntimeFontFace(0, path, 0, Family, "Regular", [Family], 400, 5, 0, false, false, "TrueType", 0, true)
+        {
+            ContentHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)),
+            UnicodeCoverage = [new UnicodeRange(0x21, 0x21)]
+        };
+        var library = await PublishAsync(await FaceAsync("primary.ttf", "Primary Sans", ('A', Short)), fallback);
+        var source = await SourceAsync(Script("Primary Sans", "A!"));
+        var processor = new AssProcessor(() => new PluginConfiguration(), library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
+
+        var sup = await processor.GenerateSupArtifactAsync(source, TestContext.Current.CancellationToken);
+
+        Assert.NotNull(sup);
+        Assert.Equal(0, sup.UncoveredCharacterCount);
+        Assert.Equal(2, sup.Fonts.Count);
+        var face = OpenTypeFontReader.Read(sup.Fonts[1].Data.ToArray()).Faces[0];
+        Assert.Contains(0x21u, FontFaceInspector.Inspect(face).UnicodeMappings.Keys);
+        Assert.Contains((3, 1, 0x0409, 1, sup.FallbackFamily!), FontNameRewriterTests.ReadNames(sup.Fonts[1].Data.ToArray()));
+    }
+
+    [Fact]
     public async Task ConvertAsync_ShouldRenderWhatIsCoveredAndLogTheUncoveredCountOnce()
     {
         SkipUnlessLibass();

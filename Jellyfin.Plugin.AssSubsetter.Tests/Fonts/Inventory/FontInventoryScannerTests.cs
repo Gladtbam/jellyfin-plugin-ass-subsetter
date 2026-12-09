@@ -635,6 +635,43 @@ public sealed class FontInventoryScannerTests : IDisposable
     }
 
     [Fact]
+    public async Task RefreshAsync_ShouldReadMacFontSuitcasesThroughTheirSfntResourcesWhateverTheirExtension()
+    {
+        Directory.CreateDirectory(_root);
+        var generated = Fixtures.GeneratedAnalysisFont.Create();
+        var system = DefaultFontBytes();
+        var files = new Dictionary<string, byte[]>
+        {
+            ["two.ttm"] = Fixtures.MacSuitcaseBuilder.Build(("sfnt", 9, generated), ("FOND", 1, [0]), ("sfnt", 3, system)),
+            ["one.dfont"] = Fixtures.MacSuitcaseBuilder.Build(("sfnt", 1, generated)),
+            ["renamed.ttf"] = Fixtures.MacSuitcaseBuilder.Build(("sfnt", 1, system)),
+            ["bitmaps.ttm"] = Fixtures.MacSuitcaseBuilder.Build(("NFNT", 1, generated)),
+            ["unlisted.suit"] = Fixtures.MacSuitcaseBuilder.Build(("sfnt", 1, generated)),
+        };
+        foreach (var (name, data) in files)
+        {
+            await File.WriteAllBytesAsync(Path.Join(_root, name), data, TestContext.Current.CancellationToken);
+        }
+
+        var repository = new InMemoryFontRepository();
+        using var scanner = CreateScanner(repository);
+        await StageAndPublishAsync(scanner, repository);
+
+        var records = repository.PublishedFiles.ToDictionary(file => Path.GetFileName(file.Path), StringComparer.Ordinal);
+        Assert.Equal(["bitmaps.ttm", "one.dfont", "renamed.ttf", "two.ttm"], records.Keys.Order(StringComparer.Ordinal));
+        Assert.All(records, pair => Assert.Equal(SHA256.HashData(files[pair.Key]), pair.Value.Sha256.ToArray()));
+        Assert.All(["two.ttm", "one.dfont", "renamed.ttf"], name => Assert.Equal(FontFileHealth.Healthy, records[name].Health));
+        string Family(byte[] font) => FontFaceInspector.Inspect(OpenTypeFontReader.Read(font).Faces[0]).FamilyName;
+
+        // The Faces follow the resource IDs, as FreeType numbers them.
+        Assert.Equal([Family(system), Family(generated)], records["two.ttm"].Faces.OrderBy(face => face.FaceIndex).Select(face => face.FamilyName));
+        Assert.Equal(Family(generated), Assert.Single(records["one.dfont"].Faces).FamilyName);
+        Assert.Equal(Family(system), Assert.Single(records["renamed.ttf"].Faces).FamilyName);
+        Assert.Equal(FontFileHealth.Unclassifiable, records["bitmaps.ttm"].Health);
+        Assert.Equal("The Mac font suitcase holds no sfnt (TrueType) resource that can be read.", records["bitmaps.ttm"].Error);
+    }
+
+    [Fact]
     public async Task RefreshAsync_ShouldReuseAnUnchangedUnclassifiableFileUntilItIsDue()
     {
         Directory.CreateDirectory(_root);

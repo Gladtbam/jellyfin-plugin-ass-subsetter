@@ -104,7 +104,7 @@ public sealed class FontRenamePlanner
             }
 
             var extension = Path.GetExtension(file.Path).ToLowerInvariant();
-            if (extension is not ".ttf" and not ".otf" and not ".ttc" and not ".otc")
+            if (!FontDirectoryPolicyResolver.IsSupportedFont(file.Path))
             {
                 items[file.Id] = item with { SkipReason = "unsupported-container" };
                 continue;

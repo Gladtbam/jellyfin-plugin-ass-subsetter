@@ -11,12 +11,12 @@ public sealed class Format4LengthTests
     [Theory]
     [InlineData(0)]
     [InlineData(0xFFFE - 44)] // The glyph IDs end at 0xFFFE, as near 64 KiB as a length reaches.
-    public void Repair_ShouldDeclareTheLengthTheGlyphIdLookupsReachAndChangeNothingElse(int padding)
+    public void SubsetSource_ShouldDeclareTheLengthTheGlyphIdLookupsReachAndChangeNothingElse(int padding)
     {
         var cmap = CmapTables.Format4ThroughGlyphArray((3, 1), 4, [(0x20, 1), (0x21, 3)], padding);
         var face = OpenTypeFontReader.Read(GeneratedAnalysisFont.Create(cmap)).Faces[0];
 
-        var repaired = OpenTypeFontReader.Read(Assert.IsType<byte[]>(Format4Length.Repair(face))).Faces[0];
+        var repaired = OpenTypeFontReader.Read(Assert.IsType<SubsetSource>(SubsetSource.For(face)).Data).Faces[0];
 
         Assert.Equal(face.Tables.Keys.Order(), repaired.Tables.Keys.Order());
         Assert.All(face.Tables.Values.Where(table => table.Tag != _cmapTag), table => Assert.Equal(table.Data.ToArray(), repaired.Tables[table.Tag].Data.ToArray()));
@@ -29,24 +29,24 @@ public sealed class Format4LengthTests
     [Theory]
     [InlineData(0)] // The subtable declares the length it uses.
     [InlineData(0xFFFE - 32)] // Its glyph ID lies past 64 KiB, which the Face's inspection refuses the subtable for.
-    public void Repair_ShouldLeaveAFaceNoLengthMakesHarfBuzzReadAsFreeTypeDoes(int padding)
+    public void SubsetSource_ShouldLeaveAFaceNoLengthMakesHarfBuzzReadAsFreeTypeDoes(int padding)
     {
         var cmap = CmapTables.Format4ThroughGlyphArray((3, 1), padding == 0 ? 0 : 4, [(0x20, 1)], padding);
 
-        Assert.Null(Format4Length.Repair(OpenTypeFontReader.Read(GeneratedAnalysisFont.Create(cmap)).Faces[0]));
+        Assert.Null(SubsetSource.For(OpenTypeFontReader.Read(GeneratedAnalysisFont.Create(cmap)).Faces[0]));
     }
 
     [Fact]
-    public void Repair_ShouldCopyOnlyTheRequestedFaceOfACollection()
+    public void SubsetSource_ShouldCopyOnlyTheRequestedFaceOfACollection()
     {
         var collection = TestFontBuilder.Collection(
             GeneratedAnalysisFont.Create(),
             GeneratedAnalysisFont.Create(CmapTables.Format4ThroughGlyphArray((3, 1), 4, [(0x20, 1)])));
 
-        Assert.Null(Format4Length.Repair(collection, 0));
-        Assert.Null(Format4Length.Repair(collection, 2));
-        Assert.Null(Format4Length.Repair([1, 2, 3], 0));
-        var repaired = OpenTypeFontReader.Read(Assert.IsType<byte[]>(Format4Length.Repair(collection, 1)));
+        Assert.Null(SubsetSource.For(collection, 0));
+        Assert.Null(SubsetSource.For(collection, 2));
+        Assert.Null(SubsetSource.For([1, 2, 3], 0));
+        var repaired = OpenTypeFontReader.Read(Assert.IsType<SubsetSource>(SubsetSource.For(collection, 1)).Data);
         Assert.False(repaired.IsCollection);
         Assert.Equal([(0x20u, (ushort)1)], FontFaceInspector.Inspect(repaired.Faces[0]).UnicodeMappings.Select(pair => (pair.Key, pair.Value)));
     }

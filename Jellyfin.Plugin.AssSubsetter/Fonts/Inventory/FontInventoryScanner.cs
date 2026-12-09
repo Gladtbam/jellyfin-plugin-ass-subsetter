@@ -934,6 +934,8 @@ public sealed class FontInventoryScanner : IDisposable
         OpenTypeContainer container;
         try
         {
+            // A Mac font suitcase is read as the SFNT or TTC of its sfnt resources; its hash stays the file's own.
+            data = MacFontSuitcase.Standardize(data);
             container = OpenTypeFontReader.Read(data);
         }
         catch (InvalidDataException exception)

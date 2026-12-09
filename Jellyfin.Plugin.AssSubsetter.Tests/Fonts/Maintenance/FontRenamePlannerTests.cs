@@ -29,6 +29,8 @@ public sealed class FontRenamePlannerTests : IDisposable
     [InlineData(".OTF", ".otf")]
     [InlineData(".TTC", ".ttc")]
     [InlineData(".OTC", ".otc")]
+    [InlineData(".TTM", ".ttm")]
+    [InlineData(".dfont", ".dfont")]
     public void PreservesContainerAndSafePrefix(string original, string expected)
     {
         var file = Source(Path.Combine(_root, "old", "A" + original)) with

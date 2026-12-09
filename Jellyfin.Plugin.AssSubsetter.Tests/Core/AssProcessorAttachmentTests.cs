@@ -199,6 +199,59 @@ public sealed class AssProcessorAttachmentTests
         }
     }
 
+    [Fact]
+    public async Task GenerateSubsetArtifactAsync_ShouldSubsetAFaceOfAMacFontSuitcaseWhosePostTableHarfBuzzCannotRead()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.Join(Path.GetTempPath(), "AssProcessorAttachmentTests_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            // As in DynaFont's TTM fonts, whose TrueType resource has Apple's version 4.0 post table.
+            var source = OpenTypeFontReader.Read(DefaultFontData()).Faces[0];
+            var post = source.Tables[OpenTypeTag.FromString("post")].Data[..32].ToArray();
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(post, 0x00040000);
+            var font = Assert.IsType<byte[]>(StandaloneFace.Copy(source, new Dictionary<uint, byte[]> { [OpenTypeTag.FromString("post")] = post }));
+            var suitcase = MacSuitcaseBuilder.Build(("FOND", 1, [0]), ("sfnt", 9, font), ("sfnt", 2, GeneratedAnalysisFont.Create()));
+            var fontPath = Path.Join(root, "source.ttm");
+            await File.WriteAllBytesAsync(fontPath, suitcase, token);
+            var input = Path.Join(root, "input.ass");
+            const string Content = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Regular,Example,20\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Regular,ABC";
+            await File.WriteAllTextAsync(input, Content, token);
+            var observer = new RecordingFontDependencyObserver();
+            var processor = new AssProcessor(
+                () => new PluginConfiguration(),
+                (_, _, _) => Task.FromResult<FontFileLease?>(new FontFileLease(fontPath, 1, () => ValueTask.CompletedTask)),
+                () => "SUITCASE",
+                new AssDocumentParser(),
+                NullLogger<AssProcessor>.Instance,
+                observer);
+
+            var artifact = await processor.GenerateSubsetArtifactAsync(input, token);
+
+            // The second Face by resource ID is the TrueType font, as FreeType numbers it.
+            Assert.NotNull(artifact);
+            var subset = Assert.Single(artifact.Fonts).Data.ToArray();
+            Assert.Contains("Style: Regular,SUITCASE,20", artifact.AssContent, StringComparison.Ordinal);
+            var face = OpenTypeFontReader.Read(subset).Faces[0];
+            Assert.Equal(source.Tables[OpenTypeTag.FromString("head")].Data.Slice(18, 2).ToArray(), face.Tables[OpenTypeTag.FromString("head")].Data.Slice(18, 2).ToArray());
+            Assert.Equal(0x00030000u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(face.Tables[OpenTypeTag.FromString("post")].Data.Span));
+            using var data = SKData.CreateCopy(subset);
+            using var typeface = SKTypeface.FromData(data);
+            Assert.Equal("SUITCASE", typeface.FamilyName);
+            Assert.True(typeface.ContainsGlyphs("ABC"));
+
+            // The cache keys on the file as it is on disk.
+            var (path, bytes) = Assert.Single(observer.Files);
+            Assert.Equal(fontPath, path);
+            Assert.Equal(suitcase, bytes);
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
     private static byte[] DefaultFontData()
     {
         using var stream = SKTypeface.Default.OpenStream();

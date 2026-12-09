@@ -103,31 +103,19 @@ internal static class LegacyCmap
         return null;
     }
 
-    /// <summary>
-    /// Builds a standalone copy of a Face that maps characters only through a legacy cmap, with a Unicode cmap that maps
-    /// the characters renderers draw through it to the same glyphs.
-    /// </summary>
+    /// <summary>Builds the Unicode cmap that maps the characters renderers draw through a Face's legacy cmap.</summary>
     /// <param name="face">The bounds-checked Face table directory.</param>
-    /// <returns>The SFNT bytes, or <see langword="null"/> when the Face has no legacy cmap that maps any character.</returns>
-    internal static byte[]? ToUnicodeFont(OpenTypeFace face)
+    /// <returns>The cmap table, or <see langword="null"/> when the Face has no legacy cmap that maps any character.</returns>
+    internal static byte[]? UnicodeCmap(OpenTypeFace face)
     {
         ArgumentNullException.ThrowIfNull(face);
-        return ReadFace(face) is { } legacy ? StandaloneFace.Copy(face, new Dictionary<uint, byte[]> { [_cmapTag] = BuildUnicodeCmap(legacy.Mappings) }) : null;
+        return ReadFace(face) is { } legacy ? BuildUnicodeCmap(legacy.Mappings) : null;
     }
-
-    /// <summary>
-    /// Builds a standalone copy of one Face of a font file with a Unicode cmap, when the Face maps characters only
-    /// through a legacy cmap.
-    /// </summary>
-    /// <param name="font">The whole font file.</param>
-    /// <param name="faceIndex">The Face's index in the file.</param>
-    /// <returns>The SFNT bytes, or <see langword="null"/> when the Face is not one to convert or cannot be parsed.</returns>
-    internal static byte[]? ToUnicodeFont(byte[] font, int faceIndex) => OpenTypeFontReader.FindFace(font, faceIndex) is { } face ? ToUnicodeFont(face) : null;
 
     /// <summary>Whether one Face of a font file maps characters only through a legacy cmap, as renderers read it.</summary>
     /// <param name="font">The whole font file.</param>
     /// <param name="faceIndex">The Face's index in the file.</param>
-    /// <returns>Whether <see cref="ToUnicodeFont(byte[], int)"/> converts the Face.</returns>
+    /// <returns>Whether <see cref="UnicodeCmap"/> gives the Face a Unicode cmap.</returns>
     internal static bool MapsThroughLegacyCmap(byte[] font, int faceIndex) => OpenTypeFontReader.FindFace(font, faceIndex) is { } face && ReadFace(face) is not null;
 
     /// <summary>

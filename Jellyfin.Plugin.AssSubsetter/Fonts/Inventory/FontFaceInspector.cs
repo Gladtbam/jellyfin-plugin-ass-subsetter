@@ -26,7 +26,7 @@ public static class FontFaceInspector
     public const string Cff2Technology = "OpenType CFF2";
 
     /// <summary>The <see cref="InspectionVersion"/> on every platform but macOS, which adds one to it.</summary>
-    internal const int BaseInspectionVersion = 7;
+    internal const int BaseInspectionVersion = 8;
 
     /// <summary>
     /// Gets the version of the evidence this inspector extracts. Inventory records written by an earlier version are
@@ -43,7 +43,8 @@ public static class FontFaceInspector
     /// where it now leaves those characters out of the coverage. Version 5, 6 on macOS, refused a Face that maps
     /// characters only through a Windows legacy CJK cmap, which it now reads by the cmap's code page. Version 6, 7 on
     /// macOS, refused a cmap format 4 subtable that looks glyph IDs up past its declared length, within the cmap table,
-    /// where FreeType reads them.
+    /// where FreeType reads them. Version 7, 8 on macOS, refused a Mac font suitcase, which the inventory now reads
+    /// through its sfnt resources, whatever the file's extension.
     /// </remarks>
     public static int InspectionVersion { get; } = OperatingSystem.IsMacOS() ? BaseInspectionVersion + 1 : BaseInspectionVersion;
 

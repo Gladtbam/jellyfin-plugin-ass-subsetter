@@ -46,6 +46,27 @@ public sealed class FileRenameManifestStoreTests : IDisposable
         await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(intent with { Batch = intent.Batch with { RenameItems = [item with { TemporaryPath = Path.Combine(_root, "bad.tmp") }] } }, CancellationToken.None));
     }
 
+    [Theory]
+    [InlineData(".ttm", true)]
+    [InlineData(".dfont", true)]
+    [InlineData(".suit", false)]
+    public async Task SaveAsync_ShouldAcceptTheExtensionsTheInventoryReads(string extension, bool accepted)
+    {
+        var store = new FileRenameManifestStore(Path.Combine(_root, "journal"));
+        var manifest = Manifest(extension: extension);
+
+        Task Save() => store.SaveAsync(manifest, CancellationToken.None);
+
+        if (accepted)
+        {
+            await Save();
+        }
+        else
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(Save);
+        }
+    }
+
     [Fact]
     public async Task JournalStillRejectsTamperedIdentityPathsAndEvidence()
     {
@@ -196,13 +217,13 @@ public sealed class FileRenameManifestStoreTests : IDisposable
 
     private string JournalPath() => Path.Combine(_root, "journal", 1L.ToString("D20", CultureInfo.InvariantCulture), "journal.jsonl");
 
-    private RenameManifest Manifest(int count = 1)
+    private RenameManifest Manifest(int count = 1, string extension = ".ttf")
     {
         var rules = new FontNamingRules("{family}", "new", true);
         var items = Enumerable.Range(1, count).Select(id =>
         {
-            var file = FontNamingTestData.File(Path.Combine(_root, "old", id == 1 ? "source.ttf" : string.Create(CultureInfo.InvariantCulture, $"source{id}.ttf")), FontNamingTestData.Face(names: [(1, "A")])) with { Id = id };
-            return new RenameItemRecord { FileId = id, Evidence = file, SourceRoot = _root, OldPath = file.Path, NewPath = Path.Combine(_root, "new", id == 1 ? "A.ttf" : string.Create(CultureInfo.InvariantCulture, $"A{id}.ttf")), TemporaryPath = Path.Combine(_root, "old", string.Create(CultureInfo.InvariantCulture, $".ass-subsetter-rename-1-{id}.tmp")) };
+            var file = FontNamingTestData.File(Path.Combine(_root, "old", id == 1 ? "source" + extension : string.Create(CultureInfo.InvariantCulture, $"source{id}{extension}")), FontNamingTestData.Face(names: [(1, "A")])) with { Id = id };
+            return new RenameItemRecord { FileId = id, Evidence = file, SourceRoot = _root, OldPath = file.Path, NewPath = Path.Combine(_root, "new", id == 1 ? "A" + extension : string.Create(CultureInfo.InvariantCulture, $"A{id}{extension}")), TemporaryPath = Path.Combine(_root, "old", string.Create(CultureInfo.InvariantCulture, $".ass-subsetter-rename-1-{id}.tmp")) };
         }).ToArray();
         var request = new OperationRequest { Id = 1, Kind = FontOperationKind.NormalizeNames, IdempotencyKey = "test", RequestJson = Jellyfin.Plugin.AssSubsetter.Fonts.Persistence.FontOperationRequestPayloadCodec.CreateRenameExecutionJson(new(1, 1, rules, rules.GetFingerprint(), [.. items.Select(item => item with { TemporaryPath = string.Empty })])) };
         return new RenameManifest(request, new MaintenanceBatch { Id = 1, OperationRequestId = 1, Kind = request.Kind, Status = MaintenanceBatchStatus.Running, SummaryJson = "{}", RenameItems = items }, false) { Rules = rules, RuleFingerprint = rules.GetFingerprint() };

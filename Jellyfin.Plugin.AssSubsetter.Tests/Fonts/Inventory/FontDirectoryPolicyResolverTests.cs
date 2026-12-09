@@ -21,6 +21,9 @@ public sealed class FontDirectoryPolicyResolverTests : IDisposable
         Assert.True(policy.HasFlag(FontDirectoryPolicy.Protected));
         Assert.True(policy.HasFlag(FontDirectoryPolicy.Preferred));
         Assert.True(FontDirectoryPolicyResolver.IsSupportedFont("example.otc"));
+        Assert.True(FontDirectoryPolicyResolver.IsSupportedFont("Example.TTM"));
+        Assert.True(FontDirectoryPolicyResolver.IsSupportedFont("example.dfont"));
+        Assert.False(FontDirectoryPolicyResolver.IsSupportedFont("example.suit"));
     }
 
     [Fact]

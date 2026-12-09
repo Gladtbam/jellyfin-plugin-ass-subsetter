@@ -156,12 +156,12 @@ public sealed class LegacyCmapTests
     }
 
     [Fact]
-    public void ToUnicodeFont_ShouldReplaceOnlyTheCmap()
+    public void SubsetSource_ShouldReplaceOnlyTheCmapOfALegacyFace()
     {
         var legacy = GeneratedAnalysisFont.Create(CmapTables.Format2Big5((0x20, 1), (0xA4A4, 2), (0xFA40, 3)));
         var face = OpenTypeFontReader.Read(legacy).Faces[0];
 
-        var unicode = OpenTypeFontReader.Read(Assert.IsType<byte[]>(LegacyCmap.ToUnicodeFont(face))).Faces[0];
+        var unicode = OpenTypeFontReader.Read(Assert.IsType<SubsetSource>(SubsetSource.For(face)).Data).Faces[0];
 
         Assert.Equal(face.Tables.Keys.Order(), unicode.Tables.Keys.Order());
         Assert.All(face.Tables.Values.Where(table => table.Tag != _cmapTag), table => Assert.Equal(table.Data.ToArray(), unicode.Tables[table.Tag].Data.ToArray()));
@@ -172,16 +172,16 @@ public sealed class LegacyCmapTests
     }
 
     [Fact]
-    public void ToUnicodeFont_ShouldConvertOnlyTheRequestedLegacyFaceOfACollection()
+    public void SubsetSource_ShouldConvertOnlyTheRequestedLegacyFaceOfACollection()
     {
         var collection = TestFontBuilder.Collection(
             GeneratedAnalysisFont.Create(),
             GeneratedAnalysisFont.Create(CmapTables.Format4(((3, 4), [(0xA4A4, 0xA4A4, 2)]))));
 
-        Assert.Null(LegacyCmap.ToUnicodeFont(collection, 0));
-        Assert.Null(LegacyCmap.ToUnicodeFont(collection, 2));
-        Assert.Null(LegacyCmap.ToUnicodeFont([1, 2, 3], 0));
-        var converted = OpenTypeFontReader.Read(Assert.IsType<byte[]>(LegacyCmap.ToUnicodeFont(collection, 1)));
+        Assert.Null(SubsetSource.For(collection, 0));
+        Assert.Null(SubsetSource.For(collection, 2));
+        Assert.Null(SubsetSource.For([1, 2, 3], 0));
+        var converted = OpenTypeFontReader.Read(Assert.IsType<SubsetSource>(SubsetSource.For(collection, 1)).Data);
         Assert.False(converted.IsCollection);
         AssertMappings(FontFaceInspector.Inspect(converted.Faces[0]).UnicodeMappings, (0x4E2D, 2));
     }

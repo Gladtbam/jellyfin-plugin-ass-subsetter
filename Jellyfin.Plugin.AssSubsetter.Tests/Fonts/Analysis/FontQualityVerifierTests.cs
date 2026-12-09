@@ -139,7 +139,7 @@ public sealed class FontQualityVerifierTests
         var record = Enumerable.Range(0, BinaryPrimitives.ReadUInt16BigEndian(font.AsSpan(4))).Select(index => 12 + (index * 16)).Single(offset => BinaryPrimitives.ReadUInt32BigEndian(font.AsSpan(offset)) == cmapTag);
         BinaryPrimitives.WriteUInt32BigEndian(font.AsSpan(record + 4), BinaryPrimitives.ReadUInt32BigEndian(font.AsSpan(record + 4)) ^ 1);
         var legacy = OpenTypeFontReader.Read(font).Faces[0];
-        var unicode = LegacyCmap.ToUnicodeFont(legacy)!;
+        var unicode = SubsetSource.For(legacy)!.Data;
         var copy = OpenTypeFontReader.Read(unicode).Faces[0];
         var inspected = FontFaceInspector.Inspect(legacy);
 
@@ -169,7 +169,7 @@ public sealed class FontQualityVerifierTests
         var legacyFont = StandaloneFace.Copy(source, new Dictionary<uint, byte[]> { [OpenTypeTag.FromString("cmap")] = cmap });
         var legacy = OpenTypeFontReader.Read(TestFontBuilder.Collection(GeneratedAnalysisFont.Create(), legacyFont!)).Faces[1];
         var inspected = FontFaceInspector.Inspect(legacy);
-        var unicode = LegacyCmap.ToUnicodeFont(legacy)!;
+        var unicode = SubsetSource.For(legacy)!.Data;
 
         var verification = FontQualityVerifier.Verify(unicode, OpenTypeFontReader.Read(unicode).Faces[0], inspected, true, source: legacy, cancellationToken: TestContext.Current.CancellationToken);
 

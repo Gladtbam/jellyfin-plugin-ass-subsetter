@@ -27,7 +27,7 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
     // evidence keeps the names the inspector decoded, so a new inspection version is part of it.
     internal static readonly string DeepEvidenceKey = string.Join(
         '|',
-        "deep-v11",
+        "deep-v12",
         "inspection-" + FontFaceInspector.InspectionVersion.ToString(CultureInfo.InvariantCulture),
         RuntimeInformation.ProcessArchitecture,
         typeof(SKTypeface).Assembly.GetName().Version,
@@ -400,6 +400,8 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
                 }
             }
 
+            // A Mac font suitcase is read as the SFNT or TTC of its sfnt resources, as the inventory read it.
+            data = MacFontSuitcase.Standardize(data);
             var container = OpenTypeFontReader.Read(data);
             var sourceFaces = container.Faces.ToDictionary(face => face.FaceIndex);
             var analysisFaces = new List<FontFaceEvidence>(file.Faces.Count);
@@ -430,7 +432,8 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
                 // legacy cmap has a Unicode copy: Skia, FreeType, HarfBuzz and libass find characters through a Unicode
                 // cmap, and libass without iconv only so. A Face whose format 4 cmap looks glyph IDs up past its declared
                 // length has a copy that declares the length it uses, which HarfBuzz reads as FreeType reads the Face.
-                var copy = LegacyCmap.ToUnicodeFont(sourceFace) ?? Format4Length.Repair(sourceFace);
+                // A Face whose post table HarfBuzz cannot read has a copy with a version 3.0 one, which renders the same.
+                var copy = SubsetSource.For(sourceFace)?.Data;
                 var (checkedData, checkedFace) = copy is null ? (data, sourceFace) : (copy, OpenTypeFontReader.Read(copy).Faces[0]);
                 var includeFingerprints = glyphIndexes?.Contains(record.FaceIndex) != false;
                 var mapping = ValidateMappings(

@@ -91,10 +91,12 @@ public sealed class FontDirectoryPolicyResolver
             .FirstOrDefault();
     }
 
-    /// <summary>Reports whether a file extension is part of the supported SFNT inventory.</summary>
+    /// <summary>Reports whether a file extension is part of the supported font inventory.</summary>
     /// <param name="path">The candidate file path.</param>
-    /// <returns><see langword="true"/> for ttf, otf, ttc, or otc files.</returns>
-    public static bool IsSupportedFont(string path) => Path.GetExtension(path).ToLowerInvariant() is ".ttf" or ".otf" or ".ttc" or ".otc";
+    /// <returns>
+    /// <see langword="true"/> for ttf, otf, ttc, or otc files, and for ttm and dfont files, which are Mac font suitcases.
+    /// </returns>
+    public static bool IsSupportedFont(string path) => Path.GetExtension(path).ToLowerInvariant() is ".ttf" or ".otf" or ".ttc" or ".otc" or ".ttm" or ".dfont";
 
     private static void AddPolicy(Dictionary<string, DomainPolicy> policies, string path, DomainPolicy policy)
     {
