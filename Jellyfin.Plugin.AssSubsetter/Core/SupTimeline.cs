@@ -89,15 +89,7 @@ internal sealed class SupTimeline
     /// <returns>Times in milliseconds, none negative.</returns>
     internal List<long> BuildTimePoints(int frameRate)
     {
-        _boundaries.Sort();
-        var boundaries = new List<long>(_boundaries.Count);
-        foreach (var time in _boundaries.Select(boundary => Math.Max(boundary, 0)))
-        {
-            if (boundaries.Count == 0 || boundaries[^1] != time)
-            {
-                boundaries.Add(time);
-            }
-        }
+        List<long> boundaries = [.. new SortedSet<long>(_boundaries.Select(boundary => Math.Max(boundary, 0)))];
 
         // A window that ends before its event also takes the first grid frame after it, so the settled state of a
         // fade is shown. A frame closer than half a frame to a boundary is left out: the boundary is rendered

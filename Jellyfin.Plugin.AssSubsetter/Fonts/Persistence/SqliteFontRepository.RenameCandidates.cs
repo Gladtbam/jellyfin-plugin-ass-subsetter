@@ -439,7 +439,8 @@ public sealed partial class SqliteFontRepository
             return new(context, items);
         }
 
-        var chunks = fileIds is null ? [null] : fileIds.Distinct().Chunk(200).Select(long[]? (chunk) => chunk);
+        // An empty list returned above, so an empty chunk can stand for every file.
+        var chunks = fileIds is null ? [[]] : fileIds.Distinct().Chunk(200);
         foreach (var chunk in chunks)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -447,7 +448,7 @@ public sealed partial class SqliteFontRepository
             await using var commandScope = command.ConfigureAwait(false);
             command.Transaction = transaction;
             command.CommandText = "SELECT item_json FROM rename_candidate";
-            if (chunk is not null)
+            if (chunk.Length > 0)
             {
                 string[] names = [.. chunk.Select((_, index) => "$id" + index.ToString(CultureInfo.InvariantCulture))];
                 command.CommandText += " WHERE file_id IN (" + string.Join(",", names) + ")";
