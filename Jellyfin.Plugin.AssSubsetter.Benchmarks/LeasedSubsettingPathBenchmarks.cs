@@ -34,12 +34,12 @@ public class LeasedSubsettingPathBenchmarks : IAsyncDisposable
     [GlobalSetup]
     public async Task SetupAsync()
     {
-        _root = Path.Combine(Path.GetTempPath(), "ass-subsetter-path-bench-" + Guid.NewGuid().ToString("N"));
+        _root = Path.Join(Path.GetTempPath(), "ass-subsetter-path-bench-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_root);
-        _fontPath = Path.Combine(_root, "fixture.ttf");
+        _fontPath = Path.Join(_root, "fixture.ttf");
         var bytes = DeterministicSubsetFont.Create();
         await File.WriteAllBytesAsync(_fontPath, bytes).ConfigureAwait(false);
-        var paths = new FontStoragePaths(_root, Path.Combine(_root, "ass-subsetter.db"), Path.Combine(_root, "quarantine"), Path.Combine(_root, "manifests"));
+        var paths = new FontStoragePaths(_root, Path.Join(_root, "ass-subsetter.db"), Path.Join(_root, "quarantine"), Path.Join(_root, "manifests"));
         _database = new FontDatabase(paths);
         var repository = new SqliteFontRepository(_database);
         await repository.InitializeAsync(CancellationToken.None).ConfigureAwait(false);
@@ -88,7 +88,7 @@ public class LeasedSubsettingPathBenchmarks : IAsyncDisposable
         _library = new RuntimeFontLibrary(repository, _scanner, new FontMaintenanceCoordinator());
         await _library.LoadPublishedSnapshotAsync(restoreFencesAsync: null, CancellationToken.None).ConfigureAwait(false);
 
-        _assPath = Path.Combine(_root, "fixture.ass");
+        _assPath = Path.Join(_root, "fixture.ass");
         var ass = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default," + face.FamilyName
             + ",20\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Default,!";
         await File.WriteAllTextAsync(_assPath, ass).ConfigureAwait(false);

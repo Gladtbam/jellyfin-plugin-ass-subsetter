@@ -276,7 +276,7 @@ public sealed class FontRenamePlanner
         var collisionSuffix = fingerprint is null ? string.Empty : "-" + fingerprint;
         if (Encoding.UTF8.GetByteCount(stem + collisionSuffix + extension) <= budget)
         {
-            return Path.Combine(parent, stem + collisionSuffix + extension);
+            return Path.Join(parent, stem + collisionSuffix + extension);
         }
 
         var suffix = protectedSuffix + collisionSuffix;
@@ -293,7 +293,7 @@ public sealed class FontRenamePlanner
             return null;
         }
 
-        return Path.Combine(parent, bounded);
+        return Path.Join(parent, bounded);
     }
 
     private static string CanonicalFingerprint(FontFileRecord file)

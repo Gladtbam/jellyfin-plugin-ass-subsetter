@@ -273,17 +273,17 @@ public sealed partial class SqliteFontRepositoryTests
     public async Task ReconcileRenameManifests_ShouldImportAllRequestIdsBeforeQueuingRefreshAnalysis()
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        var manifests = new FileRenameManifestStore(Path.Combine(fixture.RootPath, "rename"));
+        var manifests = new FileRenameManifestStore(Path.Join(fixture.RootPath, "rename"));
         for (long id = 1; id <= 2; id++)
         {
             var request = new OperationRequest { Id = id, Kind = FontOperationKind.NormalizeNames, IdempotencyKey = "historical-rename-" + id, RequestJson = RenameJson(fixture.RootPath, fileId: id) };
-            var batch = new MaintenanceBatch { Id = id, OperationRequestId = id, Kind = request.Kind, Status = MaintenanceBatchStatus.Complete, SummaryJson = "{}", RenameItems = [.. FontOperationRequestPayloadCodec.ParseRenameExecution(request.RequestJson).Items.Select(item => item with { Status = RenameItemStatus.Renamed, TemporaryPath = Path.Combine(fixture.RootPath, ".ass-subsetter-rename-" + id + "-" + item.FileId + ".tmp") })] };
+            var batch = new MaintenanceBatch { Id = id, OperationRequestId = id, Kind = request.Kind, Status = MaintenanceBatchStatus.Complete, SummaryJson = "{}", RenameItems = [.. FontOperationRequestPayloadCodec.ParseRenameExecution(request.RequestJson).Items.Select(item => item with { Status = RenameItemStatus.Renamed, TemporaryPath = Path.Join(fixture.RootPath, ".ass-subsetter-rename-" + id + "-" + item.FileId + ".tmp") })] };
             await manifests.SaveAsync(new RenameManifest(request, batch, id == 1) { RuleFingerprint = new FontNamingRules(FontNamingRules.DefaultFileNameTemplate, "", false).GetFingerprint() }, CancellationToken.None);
         }
 
-        var quarantineManifests = new FileQuarantineManifestStore(Path.Combine(fixture.RootPath, "quarantine"));
+        var quarantineManifests = new FileQuarantineManifestStore(Path.Join(fixture.RootPath, "quarantine"));
         await quarantineManifests.SaveAsync(new QuarantineManifest { Version = 2, EvidenceVersion = Jellyfin.Plugin.AssSubsetter.Fonts.Analysis.FontDuplicateAnalyzer.CurrentEvidenceVersion, BatchId = 3, OperationRequestId = 3, AnalysisBatchId = 1, OperationIdempotencyKey = "historical-quarantine", OperationRequestJson = "{\"batchId\":1,\"selectedFileIds\":[]}", Items = [] }, CancellationToken.None);
-        var quarantine = new FontQuarantineManager(fixture.Repository, new FontMaintenanceCoordinator(), new PhysicalQuarantineFileSystem(), quarantineManifests, Path.Combine(fixture.RootPath, "quarantine"), TimeProvider.System, () => new FontDirectoryPolicyResolver(fixture.RootPath, null, null, false));
+        var quarantine = new FontQuarantineManager(fixture.Repository, new FontMaintenanceCoordinator(), new PhysicalQuarantineFileSystem(), quarantineManifests, Path.Join(fixture.RootPath, "quarantine"), TimeProvider.System, () => new FontDirectoryPolicyResolver(fixture.RootPath, null, null, false));
         using var normalizer = new FontFilenameNormalizer(fixture.Repository, new FontMaintenanceCoordinator(), new PhysicalQuarantineFileSystem(), manifests, () => new FontDirectoryPolicyResolver(fixture.RootPath, null, null, false), new PlatformPhysicalFileIdentityProvider(), new FontRenameCandidateService(fixture.Repository, new FontRenamePlanner(new PhysicalFontRenameDirectoryOperations()), () => new(FontNamingRules.DefaultFileNameTemplate, "", false), () => new FontDirectoryPolicyResolver(fixture.RootPath, null, null, false), TimeProvider.System, new PhysicalQuarantineFileSystem(), new PhysicalFontRenameDirectoryOperations(), new FontMaintenanceCoordinator()), new PhysicalFontRenameDirectoryOperations(), async token => await quarantine.ReconcileAsync(token));
         await normalizer.ReconcileAsync(CancellationToken.None);
         Assert.Equal("historical-rename-2", (await fixture.Repository.GetOperationRequestAsync(2, CancellationToken.None))!.IdempotencyKey);
@@ -297,14 +297,14 @@ public sealed partial class SqliteFontRepositoryTests
     public async Task RenameRefresh_ShouldDeferChangedPathsUntilCompletedAnalysisPublication()
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        var firstRoot = Path.Combine(fixture.RootPath, "first");
-        var otherRoot = Path.Combine(fixture.RootPath, "other");
+        var firstRoot = Path.Join(fixture.RootPath, "first");
+        var otherRoot = Path.Join(fixture.RootPath, "other");
         Directory.CreateDirectory(firstRoot);
         Directory.CreateDirectory(otherRoot);
         using var stream = SKTypeface.Default.OpenStream();
         using var data = SKData.Create(stream);
-        await File.WriteAllBytesAsync(Path.Combine(firstRoot, "original.ttf"), data.ToArray(), TestContext.Current.CancellationToken);
-        var untouched = Path.Combine(otherRoot, "untouched.ttf");
+        await File.WriteAllBytesAsync(Path.Join(firstRoot, "original.ttf"), data.ToArray(), TestContext.Current.CancellationToken);
+        var untouched = Path.Join(otherRoot, "untouched.ttf");
         await File.WriteAllBytesAsync(untouched, data.ToArray(), TestContext.Current.CancellationToken);
         Func<FontDirectoryPolicyResolver> policy = () => new FontDirectoryPolicyResolver(firstRoot + ";" + otherRoot, null, null, false);
         var identity = new PlatformPhysicalFileIdentityProvider();
@@ -314,7 +314,7 @@ public sealed partial class SqliteFontRepositoryTests
         var generation = (await library.StageInventoryAsync(cancellationToken: TestContext.Current.CancellationToken)).GenerationId;
         var analysis = new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, EvidenceVersion = Jellyfin.Plugin.AssSubsetter.Fonts.Analysis.FontDuplicateAnalyzer.CurrentEvidenceVersion, SummaryJson = "{\"faceScores\":[]}" };
         analysis = await library.PublishAnalyzedGenerationAsync(analysis with { Id = 0 }, CancellationToken.None);
-        using var normalizer = new FontFilenameNormalizer(fixture.Repository, coordinator, new PhysicalQuarantineFileSystem(), new FileRenameManifestStore(Path.Combine(fixture.RootPath, "rename")), policy, identity, new FontRenameCandidateService(fixture.Repository, new FontRenamePlanner(new PhysicalFontRenameDirectoryOperations()), () => new(FontNamingRules.DefaultFileNameTemplate, "", false), policy, TimeProvider.System, new PhysicalQuarantineFileSystem(), new PhysicalFontRenameDirectoryOperations(), coordinator), new PhysicalFontRenameDirectoryOperations());
+        using var normalizer = new FontFilenameNormalizer(fixture.Repository, coordinator, new PhysicalQuarantineFileSystem(), new FileRenameManifestStore(Path.Join(fixture.RootPath, "rename")), policy, identity, new FontRenameCandidateService(fixture.Repository, new FontRenamePlanner(new PhysicalFontRenameDirectoryOperations()), () => new(FontNamingRules.DefaultFileNameTemplate, "", false), policy, TimeProvider.System, new PhysicalQuarantineFileSystem(), new PhysicalFontRenameDirectoryOperations(), coordinator), new PhysicalFontRenameDirectoryOperations());
         var candidates = new FontRenameCandidateService(fixture.Repository, new FontRenamePlanner(new PhysicalFontRenameDirectoryOperations()), () => new(FontNamingRules.DefaultFileNameTemplate, "", false), policy, TimeProvider.System, new PhysicalQuarantineFileSystem(), new PhysicalFontRenameDirectoryOperations(), coordinator);
         var completedAnalysis = (await fixture.Repository.GetLatestCompleteAnalysisAsync(CancellationToken.None))!;
         var prepared = await candidates.PrepareForPublicationAsync(completedAnalysis with { Id = 0 }, CancellationToken.None);
@@ -352,7 +352,7 @@ public sealed partial class SqliteFontRepositoryTests
         {
             Id = 52, OperationRequestId = 76, Kind = FontOperationKind.NormalizeNames, Status = MaintenanceBatchStatus.Complete,
             StartedUtc = DateTimeOffset.UnixEpoch, SummaryJson = "{}",
-            RenameItems = [item with { TemporaryPath = Path.Combine(fixture.RootPath, ".ass-subsetter-rename-52-37.tmp"), Status = RenameItemStatus.Renamed }]
+            RenameItems = [item with { TemporaryPath = Path.Join(fixture.RootPath, ".ass-subsetter-rename-52-37.tmp"), Status = RenameItemStatus.Renamed }]
         };
         await fixture.Repository.ImportMaintenanceBatchAsync(batch, 8, "rename-audit", json, CancellationToken.None);
         await fixture.Repository.ImportMaintenanceBatchAsync(batch, 8, "rename-audit", json, CancellationToken.None);
@@ -509,10 +509,10 @@ public sealed partial class SqliteFontRepositoryTests
     public async Task LoadAnalysisBatchPageAsync_ShouldReturnExactPageBeyondTheFirstRow()
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        var generationId = await fixture.Repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         for (var index = 0; index < 3; index++)
         {
-            generationId = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+            var generationId = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
             await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch
             {
                 GenerationId = generationId,
@@ -697,13 +697,13 @@ public sealed partial class SqliteFontRepositoryTests
     {
         const FontOperationKind operationKind = FontOperationKind.Quarantine;
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        var generationId = await fixture.Repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
 
         DateTimeOffset now = new(2026, 8, 1, 0, 0, 0, TimeSpan.Zero);
         var reports = new List<AnalysisBatch>();
         for (var index = 0; index < 12; index++)
         {
-            generationId = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+            var generationId = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
             reports.Add(await fixture.Repository.PublishAnalysisAsync(
                 new AnalysisBatch
                 {
@@ -753,13 +753,13 @@ public sealed partial class SqliteFontRepositoryTests
     public async Task PruneAnalysisBatchesAsync_ZeroRetainsAllAndCountIncludesStaleResults()
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        var generationId = await fixture.Repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
 
         var reports = new List<AnalysisBatch>();
         foreach (var status in new[] { AnalysisBatchStatus.Complete, AnalysisBatchStatus.Stale, AnalysisBatchStatus.Complete })
         {
             var index = reports.Count;
-            generationId = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+            var generationId = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
             reports.Add(await fixture.Repository.PublishAnalysisAsync(
                 new AnalysisBatch
                 {
@@ -1297,9 +1297,9 @@ public sealed partial class SqliteFontRepositoryTests
     private static string RenameJson(string root, long generation = 1, long analysisId = 1, long fileId = 1)
     {
         var rules = new FontNamingRules(FontNamingRules.DefaultFileNameTemplate, "", false);
-        var oldPath = Path.Combine(root, "source-" + fileId + ".ttf");
+        var oldPath = Path.Join(root, "source-" + fileId + ".ttf");
         var file = new FontFileRecord { Id = fileId, GenerationId = generation, Path = oldPath, NormalizedPath = oldPath, PhysicalIdentity = "file-" + fileId, Sha256 = new byte[32], Faces = [] };
-        return FontOperationRequestPayloadCodec.CreateRenameExecutionJson(new(generation, analysisId, rules, rules.GetFingerprint(), [new RenameItemRecord { FileId = fileId, Evidence = file, OldPath = oldPath, NewPath = Path.Combine(root, "target-" + fileId + ".ttf"), SourceRoot = root }]));
+        return FontOperationRequestPayloadCodec.CreateRenameExecutionJson(new(generation, analysisId, rules, rules.GetFingerprint(), [new RenameItemRecord { FileId = fileId, Evidence = file, OldPath = oldPath, NewPath = Path.Join(root, "target-" + fileId + ".ttf"), SourceRoot = root }]));
     }
 
 }

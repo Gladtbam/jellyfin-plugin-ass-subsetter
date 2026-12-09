@@ -56,7 +56,7 @@ public sealed class RuntimeFontLibrary : IDisposable, IFontDependencyObserver
         var requests = _subtitleRequests.Get(sourcePath);
         var snapshot = Volatile.Read(ref _published);
         var selections = new Dictionary<string, string>(StringComparer.Ordinal);
-        var resolved = includeFallback ? new List<(IEnumerable<uint>, FontSelection?)>(requests.Count) : null;
+        var resolved = includeFallback ? new List<(IReadOnlyCollection<uint>, FontSelection?)>(requests.Count) : null;
         foreach (var request in requests)
         {
             var selection = snapshot.Index.Resolve(request.Descriptor, _canSelect, request.Characters);
@@ -119,7 +119,7 @@ public sealed class RuntimeFontLibrary : IDisposable, IFontDependencyObserver
             FontSelection?[] selections = [.. requests.Select(request => snapshot.Index.Resolve(request.Descriptor, _canSelect, request.Characters))];
             var fallback = includeFallback
                 ? snapshot.Fallback.Plan(
-                    FontFallbackIndex.UncoveredCharacters(requests.Select((request, index) => ((IEnumerable<uint>)request.Characters, selections[index]))),
+                    FontFallbackIndex.UncoveredCharacters(requests.Select((request, index) => (request.Characters, selections[index]))),
                     _canSelect)
                 : FontFallbackPlan.None;
             RuntimeFontFace[] faces =

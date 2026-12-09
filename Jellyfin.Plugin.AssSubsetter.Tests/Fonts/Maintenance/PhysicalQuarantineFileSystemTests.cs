@@ -9,8 +9,8 @@ public sealed class PhysicalQuarantineFileSystemTests
     {
         var root = TemporaryRoot();
         Directory.CreateDirectory(root);
-        var source = Path.Combine(root, "restore.stage");
-        var destination = Path.Combine(root, "恢复字体.ttf");
+        var source = Path.Join(root, "restore.stage");
+        var destination = Path.Join(root, "恢复字体.ttf");
         await File.WriteAllBytesAsync(source, [1, 2, 3, 4], TestContext.Current.CancellationToken);
         try
         {
@@ -29,8 +29,8 @@ public sealed class PhysicalQuarantineFileSystemTests
     {
         var root = TemporaryRoot();
         Directory.CreateDirectory(root);
-        var source = Path.Combine(root, "source.ttf");
-        var destination = Path.Combine(root, "copy.ttf");
+        var source = Path.Join(root, "source.ttf");
+        var destination = Path.Join(root, "copy.ttf");
         await File.WriteAllBytesAsync(source, [1, 2, 3, 4], TestContext.Current.CancellationToken);
         var fileSystem = new PhysicalQuarantineFileSystem();
         try
@@ -60,8 +60,8 @@ public sealed class PhysicalQuarantineFileSystemTests
     {
         var root = TemporaryRoot();
         Directory.CreateDirectory(root);
-        var source = Path.Combine(root, "source.ttf");
-        var destination = Path.Combine(root, "occupied.ttf");
+        var source = Path.Join(root, "source.ttf");
+        var destination = Path.Join(root, "occupied.ttf");
         await File.WriteAllBytesAsync(source, [1], TestContext.Current.CancellationToken);
         await File.WriteAllBytesAsync(destination, [2], TestContext.Current.CancellationToken);
         var fileSystem = new PhysicalQuarantineFileSystem();
@@ -87,8 +87,8 @@ public sealed class PhysicalQuarantineFileSystemTests
     public async Task MoveAsyncAcrossLinuxMountsCannotCopyAndDelete(bool restore)
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "Requires Linux, where /dev/shm is a separate mount from the temporary directory.");
-        var source = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".ttf");
-        var target = Path.Combine("/dev/shm", Guid.NewGuid().ToString("N") + ".ttf");
+        var source = Path.Join(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".ttf");
+        var target = Path.Join("/dev/shm", Guid.NewGuid().ToString("N") + ".ttf");
         await File.WriteAllBytesAsync(source, [1, 2, 3], TestContext.Current.CancellationToken);
         try
         {
@@ -108,8 +108,8 @@ public sealed class PhysicalQuarantineFileSystemTests
     {
         var root = TemporaryRoot();
         Directory.CreateDirectory(root);
-        var copy = Path.Combine(root, "copy.font");
-        var library = Path.Combine(root, "library.ttf");
+        var copy = Path.Join(root, "copy.font");
+        var library = Path.Join(root, "library.ttf");
         await File.WriteAllBytesAsync(copy, [1], TestContext.Current.CancellationToken);
         await File.WriteAllBytesAsync(library, [1], TestContext.Current.CancellationToken);
         File.SetAttributes(copy, File.GetAttributes(copy) | FileAttributes.ReadOnly);
@@ -146,9 +146,9 @@ public sealed class PhysicalQuarantineFileSystemTests
         try
         {
             var fileSystem = new PhysicalQuarantineFileSystem();
-            var missing = Path.Combine(root, "not", "created", "yet", "copy.font");
+            var missing = Path.Join(root, "not", "created", "yet", "copy.font");
 
-            Assert.True(fileSystem.IsSameVolume(Path.Combine(root, "source.ttf"), missing));
+            Assert.True(fileSystem.IsSameVolume(Path.Join(root, "source.ttf"), missing));
             Assert.True(await fileSystem.GetAvailableSpaceAsync(missing, TestContext.Current.CancellationToken) > 0);
         }
         finally
@@ -158,5 +158,5 @@ public sealed class PhysicalQuarantineFileSystemTests
     }
 
     private static string TemporaryRoot()
-        => Path.Combine(Environment.GetEnvironmentVariable("ASS_SUBSETTER_TEST_DIRECTORY") ?? Path.GetTempPath(), nameof(PhysicalQuarantineFileSystemTests), Guid.NewGuid().ToString("N"));
+        => Path.Join(Environment.GetEnvironmentVariable("ASS_SUBSETTER_TEST_DIRECTORY") ?? Path.GetTempPath(), nameof(PhysicalQuarantineFileSystemTests), Guid.NewGuid().ToString("N"));
 }

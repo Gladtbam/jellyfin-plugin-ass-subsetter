@@ -174,8 +174,6 @@ public class LibraryScanTracker : IHostedService, IDisposable
                     {
                         throw;
                     }
-
-                    // codeql[cs/catch-of-all-exceptions] Justification: A failed subtitle must not prevent other subtitles for the same item from being processed.
                     catch (Exception ex)
                     {
                         _logger.LogError(
@@ -190,8 +188,6 @@ public class LibraryScanTracker : IHostedService, IDisposable
             {
                 break;
             }
-
-            // codeql[cs/catch-of-all-exceptions] Justification: Prevent background task loop termination.
             catch (Exception ex)
             {
                 _logger.LogError(ex, "[AssSubsetter] Unexpected error auto-generating subtitle for item {ItemId}", video.Id);

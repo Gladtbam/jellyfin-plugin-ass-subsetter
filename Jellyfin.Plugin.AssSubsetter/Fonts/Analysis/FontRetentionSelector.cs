@@ -170,13 +170,7 @@ public sealed class FontRetentionSelector
                 removals.Sum(file => file.Size)));
         }
 
-        foreach (var fileId in files.Keys)
-        {
-            if (!quarantined.Contains(fileId))
-            {
-                retained.Add(fileId);
-            }
-        }
+        retained.UnionWith(files.Keys.Where(fileId => !quarantined.Contains(fileId)));
 
         if (retained.Overlaps(quarantined)
             || groups.Any(group => group.RetainedFileIds.Any(fileId => !retained.Contains(fileId) || quarantined.Contains(fileId))))
@@ -715,13 +709,10 @@ public sealed class FontRetentionSelector
         Dictionary<string, int> reasons)
     {
         var total = 0;
-        foreach (var weight in weights)
+        foreach (var weight in weights.Where(weight => signals.Contains(weight.Key)))
         {
-            if (signals.Contains(weight.Key))
-            {
-                total += weight.Value;
-                reasons[category + '.' + weight.Key] = weight.Value;
-            }
+            total += weight.Value;
+            reasons[category + '.' + weight.Key] = weight.Value;
         }
 
         return total;

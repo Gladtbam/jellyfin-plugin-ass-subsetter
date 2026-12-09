@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Jellyfin.Plugin.AssSubsetter.Core;
 
@@ -90,9 +91,8 @@ internal sealed class SupTimeline
     {
         _boundaries.Sort();
         var boundaries = new List<long>(_boundaries.Count);
-        foreach (var boundary in _boundaries)
+        foreach (var time in _boundaries.Select(boundary => Math.Max(boundary, 0)))
         {
-            var time = Math.Max(boundary, 0);
             if (boundaries.Count == 0 || boundaries[^1] != time)
             {
                 boundaries.Add(time);
@@ -128,7 +128,7 @@ internal sealed class SupTimeline
                     break;
                 }
 
-                if (time > start && DistanceToNearest(boundaries, time) * 2 >= frameMs)
+                if (time > start && DistanceToNearest(boundaries, time) * 2.0 >= frameMs)
                 {
                     points.Add(time);
                 }

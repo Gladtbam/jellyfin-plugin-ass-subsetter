@@ -84,7 +84,7 @@ public sealed class FontOperationRequestStoreTests
         var repository = new InMemoryFontRepository();
         var store = new FontOperationRequestStore(repository, TimeProvider.System);
         var rules = new FontNamingRules("{fullName}", "", false);
-        var payload = new FontRenameExecutionPayload(1, 2, rules, rules.GetFingerprint(), [new RenameItemRecord { FileId = 1, Evidence = FontNamingTestData.File(Path.Combine(Path.GetTempPath(), "old.ttf")), OldPath = Path.Combine(Path.GetTempPath(), "old.ttf"), NewPath = Path.Combine(Path.GetTempPath(), "new.ttf"), SourceRoot = Path.TrimEndingDirectorySeparator(Path.GetTempPath()) }]);
+        var payload = new FontRenameExecutionPayload(1, 2, rules, rules.GetFingerprint(), [new RenameItemRecord { FileId = 1, Evidence = FontNamingTestData.File(Path.Join(Path.GetTempPath(), "old.ttf")), OldPath = Path.Join(Path.GetTempPath(), "old.ttf"), NewPath = Path.Join(Path.GetTempPath(), "new.ttf"), SourceRoot = Path.TrimEndingDirectorySeparator(Path.GetTempPath()) }]);
         var first = await store.CreateRenameExecutionAsync(payload, "key", CancellationToken.None);
         var retry = await store.CreateRenameExecutionAsync(payload, "key", CancellationToken.None);
         Assert.Equal(first.Id, retry.Id);

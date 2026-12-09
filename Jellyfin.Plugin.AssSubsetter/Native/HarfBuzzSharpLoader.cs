@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -63,9 +64,8 @@ internal static unsafe class HarfBuzzSharpLoader
         }
 
         var dlopen = (delegate* unmanaged<byte*, int, nint>)export;
-        foreach (var directory in SearchDirectories(assembly))
+        foreach (var path in SearchDirectories(assembly).Select(directory => Path.Join(directory, LibraryName + ".so")))
         {
-            var path = Path.Join(directory, LibraryName + ".so");
             if (!File.Exists(path))
             {
                 continue;

@@ -68,7 +68,6 @@ public sealed class FontDuplicateAnalyzerTests
                 [FontSemanticGroup.OutlinesAndMetrics] = Bytes("right-outlines")
             }
         };
-        var repository = new InMemoryFontRepository();
         var source = new StubEvidenceSource(new FontAnalysisSnapshot(
             [left, right],
             new DirectoryPolicySnapshot([

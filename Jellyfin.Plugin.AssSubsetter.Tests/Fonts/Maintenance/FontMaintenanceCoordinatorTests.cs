@@ -9,8 +9,8 @@ public sealed class FontMaintenanceCoordinatorTests
     public async Task DirectoryUseIncludesDescendantReadAndWriteLeases()
     {
         var coordinator = new FontMaintenanceCoordinator();
-        var directory = Path.Combine(Path.GetTempPath(), "lease-dir");
-        var path = Path.Combine(directory, "child", "font.ttf");
+        var directory = Path.Join(Path.GetTempPath(), "lease-dir");
+        var path = Path.Join(directory, "child", "font.ttf");
         await using var lease = await coordinator.AcquireExclusiveAsync([path], CancellationToken.None);
         Assert.True(coordinator.IsDirectoryInUse(directory));
         Assert.False(coordinator.IsDirectoryInUse(directory + "-other"));

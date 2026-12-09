@@ -21,18 +21,18 @@ public sealed class RuntimeFontLibraryTests
         await using var fixture = await SqliteRenameCandidateTests.Fixture.CreateAsync();
         var root = Path.GetDirectoryName(fixture.Items[0].File.Path)!;
         var oldGeneration = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
-        await fixture.Repository.WriteInventoryAsync(oldGeneration, [RuntimeFile("OldFont", Path.Combine(root, "old.ttf")) with { GenerationId = oldGeneration }], CancellationToken.None);
+        await fixture.Repository.WriteInventoryAsync(oldGeneration, [RuntimeFile("OldFont", Path.Join(root, "old.ttf")) with { GenerationId = oldGeneration }], CancellationToken.None);
         var oldFile = Assert.Single(await fixture.Repository.LoadInventoryAsync(oldGeneration, CancellationToken.None));
-        var oldPrepared = new FontRenameCandidatePreparation(fixture.State with { GenerationId = oldGeneration, AnalysisBatchId = 0 }, [new FontRenameCandidate { File = oldFile, SourceRoot = root, NewPath = Path.Combine(root, "OldFont.ttf") }]);
+        var oldPrepared = new FontRenameCandidatePreparation(fixture.State with { GenerationId = oldGeneration, AnalysisBatchId = 0 }, [new FontRenameCandidate { File = oldFile, SourceRoot = root, NewPath = Path.Join(root, "OldFont.ttf") }]);
         var oldAnalysis = await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = oldGeneration, Status = AnalysisBatchStatus.Complete, EvidenceVersion = 1, SummaryJson = "{\"faceScores\":[]}" }, CancellationToken.None, oldPrepared);
         using var libraryFixture = new RuntimeFontLibraryFixture(fixture.Repository);
         var library = libraryFixture.Library;
         await library.LoadPublishedSnapshotAsync(restoreFencesAsync: null, CancellationToken.None);
         Assert.Equal(oldFile.Path, (await RuntimeFontLibraryFixture.LookupAsync(library, new FontDescriptor("OldFont", null, false, false)))?.Path);
         var next = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
-        await fixture.Repository.WriteInventoryAsync(next, [RuntimeFile("NewFont", Path.Combine(root, "new.ttf")) with { GenerationId = next }], CancellationToken.None);
+        await fixture.Repository.WriteInventoryAsync(next, [RuntimeFile("NewFont", Path.Join(root, "new.ttf")) with { GenerationId = next }], CancellationToken.None);
         var nextFile = Assert.Single(await fixture.Repository.LoadInventoryAsync(next, CancellationToken.None));
-        var nextPrepared = new FontRenameCandidatePreparation(fixture.State with { GenerationId = next, AnalysisBatchId = 0 }, [new FontRenameCandidate { File = nextFile, SourceRoot = root, NewPath = Path.Combine(root, "NewFont.ttf") }]);
+        var nextPrepared = new FontRenameCandidatePreparation(fixture.State with { GenerationId = next, AnalysisBatchId = 0 }, [new FontRenameCandidate { File = nextFile, SourceRoot = root, NewPath = Path.Join(root, "NewFont.ttf") }]);
         await fixture.ExecuteAsync("CREATE TRIGGER fail_publication_candidate BEFORE INSERT ON rename_candidate BEGIN SELECT RAISE(ABORT, 'test candidate publication failure'); END;");
         await Assert.ThrowsAsync<Microsoft.Data.Sqlite.SqliteException>(() => library.PublishAnalyzedGenerationAsync(new AnalysisBatch { GenerationId = next, Status = AnalysisBatchStatus.Complete, EvidenceVersion = 1, SummaryJson = "{\"faceScores\":[]}" }, CancellationToken.None, nextPrepared));
         var current = await fixture.Repository.LoadRenameCandidatesAsync(null, fixture.Requirements, CancellationToken.None);
@@ -307,7 +307,7 @@ public sealed class RuntimeFontLibraryTests
         var library = libraryFixture.Library;
         var readiness = new FontCatalogReadiness();
         using var startup = RuntimeFontLibraryFixture.CreateStartupService(library, repository,
-            new FileRenameManifestStore(Path.Combine(Path.GetTempPath(), "ass-startup-" + Guid.NewGuid().ToString("N"))),
+            new FileRenameManifestStore(Path.Join(Path.GetTempPath(), "ass-startup-" + Guid.NewGuid().ToString("N"))),
             new InMemoryQuarantineManifestStore(), coordinator, readiness);
 
         await startup.StartAsync(TestContext.Current.CancellationToken);
@@ -344,7 +344,7 @@ public sealed class RuntimeFontLibraryTests
         using var libraryFixture = new RuntimeFontLibraryFixture(repository, coordinator);
         var readiness = new FontCatalogReadiness();
         using var startup = RuntimeFontLibraryFixture.CreateStartupService(libraryFixture.Library, repository,
-            new FileRenameManifestStore(Path.Combine(Path.GetTempPath(), "ass-startup-" + Guid.NewGuid().ToString("N"))),
+            new FileRenameManifestStore(Path.Join(Path.GetTempPath(), "ass-startup-" + Guid.NewGuid().ToString("N"))),
             new InMemoryQuarantineManifestStore(), coordinator, readiness);
 
         await startup.StartAsync(token);
@@ -360,9 +360,9 @@ public sealed class RuntimeFontLibraryTests
     public async Task StartupService_ShouldRecheckManifestsWhenAPathAppearsDuringLeaseAcquisition()
     {
         var token = TestContext.Current.CancellationToken;
-        var root = Path.Combine(Path.GetTempPath(), "ass-startup-" + Guid.NewGuid().ToString("N"));
-        var first = RuntimeFile("First", Path.Combine(root, "first.ttf"));
-        var second = RuntimeFile("Second", Path.Combine(root, "second.ttf"));
+        var root = Path.Join(Path.GetTempPath(), "ass-startup-" + Guid.NewGuid().ToString("N"));
+        var first = RuntimeFile("First", Path.Join(root, "first.ttf"));
+        var second = RuntimeFile("Second", Path.Join(root, "second.ttf"));
         var repository = new InMemoryFontRepository();
         await PublishAsync(repository, first, second);
         QuarantineManifest manifest = new()
@@ -445,7 +445,7 @@ public sealed class RuntimeFontLibraryTests
         var library = libraryFixture.Library;
         var readiness = new FontCatalogReadiness();
         using var startup = RuntimeFontLibraryFixture.CreateStartupService(library, repository,
-            new FileRenameManifestStore(Path.Combine(Path.GetTempPath(), "ass-startup-" + Guid.NewGuid().ToString("N"))),
+            new FileRenameManifestStore(Path.Join(Path.GetTempPath(), "ass-startup-" + Guid.NewGuid().ToString("N"))),
             new InMemoryQuarantineManifestStore(), coordinator, readiness, host.Object);
         var startupTask = startup.StartAsync(TestContext.Current.CancellationToken);
 
@@ -491,7 +491,7 @@ public sealed class RuntimeFontLibraryTests
         var library = libraryFixture.Library;
         var readiness = new FontCatalogReadiness();
         using var startup = RuntimeFontLibraryFixture.CreateStartupService(library, repository,
-            new FileRenameManifestStore(Path.Combine(Path.GetTempPath(), "ass-startup-" + Guid.NewGuid().ToString("N"))),
+            new FileRenameManifestStore(Path.Join(Path.GetTempPath(), "ass-startup-" + Guid.NewGuid().ToString("N"))),
             new InMemoryQuarantineManifestStore(), coordinator, readiness, host.Object);
         var token = TestContext.Current.CancellationToken;
 
@@ -514,7 +514,7 @@ public sealed class RuntimeFontLibraryTests
         var library = libraryFixture.Library;
         var readiness = new FontCatalogReadiness();
         using var startup = RuntimeFontLibraryFixture.CreateStartupService(library, repository,
-            new FileRenameManifestStore(Path.Combine(Path.GetTempPath(), "ass-startup-" + Guid.NewGuid().ToString("N"))),
+            new FileRenameManifestStore(Path.Join(Path.GetTempPath(), "ass-startup-" + Guid.NewGuid().ToString("N"))),
             new InMemoryQuarantineManifestStore(), coordinator, readiness, normalizer: normalizer.Object);
         var token = TestContext.Current.CancellationToken;
 

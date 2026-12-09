@@ -24,14 +24,14 @@ public sealed class FontQuarantineManagerTests
         var first = quarantined.Items[0];
         fixture.TimeProvider.UtcNow = fixture.TimeProvider.UtcNow.AddDays(30);
 
-        var root = Path.Combine(Path.GetTempPath(), "quarantine-checkpoints-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), "quarantine-checkpoints-" + Guid.NewGuid().ToString("N"));
         var paths = FontStoragePaths.Create(root);
         try
         {
             await using var database = new FontDatabase(paths);
             var repository = new SqliteFontRepository(database);
             await repository.InitializeAsync(cancellationToken);
-            var quarantineRoot = Path.Combine(Path.GetTempPath(), "font-quarantine");
+            var quarantineRoot = Path.Join(Path.GetTempPath(), "font-quarantine");
             var store = new FileQuarantineManifestStore(paths.ManifestPath, quarantineRoot);
             var original = Assert.Single(await fixture.ManifestStore.LoadAllAsync(cancellationToken));
             await store.SaveAsync(original, cancellationToken);
@@ -147,7 +147,7 @@ public sealed class FontQuarantineManagerTests
         using var startup = Tests.Services.RuntimeFontLibraryFixture.CreateStartupService(
             library,
             fixture.Repository,
-            new FileRenameManifestStore(Path.Combine(Path.GetTempPath(), "rename-test-" + Guid.NewGuid().ToString("N"))),
+            new FileRenameManifestStore(Path.Join(Path.GetTempPath(), "rename-test-" + Guid.NewGuid().ToString("N"))),
             fixture.ManifestStore,
             coordinator,
             readiness);
@@ -172,17 +172,17 @@ public sealed class FontQuarantineManagerTests
         var addedPathWasLeased = false;
         var reads = 0;
         var manifests = new Mock<IQuarantineManifestStore> { CallBase = true };
-        manifests.Setup(store => store.LoadAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() =>
+        manifests.Setup(store => store.LoadAllAsync(It.IsAny<CancellationToken>())).ReturnsAsync(IReadOnlyList<QuarantineManifest> () =>
         {
             addedPathWasLeased |= coordinator.IsInUse(addedPath);
-            return (IReadOnlyList<QuarantineManifest>)[++reads == 1 ? manifest with { Items = [initial] } : manifest];
+            return [++reads == 1 ? manifest with { Items = [initial] } : manifest];
         });
         using var libraryFixture = new Tests.Services.RuntimeFontLibraryFixture(fixture.Repository, coordinator);
         var readiness = new FontCatalogReadiness();
         using var startup = Tests.Services.RuntimeFontLibraryFixture.CreateStartupService(
             libraryFixture.Library,
             fixture.Repository,
-            new FileRenameManifestStore(Path.Combine(Path.GetTempPath(), "rename-test-" + Guid.NewGuid().ToString("N"))),
+            new FileRenameManifestStore(Path.Join(Path.GetTempPath(), "rename-test-" + Guid.NewGuid().ToString("N"))),
             manifests.Object,
             coordinator,
             readiness);
@@ -208,16 +208,16 @@ public sealed class FontQuarantineManagerTests
         fixture.FileSystem.Add(fixture.SourcePath, [1, 2, 3, 4], DateTimeOffset.UnixEpoch);
         var previousMoves = fixture.FileSystem.MoveCount;
         fixture.TimeProvider.UtcNow = fixture.TimeProvider.UtcNow.AddDays(31);
-        var root = Path.Combine(Path.GetTempPath(), nameof(FontQuarantineManagerTests), Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), nameof(FontQuarantineManagerTests), Guid.NewGuid().ToString("N"));
         try
         {
-            var batchDirectory = Path.Combine(root, batch.Id.ToString("D20", System.Globalization.CultureInfo.InvariantCulture));
+            var batchDirectory = Path.Join(root, batch.Id.ToString("D20", System.Globalization.CultureInfo.InvariantCulture));
             Directory.CreateDirectory(batchDirectory);
             await File.WriteAllTextAsync(
-                Path.Combine(batchDirectory, "manifest.json"),
+                Path.Join(batchDirectory, "manifest.json"),
                 JsonSerializer.Serialize(manifest with { Version = version, EvidenceVersion = evidenceVersion }, JsonSerializerOptions.Web),
                 TestContext.Current.CancellationToken);
-            var quarantineRoot = Path.Combine(Path.GetTempPath(), "font-quarantine");
+            var quarantineRoot = Path.Join(Path.GetTempPath(), "font-quarantine");
             var manager = new FontQuarantineManager(
                 fixture.Repository,
                 new FontMaintenanceCoordinator(),
@@ -655,10 +655,10 @@ public sealed class FontQuarantineManagerTests
         fixture.FileSystem.Add(fixture.SourcePath, [7, 7, 7], DateTimeOffset.UnixEpoch);
         if (firstNameTaken)
         {
-            fixture.FileSystem.Add(Path.Combine(directory, "duplicate (restored).ttf"), [9], DateTimeOffset.UnixEpoch);
+            fixture.FileSystem.Add(Path.Join(directory, "duplicate (restored).ttf"), [9], DateTimeOffset.UnixEpoch);
         }
 
-        var expectedPath = Path.Combine(directory, "duplicate" + expectedSuffix + ".ttf");
+        var expectedPath = Path.Join(directory, "duplicate" + expectedSuffix + ".ttf");
         var restoreRequest = await new FontOperationRequestStore(fixture.Repository, TimeProvider.System).CreateAsync(
             FontOperationKind.Restore,
             quarantined.Id,
@@ -697,7 +697,7 @@ public sealed class FontQuarantineManagerTests
         var item = Assert.Single(result.Items);
         Assert.Equal(QuarantineItemStatus.Quarantined, item.Status);
         Assert.Contains("still in place", item.Error, StringComparison.Ordinal);
-        Assert.False(fixture.FileSystem.FileExists(Path.Combine(Path.GetDirectoryName(fixture.SourcePath)!, "duplicate (restored).ttf")));
+        Assert.False(fixture.FileSystem.FileExists(Path.Join(Path.GetDirectoryName(fixture.SourcePath)!, "duplicate (restored).ttf")));
         Assert.True(fixture.FileSystem.FileExists(copy));
     }
 
@@ -727,7 +727,7 @@ public sealed class FontQuarantineManagerTests
 
         Assert.Equal(QuarantineItemStatus.Promoted, Assert.Single(result.Items).Status);
         Assert.True(fixture.FileSystem.FileExists(fixture.SourcePath));
-        Assert.False(fixture.FileSystem.FileExists(Path.Combine(Path.GetDirectoryName(fixture.SourcePath)!, "duplicate (restored).ttf")));
+        Assert.False(fixture.FileSystem.FileExists(Path.Join(Path.GetDirectoryName(fixture.SourcePath)!, "duplicate (restored).ttf")));
     }
 
     [Theory]
@@ -769,7 +769,7 @@ public sealed class FontQuarantineManagerTests
             StringComparison.Ordinal);
         Assert.True(fixture.FileSystem.FileExists(first.QuarantinePath));
         Assert.False(fixture.FileSystem.FileExists(fixture.SourcePath));
-        var stagingPath = Path.Combine(
+        var stagingPath = Path.Join(
             Path.GetDirectoryName(fixture.SourcePath)!,
             ".ass-subsetter-restore-" + quarantined.Id.ToString("D20", System.Globalization.CultureInfo.InvariantCulture) + "-" + 2L.ToString("D20", System.Globalization.CultureInfo.InvariantCulture));
         Assert.False(fixture.FileSystem.FileExists(stagingPath));
@@ -789,7 +789,7 @@ public sealed class FontQuarantineManagerTests
         var quarantined = await fixture.Manager.QuarantineAsync(fixture.Request, null, CancellationToken.None);
         var copy = Assert.Single(quarantined.Items).QuarantinePath;
         fixture.FileSystem.Add(fixture.SourcePath, [7, 7, 7], DateTimeOffset.UnixEpoch);
-        var beside = Path.Combine(Path.GetDirectoryName(fixture.SourcePath)!, "duplicate (restored).ttf");
+        var beside = Path.Join(Path.GetDirectoryName(fixture.SourcePath)!, "duplicate (restored).ttf");
         var store = new FontOperationRequestStore(fixture.Repository, TimeProvider.System);
         // The process stops after recording the restore intent and before the copy moves.
         fixture.FileSystem.BeforeMutation = path =>
@@ -828,7 +828,7 @@ public sealed class FontQuarantineManagerTests
         var result = await fixture.Manager.RestoreAsync(request, CancellationToken.None);
 
         Assert.Equal(QuarantineItemStatus.Restored, Assert.Single(result.Items).Status);
-        var beside = Path.Combine(Path.GetDirectoryName(fixture.SourcePath)!, "duplicate (restored).ttf");
+        var beside = Path.Join(Path.GetDirectoryName(fixture.SourcePath)!, "duplicate (restored).ttf");
         Assert.Equal(System.Security.Cryptography.SHA256.HashData([1, 2, 3, 4]), (await fixture.FileSystem.ReadEvidenceAsync(beside, CancellationToken.None))!.Sha256.ToArray());
         Assert.Equal(System.Security.Cryptography.SHA256.HashData([9, 9, 9, 9]), (await fixture.FileSystem.ReadEvidenceAsync(fixture.SourcePath, CancellationToken.None))!.Sha256.ToArray());
     }
@@ -844,7 +844,7 @@ public sealed class FontQuarantineManagerTests
         fixture.FileSystem.ThrowAfterCopy = true;
         await Assert.ThrowsAsync<SimulatedCrashException>(() => fixture.Manager.RestoreAsync(interrupted, CancellationToken.None));
         fixture.FileSystem.ThrowAfterCopy = false;
-        var stagingPath = Path.Combine(
+        var stagingPath = Path.Join(
             Path.GetDirectoryName(fixture.SourcePath)!,
             ".ass-subsetter-restore-" + quarantined.Id.ToString("D20", System.Globalization.CultureInfo.InvariantCulture) + "-" + 2L.ToString("D20", System.Globalization.CultureInfo.InvariantCulture));
         Assert.True(fixture.FileSystem.FileExists(stagingPath));
@@ -863,7 +863,7 @@ public sealed class FontQuarantineManagerTests
         var result = await fixture.Manager.RestoreAsync(retry, CancellationToken.None);
 
         Assert.Equal(QuarantineItemStatus.Restored, Assert.Single(result.Items).Status);
-        Assert.True(fixture.FileSystem.FileExists(Path.Combine(Path.GetDirectoryName(fixture.SourcePath)!, "duplicate (restored).ttf")));
+        Assert.True(fixture.FileSystem.FileExists(Path.Join(Path.GetDirectoryName(fixture.SourcePath)!, "duplicate (restored).ttf")));
     }
 
     [Fact]
@@ -1174,7 +1174,7 @@ public sealed class FontQuarantineManagerTests
 
         var coordinator = new FontMaintenanceCoordinator();
         var manager = fixture.CreateManager(coordinator: coordinator);
-        await using (var heldLease = await coordinator.AcquireExclusiveAsync([item.SourcePath], CancellationToken.None))
+        await using (await coordinator.AcquireExclusiveAsync([item.SourcePath], CancellationToken.None))
         {
             using var cancellation = new CancellationTokenSource();
             var pending = manager.QuarantineAsync(fixture.Request, null, cancellation.Token);
@@ -1494,7 +1494,7 @@ public sealed class FontQuarantineManagerTests
             new FontMaintenanceCoordinator(),
             fixture.FileSystem,
             fixture.ManifestStore,
-            Path.Combine(Path.GetTempPath(), "font-quarantine"),
+            Path.Join(Path.GetTempPath(), "font-quarantine"),
             fixture.TimeProvider,
             () => new FontDirectoryPolicyResolver(Path.GetDirectoryName(fixture.SourcePath), null, null, false));
 
@@ -1532,7 +1532,7 @@ public sealed class FontQuarantineManagerTests
     {
         var fixture = await QuarantineFixture.CreateAsync(sameVolume: true);
         var quarantined = await fixture.Manager.QuarantineAsync(fixture.Request, null, CancellationToken.None);
-        var protectedRoot = (string?)Path.GetDirectoryName(fixture.SourcePath);
+        var protectedRoot = Path.GetDirectoryName(fixture.SourcePath);
         var manager = fixture.CreateManager(policy: () => new FontDirectoryPolicyResolver(Path.GetDirectoryName(fixture.SourcePath), protectedRoot, null, false));
         var first = await new FontOperationRequestStore(fixture.Repository, TimeProvider.System).CreateAsync(
             FontOperationKind.Restore, quarantined.Id, [2], "restore-blocked", CancellationToken.None);
@@ -1557,7 +1557,7 @@ public sealed class FontQuarantineManagerTests
         var fixture = await QuarantineFixture.CreateAsync(sameVolume: true);
         var quarantined = await fixture.Manager.QuarantineAsync(fixture.Request, null, CancellationToken.None);
         fixture.FileSystem.Add(fixture.SourcePath, [7, 7, 7], DateTimeOffset.UnixEpoch);
-        var besidePath = Path.Combine(Path.GetDirectoryName(fixture.SourcePath)!, "duplicate (restored).ttf");
+        var besidePath = Path.Join(Path.GetDirectoryName(fixture.SourcePath)!, "duplicate (restored).ttf");
         var request = await new FontOperationRequestStore(fixture.Repository, TimeProvider.System).CreateAsync(
             FontOperationKind.Restore, quarantined.Id, [2], "restore-beside-interrupted", CancellationToken.None);
         fixture.FileSystem.AfterMove = () => throw new SimulatedCrashException();
@@ -1882,7 +1882,7 @@ public sealed class FontQuarantineManagerTests
         using var startup = Tests.Services.RuntimeFontLibraryFixture.CreateStartupService(
             libraryFixture.Library,
             fixture.Repository,
-            new FileRenameManifestStore(Path.Combine(Path.GetTempPath(), "rename-test-" + Guid.NewGuid().ToString("N"))),
+            new FileRenameManifestStore(Path.Join(Path.GetTempPath(), "rename-test-" + Guid.NewGuid().ToString("N"))),
             fixture.ManifestStore,
             coordinator,
             readiness,
@@ -1911,7 +1911,7 @@ public sealed class FontQuarantineManagerTests
         using var startup = Tests.Services.RuntimeFontLibraryFixture.CreateStartupService(
             libraryFixture.Library,
             fixture.Repository,
-            new FileRenameManifestStore(Path.Combine(Path.GetTempPath(), "rename-test-" + Guid.NewGuid().ToString("N"))),
+            new FileRenameManifestStore(Path.Join(Path.GetTempPath(), "rename-test-" + Guid.NewGuid().ToString("N"))),
             fixture.ManifestStore,
             coordinator,
             readiness,
@@ -1952,7 +1952,7 @@ public sealed class FontQuarantineManagerTests
             using var startup = Tests.Services.RuntimeFontLibraryFixture.CreateStartupService(
                 libraryFixture.Library,
                 fixture.Repository,
-                new FileRenameManifestStore(Path.Combine(Path.GetTempPath(), "rename-test-" + Guid.NewGuid().ToString("N"))),
+                new FileRenameManifestStore(Path.Join(Path.GetTempPath(), "rename-test-" + Guid.NewGuid().ToString("N"))),
                 fixture.ManifestStore,
                 coordinator,
                 readiness);
@@ -1984,7 +1984,7 @@ public sealed class FontQuarantineManagerTests
         using var startup = Tests.Services.RuntimeFontLibraryFixture.CreateStartupService(
             libraryFixture.Library,
             fixture.Repository,
-            new FileRenameManifestStore(Path.Combine(Path.GetTempPath(), "rename-test-" + Guid.NewGuid().ToString("N"))),
+            new FileRenameManifestStore(Path.Join(Path.GetTempPath(), "rename-test-" + Guid.NewGuid().ToString("N"))),
             fixture.ManifestStore,
             coordinator,
             readiness);
@@ -2095,7 +2095,7 @@ public sealed class FontQuarantineManagerTests
                 coordinator ?? new FontMaintenanceCoordinator(),
                 FileSystem,
                 manifestStore ?? ManifestStore,
-                Path.Combine(Path.GetTempPath(), "font-quarantine"),
+                Path.Join(Path.GetTempPath(), "font-quarantine"),
                 TimeProvider,
                 policy ?? (() => new FontDirectoryPolicyResolver(Path.GetDirectoryName(SourcePath), protectedRoot, null, false)));
 
@@ -2107,9 +2107,9 @@ public sealed class FontQuarantineManagerTests
         {
             var repository = new InMemoryFontRepository();
             var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
-            var sourcePath = Path.Combine(Path.GetTempPath(), "font-source", "duplicate.ttf");
-            var secondSourcePath = Path.Combine(Path.GetTempPath(), "font-source", "duplicate-2.ttf");
-            var retainedPath = Path.Combine(Path.GetTempPath(), "font-retained", "retained.ttf");
+            var sourcePath = Path.Join(Path.GetTempPath(), "font-source", "duplicate.ttf");
+            var secondSourcePath = Path.Join(Path.GetTempPath(), "font-source", "duplicate-2.ttf");
+            var retainedPath = Path.Join(Path.GetTempPath(), "font-retained", "retained.ttf");
             byte[] duplicateBytes = [1, 2, 3, 4];
             byte[] retainedBytes = [5, 6, 7, 8];
             var retained = File(1, generationId, retainedPath, retainedBytes, 11);
@@ -2179,7 +2179,7 @@ public sealed class FontQuarantineManagerTests
                 fileSystem.Add(secondSourcePath, duplicateBytes, secondDuplicate.ModifiedUtc);
             }
             fileSystem.Add(retainedPath, retainedBytes, retained.ModifiedUtc);
-            var quarantineRoot = Path.Combine(Path.GetTempPath(), "font-quarantine");
+            var quarantineRoot = Path.Join(Path.GetTempPath(), "font-quarantine");
             var timeProvider = new AdjustableTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
             var manifestStore = new InMemoryQuarantineManifestStore();
             var manager = new FontQuarantineManager(

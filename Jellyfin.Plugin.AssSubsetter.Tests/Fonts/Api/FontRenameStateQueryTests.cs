@@ -13,7 +13,7 @@ namespace Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Api;
 public sealed class FontRenameStateQueryTests : IDisposable
 {
     private static readonly System.Text.Json.JsonSerializerOptions _webJsonOptions = new(System.Text.Json.JsonSerializerDefaults.Web);
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "rename-state-" + Guid.NewGuid().ToString("N"));
+    private readonly string _root = Path.Join(Path.GetTempPath(), "rename-state-" + Guid.NewGuid().ToString("N"));
     private readonly InMemoryFontRepository _repository = new();
     private readonly FontNamingRules _rules = new("{family}", "", false);
     private FontRenameCandidateService _candidates = null!;
@@ -116,7 +116,7 @@ public sealed class FontRenameStateQueryTests : IDisposable
         var token = TestContext.Current.CancellationToken;
         var manifests = new InMemoryQuarantineManifestStore();
         await PrepareAsync(2, anotherManifestDamaged ? new FontRenameCandidateServiceTests.UnreadableManifestStore(manifests) : manifests);
-        var retainedPath = Path.Combine(_root, "old-1.ttf");
+        var retainedPath = Path.Join(_root, "old-1.ttf");
         await manifests.SaveAsync(new QuarantineManifest
         {
             Version = 2,
@@ -127,10 +127,10 @@ public sealed class FontRenameStateQueryTests : IDisposable
             OperationRequestJson = "{}",
             Items = [new QuarantineManifestItem
             {
-                SourcePath = Path.Combine(_root, "duplicate.ttf"),
+                SourcePath = Path.Join(_root, "duplicate.ttf"),
                 SourcePhysicalIdentity = "duplicate",
-                StagingPath = Path.Combine(_root, "quarantine", "staging"),
-                QuarantinePath = Path.Combine(_root, "quarantine", "duplicate.ttf"),
+                StagingPath = Path.Join(_root, "quarantine", "staging"),
+                QuarantinePath = Path.Join(_root, "quarantine", "duplicate.ttf"),
                 Sha256 = new byte[32],
                 Replacements = [new QuarantineReplacementEvidence(101, retainedPath, 4, new byte[32])],
                 FaceReplacementProofs = [],
@@ -164,7 +164,7 @@ public sealed class FontRenameStateQueryTests : IDisposable
         var files = new List<FontFileRecord>();
         for (var i = 1; i <= count; i++)
         {
-            var path = Path.Combine(_root, "old-" + i + ".ttf");
+            var path = Path.Join(_root, "old-" + i + ".ttf");
             var bytes = BitConverter.GetBytes(i);
             await File.WriteAllBytesAsync(path, bytes, TestContext.Current.CancellationToken);
             files.Add(FontNamingTestData.File(path, FontNamingTestData.Face(names: [(1, "Example" + i)])) with { Id = i, GenerationId = generation, PhysicalIdentity = new PlatformPhysicalFileIdentityProvider().GetIdentity(path), Size = bytes.Length, ModifiedUtc = File.GetLastWriteTimeUtc(path), Sha256 = SHA256.HashData(bytes) });

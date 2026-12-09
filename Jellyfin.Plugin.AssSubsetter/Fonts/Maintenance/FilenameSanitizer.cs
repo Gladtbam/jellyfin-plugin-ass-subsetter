@@ -43,6 +43,7 @@ public static partial class FilenameSanitizer
 
         var bounded = new StringBuilder();
         var byteCount = 0;
+        Span<char> utf16 = stackalloc char[2];
         foreach (var rune in stem.EnumerateRunes())
         {
             if (byteCount + rune.Utf8SequenceLength > available)
@@ -50,7 +51,7 @@ public static partial class FilenameSanitizer
                 break;
             }
 
-            bounded.Append(rune.ToString());
+            bounded.Append(utf16[..rune.EncodeToUtf16(utf16)]);
             byteCount += rune.Utf8SequenceLength;
         }
 

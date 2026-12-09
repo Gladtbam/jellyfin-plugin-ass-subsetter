@@ -167,7 +167,7 @@ public sealed class FontTaskMutualExclusionTests
         public Task Start(string operation) => Task.Run(() => operation switch
         {
             "candidates" => Executor.ExecutePendingOperationAsync(FontOperationKind.RefreshRenameCandidates, new InlineProgress(_ => { }), CancellationToken.None),
-            "analysis" => (Task)Executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Analyze, 0, new InlineProgress(_ => { }), CancellationToken.None),
+            "analysis" => Executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Analyze, 0, new InlineProgress(_ => { }), CancellationToken.None),
             "quarantine" => Executor.ExecutePendingOperationAsync(FontOperationKind.Quarantine, new InlineProgress(_ => { }), CancellationToken.None),
             "restore" => Executor.RestoreQuarantinedFontsAsync(CancellationToken.None),
             "purge" => Executor.ExecutePendingOperationAsync(FontOperationKind.Purge, new InlineProgress(_ => { }), CancellationToken.None),

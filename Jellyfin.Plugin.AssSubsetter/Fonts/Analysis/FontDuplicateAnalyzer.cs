@@ -429,9 +429,8 @@ public sealed class FontDuplicateAnalyzer
             .. plan.Groups.Select(group =>
             {
                 var members = new List<DuplicateGroupMemberRecord>();
-                foreach (var retainedFileId in group.RetainedFileIds)
+                foreach (var retained in group.RetainedFileIds.Select(fileId => files[fileId]))
                 {
-                    var retained = files[retainedFileId];
                     var retainedDecision = decisions[retained.FileId];
                     members.AddRange(
                         retained.Faces.Select(face => Member(

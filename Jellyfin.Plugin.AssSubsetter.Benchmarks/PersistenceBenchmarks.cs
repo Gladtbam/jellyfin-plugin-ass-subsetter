@@ -143,8 +143,8 @@ internal sealed class PersistenceFixture : IAsyncDisposable
 
     internal static async Task<PersistenceFixture> CreateAsync(Func<PersistenceFixture, Task> prepare)
     {
-        var root = Path.Combine(Path.GetTempPath(), "ass-subsetter-persistence-benchmarks", Guid.NewGuid().ToString("N"));
-        var paths = new FontStoragePaths(root, Path.Combine(root, "catalog.db"), Path.Combine(root, "quarantine"), Path.Combine(root, "manifests"));
+        var root = Path.Join(Path.GetTempPath(), "ass-subsetter-persistence-benchmarks", Guid.NewGuid().ToString("N"));
+        var paths = new FontStoragePaths(root, Path.Join(root, "catalog.db"), Path.Join(root, "quarantine"), Path.Join(root, "manifests"));
         var fixture = new PersistenceFixture(paths);
         try
         {

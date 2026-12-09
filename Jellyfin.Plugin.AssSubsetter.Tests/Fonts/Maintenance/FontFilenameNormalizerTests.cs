@@ -93,9 +93,9 @@ public class FontFilenameNormalizerTests
         var parent = LongParent(218);
         FontFileRecord[] files =
         [
-            File(1, "a.ttf", Face("Example", "Regular")) with { Path = Path.Combine(parent, "a.ttf") },
-            File(2, "b.ttf", Face("Example", "Regular") with { StrictFingerprint = Convert.FromHexString("a1b2c3d4".PadRight(64, '0')) }) with { Path = Path.Combine(parent, "b.ttf") },
-            File(3, Path.Combine("short", "other.ttf"), Face("Other", "Regular"))
+            File(1, "a.ttf", Face("Example", "Regular")) with { Path = Path.Join(parent, "a.ttf") },
+            File(2, "b.ttf", Face("Example", "Regular") with { StrictFingerprint = Convert.FromHexString("a1b2c3d4".PadRight(64, '0')) }) with { Path = Path.Join(parent, "b.ttf") },
+            File(3, Path.Join("short", "other.ttf"), Face("Other", "Regular"))
         ];
 
         var names = Resolve(files);
@@ -111,9 +111,9 @@ public class FontFilenameNormalizerTests
         var parent = LongParent(219);
         FontFileRecord[] files =
         [
-            File(1, "a.ttf", Face("ExampleA", "Regular")) with { Path = Path.Combine(parent, "a.ttf") },
-            File(2, "b.ttf", Face("ExampleB", "Regular") with { StrictFingerprint = Convert.FromHexString("a1b2c3d4".PadRight(64, '0')) }) with { Path = Path.Combine(parent, "b.ttf") },
-            File(3, Path.Combine("short", "other.ttf"), Face("Other", "Regular"))
+            File(1, "a.ttf", Face("ExampleA", "Regular")) with { Path = Path.Join(parent, "a.ttf") },
+            File(2, "b.ttf", Face("ExampleB", "Regular") with { StrictFingerprint = Convert.FromHexString("a1b2c3d4".PadRight(64, '0')) }) with { Path = Path.Join(parent, "b.ttf") },
+            File(3, Path.Join("short", "other.ttf"), Face("Other", "Regular"))
         ];
 
         var names = Resolve(files);
@@ -131,10 +131,10 @@ public class FontFilenameNormalizerTests
         var parent = LongParent(parentLength);
         FontFileRecord[] files =
         [
-            File(1, "a1.ttf", Face("abcdefghij-A", "Regular")) with { Path = Path.Combine(parent, "a1.ttf") },
-            File(2, "a2.ttf", Face("abcdefghij-A", "Regular") with { StrictFingerprint = Convert.FromHexString("11111111".PadRight(64, '0')) }) with { Path = Path.Combine(parent, "a2.ttf") },
-            File(3, "b1.ttf", Face("abcdefghij-B", "Regular") with { StrictFingerprint = Convert.FromHexString("22222222".PadRight(64, '0')) }) with { Path = Path.Combine(parent, "b1.ttf") },
-            File(4, "b2.ttf", Face("abcdefghij-B", "Regular") with { StrictFingerprint = Convert.FromHexString("33333333".PadRight(64, '0')) }) with { Path = Path.Combine(parent, "b2.ttf") },
+            File(1, "a1.ttf", Face("abcdefghij-A", "Regular")) with { Path = Path.Join(parent, "a1.ttf") },
+            File(2, "a2.ttf", Face("abcdefghij-A", "Regular") with { StrictFingerprint = Convert.FromHexString("11111111".PadRight(64, '0')) }) with { Path = Path.Join(parent, "a2.ttf") },
+            File(3, "b1.ttf", Face("abcdefghij-B", "Regular") with { StrictFingerprint = Convert.FromHexString("22222222".PadRight(64, '0')) }) with { Path = Path.Join(parent, "b1.ttf") },
+            File(4, "b2.ttf", Face("abcdefghij-B", "Regular") with { StrictFingerprint = Convert.FromHexString("33333333".PadRight(64, '0')) }) with { Path = Path.Join(parent, "b2.ttf") },
             File(5, "peer.ttf", Face("Peer", "Regular"))
         ];
 
@@ -170,7 +170,7 @@ public class FontFilenameNormalizerTests
         await fixture.Normalizer.ReconcileAsync(CancellationToken.None);
         var recovered = (await fixture.Repository.GetMaintenanceBatchByOperationRequestAsync(request.Id, CancellationToken.None))!;
         Assert.Equal(RenameItemStatus.Renamed, Assert.Single(recovered.RenameItems).Status);
-        Assert.True(System.IO.File.Exists(Path.Combine(fixture.Root, "Example-Regular-v2.003.ttf")));
+        Assert.True(System.IO.File.Exists(Path.Join(fixture.Root, "Example-Regular-v2.003.ttf")));
         Assert.Empty(Directory.GetFiles(fixture.Root, "*.tmp"));
         Assert.Single(fixture.Repository.OperationRequests, operation => operation.Kind == FontOperationKind.Analyze);
     }
@@ -275,7 +275,7 @@ public class FontFilenameNormalizerTests
         Assert.Equal(MaintenanceBatchStatus.Cancelled, batch.Status);
         Assert.Single(batch.RenameItems, item => item.Status == RenameItemStatus.Renamed);
         Assert.Single(batch.RenameItems, item => item.Status == RenameItemStatus.Pending);
-        Assert.True(System.IO.File.Exists(Path.Combine(fixture.Root, "b.ttf")));
+        Assert.True(System.IO.File.Exists(Path.Join(fixture.Root, "b.ttf")));
         Assert.Single(fixture.Repository.OperationRequests, operation => operation.Kind == FontOperationKind.Analyze);
     }
 
@@ -323,7 +323,7 @@ public class FontFilenameNormalizerTests
         var request = (await fixture.Normalizer.CreateCurrentRequestAsync(CancellationToken.None))!;
         fixture.FailAnalysisRequestPersistence = true;
         await Assert.ThrowsAsync<SimulatedCrashException>(() => fixture.Normalizer.ExecuteAsync(request, CancellationToken.None));
-        Assert.True(System.IO.File.Exists(Path.Combine(fixture.Root, "Example-Regular-v2.003.ttf")));
+        Assert.True(System.IO.File.Exists(Path.Join(fixture.Root, "Example-Regular-v2.003.ttf")));
         var interrupted = Assert.Single(await fixture.Manifests.LoadAllAsync(CancellationToken.None));
         Assert.True(interrupted.RefreshRequired);
         Assert.Equal(RenameItemStatus.Renamed, Assert.Single(interrupted.Batch.RenameItems).Status);
@@ -366,7 +366,7 @@ public class FontFilenameNormalizerTests
         await fixture.SaveAnalysisAsync();
         await fixture.Candidates.GetCurrentAsync(CancellationToken.None);
         var request = (await fixture.Normalizer.CreateCurrentRequestAsync(CancellationToken.None))!;
-        CreateHardLink(Path.Combine(fixture.Root, "new-alias.ttf"), source.Path);
+        CreateHardLink(Path.Join(fixture.Root, "new-alias.ttf"), source.Path);
         var batch = await fixture.Normalizer.ExecuteAsync(request, CancellationToken.None);
         Assert.Equal(RenameItemStatus.Skipped, Assert.Single(batch.RenameItems).Status);
         Assert.True(System.IO.File.Exists(source.Path));
@@ -403,7 +403,7 @@ public class FontFilenameNormalizerTests
             await fixture.AddAsync(5, "quarantine.ttf"),
             await fixture.AddAsync(6, "busy.ttf")]);
         var analysis = await fixture.SaveAnalysisAsync(5);
-        RuntimeFontFace runtime = new(6, Path.Combine(fixture.Root, "busy.ttf"), 0, "Example", "Regular", [], 400, 5, 0, false, false, "TrueType", 0, false);
+        RuntimeFontFace runtime = new(6, Path.Join(fixture.Root, "busy.ttf"), 0, "Example", "Regular", [], 400, 5, 0, false, false, "TrueType", 0, false);
         await using var lease = await fixture.Coordinator.AcquireReadAsync(runtime, CancellationToken.None);
         var prepared = await fixture.Candidates.PrepareForPublicationAsync(analysis with { Id = 0 }, CancellationToken.None);
         await fixture.Repository.SaveRenameCandidatesAsync(prepared with { State = prepared.State with { AnalysisBatchId = analysis.Id } }, fixture.Candidates.ReadRequirements(), null, CancellationToken.None);
@@ -411,7 +411,7 @@ public class FontFilenameNormalizerTests
         Assert.Single(plan.Items, item => item.SkipReason is null);
         Assert.Equal(5, plan.Items.Count(item => item.SkipReason is not null));
         Assert.Empty(fixture.Repository.OperationRequests);
-        Assert.True(System.IO.File.Exists(Path.Combine(fixture.Root, "eligible.ttf")));
+        Assert.True(System.IO.File.Exists(Path.Join(fixture.Root, "eligible.ttf")));
     }
 
     [Fact]
@@ -426,7 +426,7 @@ public class FontFilenameNormalizerTests
         var batch = await fixture.Normalizer.ExecuteAsync(request, CancellationToken.None);
         Assert.Equal(RenameItemStatus.Renamed, Assert.Single(batch.RenameItems).Status);
         Assert.False(System.IO.File.Exists(source.Path));
-        Assert.Equal(source.Sha256.ToArray(), SHA256.HashData(await System.IO.File.ReadAllBytesAsync(Path.Combine(fixture.Root, "Example-Regular-v2.003.ttf"), TestContext.Current.CancellationToken)));
+        Assert.Equal(source.Sha256.ToArray(), SHA256.HashData(await System.IO.File.ReadAllBytesAsync(Path.Join(fixture.Root, "Example-Regular-v2.003.ttf"), TestContext.Current.CancellationToken)));
         Assert.Single(fixture.Repository.OperationRequests, operation => operation.Kind == FontOperationKind.Analyze);
         Assert.All(fixture.Repository.PublishedFiles, file => Assert.Equal(1, file.GenerationId));
         var rollback = await new FontOperationRequestStore(fixture.Repository, TimeProvider.System).CreateAsync(FontOperationKind.RollbackNames, batch.Id, [source.Id], "rollback", CancellationToken.None);
@@ -450,7 +450,7 @@ public class FontFilenameNormalizerTests
         await fixture.Normalizer.ExecuteAsync(request, CancellationToken.None);
 
         Assert.False(fixture.Coordinator.IsPathAvailable(source.Path));
-        Assert.True(fixture.Coordinator.IsPathAvailable(Path.Combine(fixture.Root, "Example-Regular-v2.003.ttf")));
+        Assert.True(fixture.Coordinator.IsPathAvailable(Path.Join(fixture.Root, "Example-Regular-v2.003.ttf")));
     }
 
     [Fact]
@@ -524,11 +524,11 @@ public class FontFilenameNormalizerTests
         await fixture.SaveAnalysisAsync();
         await fixture.Candidates.GetCurrentAsync(CancellationToken.None);
         var request = (await fixture.Normalizer.CreateCurrentRequestAsync(CancellationToken.None))!;
-        await System.IO.File.WriteAllTextAsync(Path.Combine(fixture.Root, "Example-Regular-v2.003.ttf"), "occupied", TestContext.Current.CancellationToken);
+        await System.IO.File.WriteAllTextAsync(Path.Join(fixture.Root, "Example-Regular-v2.003.ttf"), "occupied", TestContext.Current.CancellationToken);
         var batch = await fixture.Normalizer.ExecuteAsync(request, CancellationToken.None);
         Assert.Equal(RenameItemStatus.DestinationOccupied, Assert.Single(batch.RenameItems).Status);
         Assert.True(System.IO.File.Exists(source.Path));
-        Assert.Equal("occupied", await System.IO.File.ReadAllTextAsync(Path.Combine(fixture.Root, "Example-Regular-v2.003.ttf"), TestContext.Current.CancellationToken));
+        Assert.Equal("occupied", await System.IO.File.ReadAllTextAsync(Path.Join(fixture.Root, "Example-Regular-v2.003.ttf"), TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -536,25 +536,25 @@ public class FontFilenameNormalizerTests
     {
         await using var fixture = await RenameFixture.CreateAsync();
         fixture.Rules = new("{family}-{style}", "organized/{family}", true);
-        var source = await fixture.AddAsync(1, Path.Combine("old", "a", "font.ttf"));
+        var source = await fixture.AddAsync(1, Path.Join("old", "a", "font.ttf"));
         await fixture.PublishAsync([source]);
         await fixture.SaveAnalysisAsync();
         var plan = await fixture.Candidates.GetCurrentAsync(CancellationToken.None);
-        var target = Path.Combine(fixture.Root, "organized", "Example", "Example-Regular.ttf");
+        var target = Path.Join(fixture.Root, "organized", "Example", "Example-Regular.ttf");
         Assert.Equal(target, plan.Items.Single().NewPath);
         var request = (await fixture.Normalizer.CreateCurrentRequestAsync(CancellationToken.None))!;
         var batch = await fixture.Normalizer.ExecuteAsync(request, CancellationToken.None);
         Assert.Equal(RenameItemStatus.Renamed, batch.RenameItems.Single().Status);
         Assert.Equal(source.Sha256.ToArray(), SHA256.HashData(await System.IO.File.ReadAllBytesAsync(target, TestContext.Current.CancellationToken)));
         Assert.False(Directory.Exists(Path.GetDirectoryName(source.Path)));
-        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "old")));
+        Assert.False(Directory.Exists(Path.Join(fixture.Root, "old")));
         Assert.True(Directory.Exists(fixture.Root));
         fixture.Rules = new("{name}", "changed", false);
         var rollback = await new FontOperationRequestStore(fixture.Repository, TimeProvider.System).CreateAsync(FontOperationKind.RollbackNames, batch.Id, [1], "directory-rollback", CancellationToken.None);
         var restored = await fixture.Normalizer.RollbackAsync(rollback, CancellationToken.None);
         Assert.Equal(RenameItemStatus.RolledBack, restored.RenameItems.Single().Status);
         Assert.True(System.IO.File.Exists(source.Path));
-        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "organized")));
+        Assert.False(Directory.Exists(Path.Join(fixture.Root, "organized")));
     }
 
     [Fact]
@@ -563,7 +563,7 @@ public class FontFilenameNormalizerTests
         await using var fixture = await RenameFixture.CreateAsync();
         fixture.Rules = new("{family}-{style}", "organized", true);
         fixture.Directories.RemoveError = "directory-remove-failed: denied";
-        var source = await fixture.AddAsync(1, Path.Combine("old", "font.ttf"));
+        var source = await fixture.AddAsync(1, Path.Join("old", "font.ttf"));
         await fixture.PublishAsync([source]);
         await fixture.SaveAnalysisAsync();
         await fixture.Candidates.GetCurrentAsync(CancellationToken.None);
@@ -592,7 +592,7 @@ public class FontFilenameNormalizerTests
         await Assert.ThrowsAsync<SimulatedCrashException>(() => fixture.Normalizer.ExecuteAsync(request, CancellationToken.None));
         var intent = (await fixture.Manifests.LoadAllAsync(CancellationToken.None)).Single();
         Assert.Equal(RenameDirectoryStatus.Planned, intent.Directories.Single().Status);
-        Directory.CreateDirectory(Path.Combine(fixture.Root, "organized"));
+        Directory.CreateDirectory(Path.Join(fixture.Root, "organized"));
         fixture.Directories.BeforeCreate = null;
         await fixture.Normalizer.ReconcileAsync(CancellationToken.None);
         await fixture.Normalizer.ReconcileAsync(CancellationToken.None);
@@ -607,7 +607,7 @@ public class FontFilenameNormalizerTests
     {
         await using var fixture = await RenameFixture.CreateAsync();
         fixture.Rules = new("{family}-{style}", "organized", true);
-        var source = await fixture.AddAsync(1, Path.Combine("old", "a", "font.ttf"));
+        var source = await fixture.AddAsync(1, Path.Join("old", "a", "font.ttf"));
         await fixture.PublishAsync([source]);
         await fixture.SaveAnalysisAsync();
         await fixture.Candidates.GetCurrentAsync(CancellationToken.None);
@@ -618,7 +618,7 @@ public class FontFilenameNormalizerTests
         await fixture.Normalizer.ReconcileAsync(CancellationToken.None);
         await fixture.Normalizer.ReconcileAsync(CancellationToken.None);
         Assert.Equal(1, fixture.FileSystem.MoveCount);
-        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "old")));
+        Assert.False(Directory.Exists(Path.Join(fixture.Root, "old")));
         var batch = (await fixture.Repository.GetMaintenanceBatchByOperationRequestAsync(request.Id, CancellationToken.None))!;
         Assert.Equal(RenameItemStatus.Renamed, batch.RenameItems.Single().Status);
     }
@@ -628,7 +628,7 @@ public class FontFilenameNormalizerTests
     {
         await using var fixture = await RenameFixture.CreateAsync();
         fixture.Rules = new("{family}-{style}", "organized", true);
-        var source = await fixture.AddAsync(1, Path.Combine("old", "a", "font.ttf"));
+        var source = await fixture.AddAsync(1, Path.Join("old", "a", "font.ttf"));
         await fixture.PublishAsync([source]);
         await fixture.SaveAnalysisAsync();
         await fixture.Candidates.GetCurrentAsync(CancellationToken.None);
@@ -650,12 +650,12 @@ public class FontFilenameNormalizerTests
     {
         await using var fixture = await RenameFixture.CreateAsync();
         fixture.Directories.CaseInsensitive = true;
-        var source = await fixture.AddAsync(1, Path.Combine("Organized", "Example-Regular.ttf"));
+        var source = await fixture.AddAsync(1, Path.Join("Organized", "Example-Regular.ttf"));
         await fixture.PublishAsync([source]);
         await fixture.SaveAnalysisAsync();
         var snapshot = await fixture.Candidates.GetCurrentAsync(CancellationToken.None);
         var evidence = snapshot.Items.Single().File;
-        var target = Path.Combine(fixture.Root, "organized", "Example-Regular.ttf");
+        var target = Path.Join(fixture.Root, "organized", "Example-Regular.ttf");
         RenameItemRecord[] items = [new RenameItemRecord { FileId = 1, Evidence = evidence, OldPath = evidence.Path, NewPath = target, SourceRoot = fixture.Root }];
         var request = await fixture.Repository.CreateOperationRequestAsync(
             new OperationRequest
@@ -690,7 +690,7 @@ public class FontFilenameNormalizerTests
         var result = await fixture.Normalizer.ExecuteAsync(request, cancellation.Token);
         Assert.Equal(MaintenanceBatchStatus.Cancelled, result.Status);
         Assert.True(System.IO.File.Exists(source.Path));
-        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "organized")));
+        Assert.False(Directory.Exists(Path.Join(fixture.Root, "organized")));
         Assert.Equal(0, fixture.FileSystem.MoveCount);
     }
 
@@ -701,9 +701,9 @@ public class FontFilenameNormalizerTests
     {
         await using var fixture = await RenameFixture.CreateAsync();
         fixture.Rules = new("{family}-{style}", "organized", true);
-        var source = await fixture.AddAsync(1, Path.Combine("old", "a", "font.ttf"));
-        var hidden = Path.Combine(Path.GetDirectoryName(source.Path)!, ".hidden");
-        if (concurrent) fixture.Directories.BeforeRemove = path => System.IO.File.WriteAllText(Path.Combine(path, ".hidden"), "keep");
+        var source = await fixture.AddAsync(1, Path.Join("old", "a", "font.ttf"));
+        var hidden = Path.Join(Path.GetDirectoryName(source.Path)!, ".hidden");
+        if (concurrent) fixture.Directories.BeforeRemove = path => System.IO.File.WriteAllText(Path.Join(path, ".hidden"), "keep");
         else await System.IO.File.WriteAllTextAsync(hidden, "keep", TestContext.Current.CancellationToken);
         await fixture.PublishAsync([source]);
         await fixture.SaveAnalysisAsync();
@@ -712,7 +712,7 @@ public class FontFilenameNormalizerTests
         var result = await fixture.Normalizer.ExecuteAsync(request, CancellationToken.None);
         Assert.Equal(RenameItemStatus.Renamed, result.RenameItems.Single().Status);
         Assert.Equal("keep", await System.IO.File.ReadAllTextAsync(hidden, TestContext.Current.CancellationToken));
-        Assert.True(Directory.Exists(Path.Combine(fixture.Root, "old")));
+        Assert.True(Directory.Exists(Path.Join(fixture.Root, "old")));
     }
 
     [Theory]
@@ -722,7 +722,7 @@ public class FontFilenameNormalizerTests
     {
         await using var fixture = await RenameFixture.CreateAsync();
         fixture.Rules = new("{family}-{style}", "organized", true);
-        var source = await fixture.AddAsync(1, Path.Combine("old", "a", "font.ttf"));
+        var source = await fixture.AddAsync(1, Path.Join("old", "a", "font.ttf"));
         await fixture.PublishAsync([source]);
         await fixture.SaveAnalysisAsync();
         await fixture.Candidates.GetCurrentAsync(CancellationToken.None);
@@ -730,7 +730,7 @@ public class FontFilenameNormalizerTests
         IAsyncDisposable? lease = null;
         fixture.FileSystem.AfterMove = () =>
         {
-            if (activeLease) lease = fixture.Coordinator.AcquireExclusiveAsync([Path.Combine(Path.GetDirectoryName(source.Path)!, "reserved.ttf")], CancellationToken.None).GetAwaiter().GetResult();
+            if (activeLease) lease = fixture.Coordinator.AcquireExclusiveAsync([Path.Join(Path.GetDirectoryName(source.Path)!, "reserved.ttf")], CancellationToken.None).GetAwaiter().GetResult();
             else fixture.AdditionalRoots = ";" + Path.GetDirectoryName(source.Path);
         };
         try
@@ -751,7 +751,7 @@ public class FontFilenameNormalizerTests
     {
         await using var fixture = await RenameFixture.CreateAsync();
         fixture.Rules = new("{family}-{style}", "organized", true);
-        var source = await fixture.AddAsync(1, Path.Combine("old", "font.ttf"));
+        var source = await fixture.AddAsync(1, Path.Join("old", "font.ttf"));
         await fixture.PublishAsync([source]);
         await fixture.SaveAnalysisAsync();
         await fixture.Candidates.GetCurrentAsync(CancellationToken.None);
@@ -767,8 +767,8 @@ public class FontFilenameNormalizerTests
         fixture.Rules = new("{name}", "changed", false);
         var result = await fixture.Normalizer.ExecuteAsync(request, CancellationToken.None);
         Assert.Equal(RenameItemStatus.Renamed, result.RenameItems.Single().Status);
-        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "changed")));
-        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "old")));
+        Assert.False(Directory.Exists(Path.Join(fixture.Root, "changed")));
+        Assert.False(Directory.Exists(Path.Join(fixture.Root, "old")));
         Assert.Equal(originalRules, (await fixture.Manifests.LoadAllAsync(CancellationToken.None)).Single().Rules);
     }
 
@@ -785,7 +785,7 @@ public class FontFilenameNormalizerTests
         fixture.Directories.BeforeCreate = () => throw new SimulatedCrashException();
         await Assert.ThrowsAsync<SimulatedCrashException>(() => fixture.Normalizer.ExecuteAsync(request, CancellationToken.None));
         fixture.Directories.BeforeCreate = null;
-        var target = Path.Combine(fixture.Root, "organized");
+        var target = Path.Join(fixture.Root, "organized");
         Directory.CreateDirectory(target);
         await System.IO.File.WriteAllTextAsync(source.Path, "changed", TestContext.Current.CancellationToken);
         await fixture.Normalizer.ReconcileAsync(CancellationToken.None);
@@ -803,7 +803,7 @@ public class FontFilenameNormalizerTests
     {
         await using var fixture = await RenameFixture.CreateAsync();
         fixture.Rules = new("{family}-{style}", "organized", true);
-        var source = await fixture.AddAsync(1, Path.Combine("old", "a", "font.ttf"));
+        var source = await fixture.AddAsync(1, Path.Join("old", "a", "font.ttf"));
         await fixture.PublishAsync([source]);
         await fixture.SaveAnalysisAsync();
         await fixture.Candidates.GetCurrentAsync(CancellationToken.None);
@@ -813,7 +813,7 @@ public class FontFilenameNormalizerTests
         fixture.Directories.BeforeRemove = null;
         await fixture.Normalizer.ReconcileAsync(CancellationToken.None);
         await fixture.Normalizer.ReconcileAsync(CancellationToken.None);
-        Assert.False(Directory.Exists(Path.Combine(fixture.Root, "old")));
+        Assert.False(Directory.Exists(Path.Join(fixture.Root, "old")));
         Assert.Equal(1, fixture.FileSystem.MoveCount);
         Assert.Equal(RenameItemStatus.Renamed, (await fixture.Manifests.LoadAllAsync(CancellationToken.None)).Single().Batch.RenameItems.Single().Status);
     }
@@ -850,7 +850,7 @@ public class FontFilenameNormalizerTests
     }
 
     private static string LongParent(int length)
-        => Path.Combine(Path.TrimEndingDirectorySeparator(Path.GetTempPath()), new string('p', length - Path.TrimEndingDirectorySeparator(Path.GetTempPath()).Length - 1));
+        => Path.Join(Path.TrimEndingDirectorySeparator(Path.GetTempPath()), new string('p', length - Path.TrimEndingDirectorySeparator(Path.GetTempPath()).Length - 1));
 
     private static List<RenameDirectoryRecord> SummaryDirectories(MaintenanceBatch batch)
     {
@@ -891,7 +891,7 @@ public class FontFilenameNormalizerTests
     private static FontFileRecord File(long id, string name, params FontFaceRecord[] faces) => new()
     {
         Id = id,
-        Path = Path.Combine(Path.GetTempPath(), name),
+        Path = Path.Join(Path.GetTempPath(), name),
         NormalizedPath = name,
         PhysicalIdentity = name,
         Sha256 = new byte[32],
@@ -902,7 +902,7 @@ public class FontFilenameNormalizerTests
 
     private sealed class RenameFixture : IAsyncDisposable
     {
-        public string Root { get; } = Path.Combine(Path.GetTempPath(), "rename-" + Guid.NewGuid().ToString("N"));
+        public string Root { get; } = Path.Join(Path.GetTempPath(), "rename-" + Guid.NewGuid().ToString("N"));
         public InMemoryFontRepository Repository { get; } = new();
         public FontMaintenanceCoordinator Coordinator { get; } = new();
         public FontRenameCandidateService Candidates { get; private set; } = null!;
@@ -918,7 +918,7 @@ public class FontFilenameNormalizerTests
         {
             var fixture = new RenameFixture();
             Directory.CreateDirectory(fixture.Root);
-            fixture.Manifests = new FileRenameManifestStore(Path.Combine(fixture.Root, "manifests"));
+            fixture.Manifests = new FileRenameManifestStore(Path.Join(fixture.Root, "manifests"));
             fixture.Repository.BeforeOperationRequestCreate = request =>
             {
                 if (fixture.FailAnalysisRequestPersistence && request.Kind == FontOperationKind.Analyze) throw new SimulatedCrashException();
@@ -930,7 +930,7 @@ public class FontFilenameNormalizerTests
 
         public async Task<FontFileRecord> AddAsync(long id, string name)
         {
-            var path = Path.Combine(Root, name);
+            var path = Path.Join(Root, name);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             byte[] bytes = [(byte)id, 1, 2, 3];
             await System.IO.File.WriteAllBytesAsync(path, bytes);

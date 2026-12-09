@@ -31,14 +31,7 @@ public static class FontIdentityResolver
         var fullName = GetName(names, 4);
         var uniqueId = GetName(names, 3);
         var primaryIdentity = postScriptName ?? (family is null ? null : family + "\u001f" + subfamily) ?? fullName ?? uniqueId;
-        var allNames = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var name in names)
-        {
-            if (_identityNameIds.Contains(name.Key))
-            {
-                allNames.Add(name.Value);
-            }
-        }
+        var allNames = new HashSet<string>(names.Where(name => _identityNameIds.Contains(name.Key)).Select(name => name.Value), StringComparer.Ordinal);
 
         foreach (var value in face.Names.Select(NormalizeValue).Where(value => value.Length > 0))
         {

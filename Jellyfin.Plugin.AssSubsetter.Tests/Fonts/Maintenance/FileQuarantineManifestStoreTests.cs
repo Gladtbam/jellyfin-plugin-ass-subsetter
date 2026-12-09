@@ -46,7 +46,7 @@ public sealed class FileQuarantineManifestStoreTests
         {
             var store = new FileQuarantineManifestStore(root);
             await store.SaveAsync(Manifest(root), TestContext.Current.CancellationToken);
-            var path = Path.Combine(root, "00000000000000000007", "manifest.json");
+            var path = Path.Join(root, "00000000000000000007", "manifest.json");
             var json = JsonNode.Parse(await File.ReadAllTextAsync(path, TestContext.Current.CancellationToken))!;
             var target = field == "sourcePhysicalIdentity" ? json["items"]![0]!.AsObject() : json.AsObject();
             Assert.True(target.Remove(field));
@@ -77,7 +77,7 @@ public sealed class FileQuarantineManifestStoreTests
 
             Assert.Equal(FontDuplicateAnalyzer.CurrentEvidenceVersion, actual.EvidenceVersion);
             Assert.Equal(manifest.Items[0].SourcePath, actual.Items[0].SourcePath);
-            Assert.True(File.Exists(Path.Combine(root, "00000000000000000007", "manifest.json")));
+            Assert.True(File.Exists(Path.Join(root, "00000000000000000007", "manifest.json")));
         }
         finally
         {
@@ -97,7 +97,7 @@ public sealed class FileQuarantineManifestStoreTests
             {
                 Items =
                 [
-                    manifest.Items[0] with { StagingPath = Path.Combine(root, "outside.stage") }
+                    manifest.Items[0] with { StagingPath = Path.Join(root, "outside.stage") }
                 ]
             };
 
@@ -116,8 +116,8 @@ public sealed class FileQuarantineManifestStoreTests
     public async Task SaveAsync_ShouldSeparateManifestAndQuarantineRoots()
     {
         var root = TemporaryRoot();
-        var manifestRoot = Path.Combine(root, "manifests");
-        var quarantineRoot = Path.Combine(root, "quarantine");
+        var manifestRoot = Path.Join(root, "manifests");
+        var quarantineRoot = Path.Join(root, "quarantine");
         try
         {
             var store = new FileQuarantineManifestStore(manifestRoot, quarantineRoot);
@@ -125,7 +125,7 @@ public sealed class FileQuarantineManifestStoreTests
 
             await store.SaveAsync(manifest, TestContext.Current.CancellationToken);
 
-            Assert.True(File.Exists(Path.Combine(manifestRoot, "00000000000000000007", "manifest.json")));
+            Assert.True(File.Exists(Path.Join(manifestRoot, "00000000000000000007", "manifest.json")));
             Assert.Single(await store.LoadAllAsync(TestContext.Current.CancellationToken));
         }
         finally
@@ -251,7 +251,7 @@ public sealed class FileQuarantineManifestStoreTests
             var token = TestContext.Current.CancellationToken;
             var store = new FileQuarantineManifestStore(root);
             await store.SaveAsync(Manifest(root), token);
-            var damaged = Path.Combine(root, "00000000000000000099", "manifest.json");
+            var damaged = Path.Join(root, "00000000000000000099", "manifest.json");
             Directory.CreateDirectory(Path.GetDirectoryName(damaged)!);
             await File.WriteAllTextAsync(damaged, "{ not json", token);
             var reported = new List<string>();
@@ -308,7 +308,7 @@ public sealed class FileQuarantineManifestStoreTests
             var store = new FileQuarantineManifestStore(root);
             var manifest = Manifest(root);
             await store.SaveAsync(manifest, token);
-            var beside = Path.Combine(root, "..", "source (restored).ttf");
+            var beside = Path.Join(root, "..", "source (restored).ttf");
             manifest = WithItem(manifest, 0, item => item with { Status = QuarantineItemStatus.Restoring, RestoredPath = beside });
             await store.SaveAsync(manifest, token);
 
@@ -542,15 +542,15 @@ public sealed class FileQuarantineManifestStoreTests
     }
 
     private static long StoredSize(string root)
-        => Directory.EnumerateFiles(Path.Combine(root, "00000000000000000007")).Sum(path => new FileInfo(path).Length);
+        => Directory.EnumerateFiles(Path.Join(root, "00000000000000000007")).Sum(path => new FileInfo(path).Length);
 
-    private static string ManifestPath(string root) => Path.Combine(root, "00000000000000000007", "manifest.json");
+    private static string ManifestPath(string root) => Path.Join(root, "00000000000000000007", "manifest.json");
 
-    private static string JournalPath(string root) => Path.Combine(root, "00000000000000000007", "journal.jsonl");
+    private static string JournalPath(string root) => Path.Join(root, "00000000000000000007", "journal.jsonl");
 
     private static QuarantineManifest Manifest(string root, int count = 1)
     {
-        var itemRoot = Path.Combine(root, "00000000000000000007", "items");
+        var itemRoot = Path.Join(root, "00000000000000000007", "items");
         var fileIds = Enumerable.Range(42, count).Select(fileId => (long)fileId).ToArray();
         return new QuarantineManifest
         {
@@ -567,14 +567,14 @@ public sealed class FileQuarantineManifestStoreTests
                 .. fileIds.Select(fileId => new QuarantineManifestItem
                 {
                     FileId = fileId,
-                    SourcePath = Path.Combine(root, "..", fileId == 42 ? "source.ttf" : "source-" + fileId + ".ttf"),
+                    SourcePath = Path.Join(root, "..", fileId == 42 ? "source.ttf" : "source-" + fileId + ".ttf"),
                     SourcePhysicalIdentity = "source-identity-" + fileId,
-                    StagingPath = Path.Combine(itemRoot, fileId.ToString("D20", System.Globalization.CultureInfo.InvariantCulture) + ".stage"),
-                    QuarantinePath = Path.Combine(itemRoot, fileId.ToString("D20", System.Globalization.CultureInfo.InvariantCulture) + ".font"),
+                    StagingPath = Path.Join(itemRoot, fileId.ToString("D20", System.Globalization.CultureInfo.InvariantCulture) + ".stage"),
+                    QuarantinePath = Path.Join(itemRoot, fileId.ToString("D20", System.Globalization.CultureInfo.InvariantCulture) + ".font"),
                     Size = 3,
                     ModifiedUtc = DateTimeOffset.UnixEpoch,
                     Sha256 = new byte[32],
-                    Replacements = count == 1 ? [] : [new QuarantineReplacementEvidence(100 + fileId, Path.Combine(root, "..", "retained-" + fileId + ".ttf"), 3, new byte[32])],
+                    Replacements = count == 1 ? [] : [new QuarantineReplacementEvidence(100 + fileId, Path.Join(root, "..", "retained-" + fileId + ".ttf"), 3, new byte[32])],
                     FaceReplacementProofs = count == 1 ? [] : [new QuarantineFaceReplacementProof(fileId * 10, fileId * 10 + 1, 100 + fileId, FontRelationshipKind.IdenticalFileHash, FontReplacementDirection.LeftReplacesRight, "TrueType")],
                     Status = QuarantineItemStatus.Pending
                 })
@@ -583,5 +583,5 @@ public sealed class FileQuarantineManifestStoreTests
     }
 
     private static string TemporaryRoot()
-        => Path.Combine(Path.GetTempPath(), nameof(FileQuarantineManifestStoreTests), Guid.NewGuid().ToString("N"));
+        => Path.Join(Path.GetTempPath(), nameof(FileQuarantineManifestStoreTests), Guid.NewGuid().ToString("N"));
 }

@@ -82,19 +82,9 @@ public class SubtitleInterceptorMiddleware
 
         if (TryMatchRoute(context, out var itemIdString, out var mediaSourceId, out var subtitleIndexString))
         {
-            if (!Guid.TryParse(itemIdString, out var itemId) || !int.TryParse(subtitleIndexString, NumberStyles.Integer, CultureInfo.InvariantCulture, out var subtitleIndex))
-            {
-                context.Response.StatusCode = StatusCodes.Status400BadRequest;
-                return;
-            }
-
-            if (_logger.IsEnabled(LogLevel.Debug))
-            {
-                _logger.LogDebug("[AssSubsetter] Intercepted ASS subtitle request for item: {ItemId}", itemId);
-            }
-
             // Keep security checks outside the conversion fallback: a denied request
             // must never reach the native subtitle action (which permits anonymous streams).
+            // They come before the route values are read, so nothing in the request decides whether they run.
             var policyProvider = context.RequestServices.GetRequiredService<IAuthorizationPolicyProvider>();
             var evaluator = context.RequestServices.GetRequiredService<IPolicyEvaluator>();
             var policy = await policyProvider.GetDefaultPolicyAsync().ConfigureAwait(false);
@@ -109,6 +99,17 @@ public class SubtitleInterceptorMiddleware
                     policy,
                     authentication.Succeeded ? authorization : PolicyAuthorizationResult.Challenge()).ConfigureAwait(false);
                 return;
+            }
+
+            if (!Guid.TryParse(itemIdString, out var itemId) || !int.TryParse(subtitleIndexString, NumberStyles.Integer, CultureInfo.InvariantCulture, out var subtitleIndex))
+            {
+                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
+
+            if (_logger.IsEnabled(LogLevel.Debug))
+            {
+                _logger.LogDebug("[AssSubsetter] Intercepted ASS subtitle request for item: {ItemId}", itemId);
             }
 
             // These claim names match the Jellyfin 12.x authentication contract.
@@ -150,8 +151,6 @@ public class SubtitleInterceptorMiddleware
                 // The client is gone: there is nobody to answer or fall back for, and nothing went wrong.
                 return;
             }
-
-            // codeql[cs/catch-of-all-exceptions] Justification: Middleware must not crash the request pipeline; fallback to native processing is required on any failure.
             catch (Exception ex) when (!context.Response.HasStarted)
             {
                 // A file result sets its status, range and validator headers before it opens the file, so a cache file

@@ -113,7 +113,7 @@ public sealed class SubtitleStreamResolverTests : IDisposable
         var video = new Video { Id = Guid.NewGuid() };
         mediaSourceManager
             .Setup(manager => manager.GetMediaSource(video, "foreign", null, false, TestContext.Current.CancellationToken))
-            .ReturnsAsync((MediaSourceInfo)null!);
+            .ReturnsAsync(default(MediaSourceInfo)!);
 
         var result = await resolver.ResolveExternalAssPathAsync(video, "foreign", 3, TestContext.Current.CancellationToken);
 

@@ -162,7 +162,6 @@ internal sealed unsafe class SupFrameComposer
         first = second = default;
         var bestArea = Area(union) * 4 / 5;
         var bestAxis = -1;
-        var bestIndex = 0;
         for (var axis = 0; axis < 2; axis++)
         {
             for (var i = 0; i < count; i++)
@@ -198,7 +197,7 @@ internal sealed unsafe class SupFrameComposer
                 var area = Area(_prefix[i - 1]) + Area(_suffix[i]);
                 if (area < bestArea)
                 {
-                    (bestArea, bestAxis, bestIndex) = (area, axis, i);
+                    (bestArea, bestAxis) = (area, axis);
                     (first, second) = (_prefix[i - 1], _suffix[i]);
                 }
             }

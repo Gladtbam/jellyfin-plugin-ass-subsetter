@@ -527,6 +527,34 @@ public sealed class SubtitleInterceptorMiddlewareTests : IDisposable
         _mockCacheService.VerifyNoOtherCalls();
     }
 
+    [Theory]
+    [InlineData("valid-user", "not-a-guid", "0", 400)]
+    [InlineData("", "not-a-guid", "0", 401)]
+    [InlineData("valid-user", "00000000-0000-0000-0000-000000000001", "first", 400)]
+    [InlineData("", "00000000-0000-0000-0000-000000000001", "first", 401)]
+    public async Task InvokeAsync_ChecksAccessBeforeReadingRouteValues(string credential, string itemId, string index, int expected)
+    {
+        var (context, capture) = CreateFileResultContext();
+        context.Request.Headers.Authorization = credential;
+        context.Request.Path = $"/Videos/{itemId}/source/Subtitles/{index}/Stream.ass";
+        context.Request.RouteValues["controller"] = "Subtitle";
+        context.Request.RouteValues["action"] = "GetSubtitle";
+        context.Request.RouteValues["routeFormat"] = "ass";
+        context.Request.RouteValues["routeItemId"] = itemId;
+        context.Request.RouteValues["routeMediaSourceId"] = "source";
+        context.Request.RouteValues["routeIndex"] = index;
+
+        await CreateMiddleware().InvokeAsync(context);
+
+        // A malformed request learns that it is malformed only once it is allowed in.
+        Assert.Equal(expected, context.Response.StatusCode);
+        Assert.False(_nextCalled);
+        Assert.Null(capture.Result);
+        _mockLibraryManager.VerifyNoOtherCalls();
+        _mockMediaSourceManager.VerifyNoOtherCalls();
+        _mockCacheService.VerifyNoOtherCalls();
+    }
+
     [Fact]
     public async Task InvokeAsync_HonorsHostPolicyDenialBeforeLookingUpMedia()
     {
@@ -549,7 +577,7 @@ public sealed class SubtitleInterceptorMiddlewareTests : IDisposable
         var itemId = Guid.NewGuid();
         var (context, capture) = CreateFileResultContext();
         context.Request.Path = $"/Videos/{itemId:N}/source/Subtitles/0/Stream.ass";
-        _mockLibraryManager.Setup(x => x.GetItemById<Video>(itemId, _userId)).Returns((Video?)null);
+        _mockLibraryManager.Setup(x => x.GetItemById<Video>(itemId, _userId)).Returns(default(Video));
 
         await CreateMiddleware().InvokeAsync(context);
 

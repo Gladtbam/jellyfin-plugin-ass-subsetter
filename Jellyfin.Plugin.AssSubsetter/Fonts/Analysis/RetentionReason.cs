@@ -64,7 +64,8 @@ public sealed record RetentionReason(string? Code, long? ReplacementFileId, stri
     public static RetentionReason FromText(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        foreach (var reason in (ReadOnlySpan<RetentionReason>)[Quality, ProtectedDirectory, LinkedPath, IncompleteEvidence, NoMaintenanceLease])
+        ReadOnlySpan<RetentionReason> reasons = [Quality, ProtectedDirectory, LinkedPath, IncompleteEvidence, NoMaintenanceLease];
+        foreach (var reason in reasons)
         {
             if (string.Equals(reason.Text, text, StringComparison.Ordinal))
             {

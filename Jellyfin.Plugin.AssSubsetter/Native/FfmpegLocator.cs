@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 
 namespace Jellyfin.Plugin.AssSubsetter.Native;
@@ -62,9 +63,8 @@ internal static class FfmpegLocator
             : [encoderPath];
         foreach (var directory in (searchPath ?? string.Empty).Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            foreach (var name in names)
+            foreach (var candidate in names.Select(name => Path.Join(directory, name)))
             {
-                var candidate = Path.Join(directory, name);
                 if (fileExists(candidate))
                 {
                     return candidate;

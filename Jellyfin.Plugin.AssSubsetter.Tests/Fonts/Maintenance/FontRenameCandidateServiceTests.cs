@@ -10,7 +10,7 @@ namespace Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Maintenance;
 
 public sealed class FontRenameCandidateServiceTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "candidate-" + Guid.NewGuid().ToString("N"));
+    private readonly string _root = Path.Join(Path.GetTempPath(), "candidate-" + Guid.NewGuid().ToString("N"));
     private readonly InMemoryFontRepository _repository = new();
     private FontNamingRules _rules = new("{family}", "", false);
     private string? _protected;
@@ -30,7 +30,7 @@ public sealed class FontRenameCandidateServiceTests : IDisposable
         var service = await PrepareAsync(includeSecondFile: true, quarantineManifests: anotherManifestDamaged ? new UnreadableManifestStore(manifests) : manifests);
         var snapshot = await service.GetCurrentAsync(token);
         var retained = snapshot.Items.Single(item => item.File.Id == 1).File;
-        var quarantinePath = Path.Combine(_root, "quarantine");
+        var quarantinePath = Path.Join(_root, "quarantine");
         await manifests.SaveAsync(new QuarantineManifest
         {
             Version = 2,
@@ -41,10 +41,10 @@ public sealed class FontRenameCandidateServiceTests : IDisposable
             OperationRequestJson = "{}",
             Items = [new QuarantineManifestItem
             {
-                SourcePath = Path.Combine(_root, "duplicate.ttf"),
+                SourcePath = Path.Join(_root, "duplicate.ttf"),
                 SourcePhysicalIdentity = "duplicate",
-                StagingPath = Path.Combine(quarantinePath, "staging"),
-                QuarantinePath = Path.Combine(quarantinePath, "duplicate.ttf"),
+                StagingPath = Path.Join(quarantinePath, "staging"),
+                QuarantinePath = Path.Join(quarantinePath, "duplicate.ttf"),
                 Sha256 = retained.Sha256,
                 Replacements = [new QuarantineReplacementEvidence(retained.Id + 100, retained.Path, retained.Size, retained.Sha256)],
                 FaceReplacementProofs = [],
@@ -75,8 +75,8 @@ public sealed class FontRenameCandidateServiceTests : IDisposable
         var service = await PrepareAsync(includeSecondFile: true, quarantineManifests: anotherManifestDamaged ? new UnreadableManifestStore(manifests) : manifests);
         var saved = await PersistCurrentAsync(service);
         var retained = saved.Items.Single(item => item.File.Id == 1).File;
-        var quarantineDirectory = Path.Combine(_root, "quarantine");
-        var copyPath = Path.Combine(quarantineDirectory, "duplicate.ttf");
+        var quarantineDirectory = Path.Join(_root, "quarantine");
+        var copyPath = Path.Join(quarantineDirectory, "duplicate.ttf");
         if (copyExists)
         {
             Directory.CreateDirectory(quarantineDirectory);
@@ -93,9 +93,9 @@ public sealed class FontRenameCandidateServiceTests : IDisposable
             OperationRequestJson = "{}",
             Items = [new QuarantineManifestItem
             {
-                SourcePath = Path.Combine(_root, "duplicate.ttf"),
+                SourcePath = Path.Join(_root, "duplicate.ttf"),
                 SourcePhysicalIdentity = "duplicate",
-                StagingPath = Path.Combine(quarantineDirectory, "staging"),
+                StagingPath = Path.Join(quarantineDirectory, "staging"),
                 QuarantinePath = copyPath,
                 Sha256 = retained.Sha256,
                 Replacements = [new QuarantineReplacementEvidence(retained.Id + 100, retained.Path, retained.Size, retained.Sha256)],
@@ -216,7 +216,7 @@ public sealed class FontRenameCandidateServiceTests : IDisposable
         var payload = FontOperationRequestPayloadCodec.ParseRenameExecution(request.RequestJson);
         var item = Assert.Single(payload.Items);
         Assert.Equal(current.Items[0].File.Path, item.OldPath);
-        Assert.Equal(Path.Combine(_root, "Example.ttf"), item.NewPath);
+        Assert.Equal(Path.Join(_root, "Example.ttf"), item.NewPath);
         _rules = _rules with { FolderTemplate = "changed" };
         var retry = await SelectAsync(service, current, "retry");
         Assert.Equal(request.Id, retry.Id);
@@ -365,11 +365,11 @@ public sealed class FontRenameCandidateServiceTests : IDisposable
     {
         Directory.CreateDirectory(_root);
         var generation = await _repository.BeginGenerationAsync(Input(), [], CancellationToken.None);
-        var file = FontNamingTestData.File(Path.Combine(_root, "old.ttf"), FontNamingTestData.Face(names: [(1, "Example")]));
+        var file = FontNamingTestData.File(Path.Join(_root, "old.ttf"), FontNamingTestData.Face(names: [(1, "Example")]));
         var files = new List<FontFileRecord> { file with { GenerationId = generation } };
         if (includeSecondFile)
         {
-            files.Add(FontNamingTestData.File(Path.Combine(_root, "second.ttf"), FontNamingTestData.Face(names: [(1, "Other")])) with { Id = 2, GenerationId = generation });
+            files.Add(FontNamingTestData.File(Path.Join(_root, "second.ttf"), FontNamingTestData.Face(names: [(1, "Other")])) with { Id = 2, GenerationId = generation });
         }
 
         for (var index = 0; index < files.Count; index++)

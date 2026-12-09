@@ -19,18 +19,18 @@ public sealed class SelectiveSubtitleCacheTests
     [InlineData(SubtitleProcessingMode.ConvertToSup, true)]
     public async Task UnreadableDependenciesRespectFallbackPolicy(SubtitleProcessingMode mode, bool fallback)
     {
-        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
-            var source = Path.Combine(root, "locked.ass");
+            var source = Path.Join(root, "locked.ass");
             await File.WriteAllTextAsync(source, "locked", TestContext.Current.CancellationToken);
             using var exclusive = new FileStream(source, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
             using var libraryFixture = new RuntimeFontLibraryFixture();
             var library = libraryFixture.Library;
             var config = new PluginConfiguration { SubtitleMode = mode, FallbackToOriginalOnError = fallback };
             var processor = new AssProcessor(() => config, library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
-            using var service = new SubtitleCacheService(() => config, processor, null, null, Path.Combine(root, "cache"), NullLogger<SubtitleCacheService>.Instance, library);
+            using var service = new SubtitleCacheService(() => config, processor, null, null, Path.Join(root, "cache"), NullLogger<SubtitleCacheService>.Instance, library);
             var result = await service.GetOrGenerateSubtitleAsync(Guid.NewGuid(), source, cancellationToken: TestContext.Current.CancellationToken);
             Assert.False(result.IsReady);
             Assert.Equal(fallback ? source : string.Empty, result.Path);
@@ -48,11 +48,11 @@ public sealed class SelectiveSubtitleCacheTests
     [InlineData(SubtitleProcessingMode.ConvertToSup)]
     public async Task PublishedChangesInvalidateOnlyDependentCacheEntries(SubtitleProcessingMode mode)
     {
-        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
-            var source = Path.Combine(root, "source.ass");
+            var source = Path.Join(root, "source.ass");
             await File.WriteAllTextAsync(source, "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, Bold, Italic\nStyle: Default,Example,20,0,0\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,A", TestContext.Current.CancellationToken);
             IReadOnlyList<RuntimeFontFace> faces = [];
             var repository = new Mock<IFontRepository>();
@@ -61,7 +61,7 @@ public sealed class SelectiveSubtitleCacheTests
             var library = libraryFixture.Library;
             var config = new PluginConfiguration { SubtitleMode = mode };
             var processor = new AssProcessor(() => config, library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
-            using var service = new SubtitleCacheService(() => config, processor, null, null, Path.Combine(root, "cache"), NullLogger<SubtitleCacheService>.Instance, library);
+            using var service = new SubtitleCacheService(() => config, processor, null, null, Path.Join(root, "cache"), NullLogger<SubtitleCacheService>.Instance, library);
             var item = Guid.NewGuid();
             async Task<string> Seed()
             {
@@ -69,7 +69,7 @@ public sealed class SelectiveSubtitleCacheTests
                 var fingerprint = Jellyfin.Plugin.AssSubsetter.Helpers.SubtitleCacheFingerprint.Create(source, mode,
                     1920, 1080, Math.Clamp(config.AssToSupFrameRate, 10, 60), library.GetSubtitleDependencies(source, mode == SubtitleProcessingMode.ConvertToSup).Fingerprint);
                 var extension = mode == SubtitleProcessingMode.Subsetting ? "ass" : mode == SubtitleProcessingMode.GenerateMks ? "mks" : "sup";
-                var path = Path.Combine(service.CacheFolderPath, $"{item:N}_{fingerprint}.{extension}");
+                var path = Path.Join(service.CacheFolderPath, $"{item:N}_{fingerprint}.{extension}");
                 await File.WriteAllTextAsync(path, "cached", TestContext.Current.CancellationToken);
                 return path;
             }
@@ -112,11 +112,11 @@ public sealed class SelectiveSubtitleCacheTests
     [Fact]
     public async Task SupEntriesFollowTheFallbackFaceThatDrawsWhatNoRequestedFontCovers()
     {
-        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
-            var source = Path.Combine(root, "source.ass");
+            var source = Path.Join(root, "source.ass");
             await File.WriteAllTextAsync(source, "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, Bold, Italic\nStyle: Default,Example,20,0,0\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,A", TestContext.Current.CancellationToken);
             IReadOnlyList<RuntimeFontFace> faces = [];
             var repository = new Mock<IFontRepository>();
@@ -125,7 +125,7 @@ public sealed class SelectiveSubtitleCacheTests
             var library = libraryFixture.Library;
             var config = new PluginConfiguration { SubtitleMode = SubtitleProcessingMode.ConvertToSup };
             var processor = new AssProcessor(() => config, library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
-            using var service = new SubtitleCacheService(() => config, processor, null, null, Path.Combine(root, "cache"), NullLogger<SubtitleCacheService>.Instance, library);
+            using var service = new SubtitleCacheService(() => config, processor, null, null, Path.Join(root, "cache"), NullLogger<SubtitleCacheService>.Instance, library);
             var item = Guid.NewGuid();
             string? subsetIdentity = null;
             async Task<string> Publish(params RuntimeFontFace[] published)
@@ -138,7 +138,7 @@ public sealed class SelectiveSubtitleCacheTests
                 Assert.Equal(subsetIdentity, library.GetSubtitleDependencies(source).Fingerprint);
                 var fingerprint = Jellyfin.Plugin.AssSubsetter.Helpers.SubtitleCacheFingerprint.Create(source, SubtitleProcessingMode.ConvertToSup,
                     1920, 1080, Math.Clamp(config.AssToSupFrameRate, 10, 60), library.GetSubtitleDependencies(source, includeFallback: true).Fingerprint);
-                return Path.Combine(service.CacheFolderPath, $"{item:N}_{fingerprint}.sup");
+                return Path.Join(service.CacheFolderPath, $"{item:N}_{fingerprint}.sup");
             }
 
             async Task<bool> Hits(string path)
@@ -178,14 +178,14 @@ public sealed class SelectiveSubtitleCacheTests
     [InlineData(SubtitleProcessingMode.GenerateMks)]
     public async Task CacheRebuildsOnlyWhenSelectedFontChanges(SubtitleProcessingMode mode)
     {
-        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
-            var source = Path.Combine(root, "source.ass");
+            var source = Path.Join(root, "source.ass");
             const string Document = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, Bold, Italic\nStyle: Default,Example,20,0,0\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,A";
             await File.WriteAllTextAsync(source, Document, TestContext.Current.CancellationToken);
-            var fontPath = Path.Combine(root, "font.ttf");
+            var fontPath = Path.Join(root, "font.ttf");
             byte[] bytes = [1, 2, 3];
             await File.WriteAllBytesAsync(fontPath, bytes, TestContext.Current.CancellationToken);
             IReadOnlyList<RuntimeFontFace> faces = [];
@@ -222,7 +222,7 @@ public sealed class SelectiveSubtitleCacheTests
                 await File.WriteAllTextAsync(info.ArgumentList[^1], "mks", token);
                 return 0;
             });
-            using var service = new SubtitleCacheService(() => config, processor.Object, null, muxer, Path.Combine(root, "cache"), NullLogger<SubtitleCacheService>.Instance, library);
+            using var service = new SubtitleCacheService(() => config, processor.Object, null, muxer, Path.Join(root, "cache"), NullLogger<SubtitleCacheService>.Instance, library);
             var item = Guid.NewGuid();
             async Task<string> Request(int expectedGenerations)
             {
@@ -250,7 +250,7 @@ public sealed class SelectiveSubtitleCacheTests
             Assert.NotEqual(missing, resolved);
             faces = [selected, unrelated with { ContentHash = "FFFF" }];
             Assert.Equal(resolved, await Request(2));
-            var moved = Path.Combine(root, "moved.ttf");
+            var moved = Path.Join(root, "moved.ttf");
             File.Move(fontPath, moved);
             selected = selected with { Path = moved, FaceId = 3 };
             faces = [selected];
@@ -317,11 +317,11 @@ public sealed class SelectiveSubtitleCacheTests
     [InlineData(true)]
     public async Task InputChangeDuringMuxDoesNotPublishOutput(bool fontChange)
     {
-        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
-            var source = Path.Combine(root, "source.ass");
+            var source = Path.Join(root, "source.ass");
             await File.WriteAllTextAsync(source, "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, Bold, Italic\nStyle: Default,Example,20,0,0\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,A", TestContext.Current.CancellationToken);
             var config = new PluginConfiguration { SubtitleMode = SubtitleProcessingMode.GenerateMks, FallbackToOriginalOnError = true };
             IReadOnlyList<RuntimeFontFace> faces = [];
@@ -344,7 +344,7 @@ public sealed class SelectiveSubtitleCacheTests
                 }
                 return 0;
             });
-            using var service = new SubtitleCacheService(() => config, processor, null, muxer, Path.Combine(root, "cache"), NullLogger<SubtitleCacheService>.Instance, library);
+            using var service = new SubtitleCacheService(() => config, processor, null, muxer, Path.Join(root, "cache"), NullLogger<SubtitleCacheService>.Instance, library);
             var result = await service.GetOrGenerateSubtitleAsync(Guid.NewGuid(), source, cancellationToken: TestContext.Current.CancellationToken);
             Assert.False(result.IsReady);
             Assert.Empty(Directory.GetFiles(service.CacheFolderPath));

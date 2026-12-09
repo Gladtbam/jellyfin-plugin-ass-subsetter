@@ -139,8 +139,6 @@ public class AssToSupConverter : IDisposable
             _logger.LogError(ex, "[AssSubsetter] IO error during ASS to SUP conversion.");
             return false;
         }
-
-        // codeql[cs/catch-of-all-exceptions] Justification: Native interop with libass can throw unpredictable exceptions.
         catch (Exception ex)
         {
             _logger.LogError(ex, "[AssSubsetter] Unexpected error during ASS to SUP conversion.");

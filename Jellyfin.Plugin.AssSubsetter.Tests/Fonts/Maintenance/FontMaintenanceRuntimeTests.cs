@@ -19,7 +19,7 @@ public sealed class FontMaintenanceRuntimeTests
     [InlineData(true)]
     public async Task AcquireFontAsync_ShouldNeverLeaseRemovedPathAfterRealQuarantine(bool selectedBeforeMutation)
     {
-        var root = Path.Combine(Path.GetTempPath(), "ass-runtime-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), "ass-runtime-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
@@ -27,8 +27,8 @@ public sealed class FontMaintenanceRuntimeTests
             var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
             var identity = new PlatformPhysicalFileIdentityProvider();
             var data = GeneratedAnalysisFont.Create();
-            var sourcePath = Path.Combine(root, "a.ttf");
-            var retainedPath = Path.Combine(root, "b.ttf");
+            var sourcePath = Path.Join(root, "a.ttf");
+            var retainedPath = Path.Join(root, "b.ttf");
             await File.WriteAllBytesAsync(sourcePath, data, TestContext.Current.CancellationToken);
             await File.WriteAllBytesAsync(retainedPath, data, TestContext.Current.CancellationToken);
             var source = Record(sourcePath, 1, generation, data, identity, false);
@@ -60,7 +60,7 @@ public sealed class FontMaintenanceRuntimeTests
             var initialized = repository.InitializeCallCount;
             var loaded = repository.RuntimeSnapshotLoadCallCount;
             var files = new PausingFileSystem(sourcePath, selectedBeforeMutation);
-            var quarantine = new FontQuarantineManager(repository, coordinator, files, new InMemoryQuarantineManifestStore(), Path.Combine(root, "quarantine"), TimeProvider.System, policy);
+            var quarantine = new FontQuarantineManager(repository, coordinator, files, new InMemoryQuarantineManifestStore(), Path.Join(root, "quarantine"), TimeProvider.System, policy);
             var request = await new FontOperationRequestStore(repository, TimeProvider.System).CreateAsync(FontOperationKind.Quarantine, analysis.Id, [1], "real-runtime-quarantine", TestContext.Current.CancellationToken);
             var operation = quarantine.QuarantineAsync(request, null, TestContext.Current.CancellationToken);
             Task<FontFileLease?>? queuedLookup = null;

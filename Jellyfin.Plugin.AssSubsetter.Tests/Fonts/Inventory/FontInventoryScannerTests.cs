@@ -434,7 +434,7 @@ public sealed class FontInventoryScannerTests : IDisposable
         Directory.CreateDirectory(_root);
         using var stream = SKTypeface.Default.OpenStream();
         using var data = SKData.Create(stream);
-        await File.WriteAllBytesAsync(Path.Combine(_root, "named.ttf"), data.ToArray(), TestContext.Current.CancellationToken);
+        await File.WriteAllBytesAsync(Path.Join(_root, "named.ttf"), data.ToArray(), TestContext.Current.CancellationToken);
         var repository = new InMemoryFontRepository();
         using var scanner = CreateScanner(repository);
         await StageAndPublishAsync(scanner, repository);
@@ -460,7 +460,7 @@ public sealed class FontInventoryScannerTests : IDisposable
     {
         var token = TestContext.Current.CancellationToken;
         Directory.CreateDirectory(_root);
-        await File.WriteAllBytesAsync(Path.Combine(_root, "named.ttf"), DefaultFontBytes(), token);
+        await File.WriteAllBytesAsync(Path.Join(_root, "named.ttf"), DefaultFontBytes(), token);
         var repository = new InMemoryFontRepository();
         using var scanner = CreateScanner(repository);
         await StageAndPublishAsync(scanner, repository);
@@ -533,7 +533,7 @@ public sealed class FontInventoryScannerTests : IDisposable
         Directory.CreateDirectory(_root);
         using var stream = SKTypeface.Default.OpenStream();
         using var data = SKData.Create(stream);
-        await File.WriteAllBytesAsync(Path.Combine(_root, "older.ttf"), data.ToArray(), TestContext.Current.CancellationToken);
+        await File.WriteAllBytesAsync(Path.Join(_root, "older.ttf"), data.ToArray(), TestContext.Current.CancellationToken);
         var repository = new InMemoryFontRepository();
         using var scanner = CreateScanner(repository);
         var first = await scanner.StageAsync(cancellationToken: TestContext.Current.CancellationToken);
@@ -596,7 +596,7 @@ public sealed class FontInventoryScannerTests : IDisposable
         Directory.CreateDirectory(_root);
         using var stream = SKTypeface.Default.OpenStream();
         using var data = SKData.Create(stream);
-        await File.WriteAllBytesAsync(Path.Combine(_root, "coverage.ttf"), data.ToArray(), TestContext.Current.CancellationToken);
+        await File.WriteAllBytesAsync(Path.Join(_root, "coverage.ttf"), data.ToArray(), TestContext.Current.CancellationToken);
         var repository = new InMemoryFontRepository();
         using var scanner = CreateScanner(repository);
         await StageAndPublishAsync(scanner, repository);

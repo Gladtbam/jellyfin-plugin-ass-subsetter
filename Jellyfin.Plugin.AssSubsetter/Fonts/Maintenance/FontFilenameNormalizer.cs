@@ -106,12 +106,11 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
         }
 
         // Reserve every historical request identity before a refresh can allocate a new analysis request.
-        foreach (var manifest in manifests)
+        foreach (var manifest in manifests.Where(manifest => manifest.RefreshRequired
+            || manifest.Batch.Status == MaintenanceBatchStatus.Running
+            || manifest.Directories.Any(record => record.Status is RenameDirectoryStatus.Planned or RenameDirectoryStatus.Warning)))
         {
-            if (manifest.RefreshRequired || manifest.Batch.Status == MaintenanceBatchStatus.Running || manifest.Directories.Any(record => record.Status is RenameDirectoryStatus.Planned or RenameDirectoryStatus.Warning))
-            {
-                await RunAsync(manifest, cancellationToken).ConfigureAwait(false);
-            }
+            await RunAsync(manifest, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -184,7 +183,7 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
 
         var batch = await _repository.GetMaintenanceBatchByOperationRequestAsync(request.Id, cancellationToken).ConfigureAwait(false)
             ?? await _repository.SaveMaintenanceBatchAsync(new MaintenanceBatch { OperationRequestId = request.Id, Kind = request.Kind, Status = MaintenanceBatchStatus.Running, StartedUtc = DateTimeOffset.UtcNow, SummaryJson = "{}" }, cancellationToken).ConfigureAwait(false);
-        batch = batch with { RenameItems = [.. items.Select(item => item with { TemporaryPath = Path.Combine(Path.GetDirectoryName(item.OldPath)!, ".ass-subsetter-rename-" + batch.Id.ToString(CultureInfo.InvariantCulture) + "-" + item.FileId.ToString(CultureInfo.InvariantCulture) + ".tmp") })] };
+        batch = batch with { RenameItems = [.. items.Select(item => item with { TemporaryPath = Path.Join(Path.GetDirectoryName(item.OldPath)!, ".ass-subsetter-rename-" + batch.Id.ToString(CultureInfo.InvariantCulture) + "-" + item.FileId.ToString(CultureInfo.InvariantCulture) + ".tmp") })] };
         var created = new RenameManifest(request, batch, false) { Rules = rules, RuleFingerprint = ruleFingerprint };
         await PersistAsync(created, batch.RenameItems).ConfigureAwait(false);
         return await RunAsync(created, cancellationToken, progress).ConfigureAwait(false);

@@ -29,17 +29,14 @@ internal static partial class HarfBuzzLayoutProbe
         var face = nint.Zero;
         try
         {
-            // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
             blob = HbBlobCreate(pin.AddrOfPinnedObject(), (uint)data.Length, 1, nint.Zero, nint.Zero);
 
-            // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
             face = blob == nint.Zero ? nint.Zero : HbFaceCreate(blob, (uint)faceIndex);
             if (face == nint.Zero)
             {
                 return null;
             }
 
-            // codeql[cs/call-to-unmanaged-code] Justification: Native API calls.
             return new HarfBuzzLayoutSnapshot(
                 (int)HbLookupCount(face, GsubTag),
                 (int)HbLookupCount(face, GposTag),
@@ -53,13 +50,11 @@ internal static partial class HarfBuzzLayoutProbe
         {
             if (face != nint.Zero)
             {
-                // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
                 HbFaceDestroy(face);
             }
 
             if (blob != nint.Zero)
             {
-                // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
                 HbBlobDestroy(blob);
             }
 
@@ -67,32 +62,26 @@ internal static partial class HarfBuzzLayoutProbe
         }
     }
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_blob_create")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial nint HbBlobCreate(nint data, uint length, int memoryMode, nint userData, nint destroy);
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_blob_destroy")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial void HbBlobDestroy(nint blob);
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_face_create")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial nint HbFaceCreate(nint blob, uint index);
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_face_destroy")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial void HbFaceDestroy(nint face);
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_ot_layout_table_get_lookup_count")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial uint HbLookupCount(nint face, uint tableTag);
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_ot_layout_has_glyph_classes")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial int HbHasGlyphClasses(nint face);

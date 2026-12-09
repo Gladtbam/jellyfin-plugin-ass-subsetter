@@ -76,7 +76,7 @@ internal sealed class FontFallbackIndex
     /// </summary>
     /// <param name="requests">Each request's characters with the selection drawn for it.</param>
     /// <returns>The characters in ascending order, without duplicates.</returns>
-    internal static uint[] UncoveredCharacters(IEnumerable<(IEnumerable<uint> Characters, FontSelection? Selection)> requests)
+    internal static uint[] UncoveredCharacters(IEnumerable<(IReadOnlyCollection<uint> Characters, FontSelection? Selection)> requests)
     {
         ArgumentNullException.ThrowIfNull(requests);
         var result = new SortedSet<uint>();
@@ -268,12 +268,9 @@ internal sealed class FontFallbackIndex
         }
 
         var symbols = 0L;
-        foreach (var range in face.UnicodeCoverage)
+        foreach (var range in face.UnicodeCoverage.Where(range => range.End >= SymbolBlockStart && range.Start <= SymbolBlockEnd))
         {
-            if (range.End >= SymbolBlockStart && range.Start <= SymbolBlockEnd)
-            {
-                symbols += (long)Math.Min(range.End, SymbolBlockEnd) - Math.Max(range.Start, SymbolBlockStart) + 1;
-            }
+            symbols += (long)Math.Min(range.End, SymbolBlockEnd) - Math.Max(range.Start, SymbolBlockStart) + 1;
         }
 
         return symbols < SymbolBlockThreshold;

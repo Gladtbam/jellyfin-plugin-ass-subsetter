@@ -372,7 +372,8 @@ public class ConfigPageTests
         var script = ReadResource("Jellyfin.Plugin.AssSubsetter.Configuration.configPage.js");
 
         // Group members render as styled file cards and an expandable list of pair proofs.
-        foreach (var className in (string[])["fontGroupFileGrid", "fontGroupPairList"])
+        string[] classNames = ["fontGroupFileGrid", "fontGroupPairList"];
+        foreach (var className in classNames)
         {
             Assert.Contains("." + className, page, StringComparison.Ordinal);
             Assert.Contains("'" + className + "'", script, StringComparison.Ordinal);

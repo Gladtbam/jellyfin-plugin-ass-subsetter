@@ -20,6 +20,16 @@ internal static class SubtitleTextDecoder
     private static readonly UTF8Encoding _utf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: false);
     private static readonly UTF32Encoding _utf32BigEndian = new(bigEndian: true, byteOrderMark: false);
 
+    private static ReadOnlySpan<byte> Utf8Mark => [0xEF, 0xBB, 0xBF];
+
+    private static ReadOnlySpan<byte> Utf16LittleEndianMark => [0xFF, 0xFE];
+
+    private static ReadOnlySpan<byte> Utf16BigEndianMark => [0xFE, 0xFF];
+
+    private static ReadOnlySpan<byte> Utf32LittleEndianMark => [0xFF, 0xFE, 0x00, 0x00];
+
+    private static ReadOnlySpan<byte> Utf32BigEndianMark => [0x00, 0x00, 0xFE, 0xFF];
+
     /// <summary>Reads and decodes a whole subtitle file.</summary>
     /// <param name="path">The subtitle path.</param>
     /// <returns>The decoded text without a byte order mark.</returns>
@@ -57,32 +67,32 @@ internal static class SubtitleTextDecoder
     internal static Encoding DetectEncoding(ReadOnlySpan<byte> bytes, out int preambleLength)
     {
         preambleLength = 0;
-        if (bytes.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]))
+        if (bytes.StartsWith(Utf8Mark))
         {
             preambleLength = 3;
             return _utf8;
         }
 
         // UTF-32 LE starts with the UTF-16 LE mark, so it is checked first, as StreamReader does.
-        if (bytes.StartsWith((ReadOnlySpan<byte>)[0xFF, 0xFE, 0x00, 0x00]))
+        if (bytes.StartsWith(Utf32LittleEndianMark))
         {
             preambleLength = 4;
             return Encoding.UTF32;
         }
 
-        if (bytes.StartsWith((ReadOnlySpan<byte>)[0xFF, 0xFE]))
+        if (bytes.StartsWith(Utf16LittleEndianMark))
         {
             preambleLength = 2;
             return Encoding.Unicode;
         }
 
-        if (bytes.StartsWith((ReadOnlySpan<byte>)[0xFE, 0xFF]))
+        if (bytes.StartsWith(Utf16BigEndianMark))
         {
             preambleLength = 2;
             return Encoding.BigEndianUnicode;
         }
 
-        if (bytes.StartsWith((ReadOnlySpan<byte>)[0x00, 0x00, 0xFE, 0xFF]))
+        if (bytes.StartsWith(Utf32BigEndianMark))
         {
             preambleLength = 4;
             return _utf32BigEndian;

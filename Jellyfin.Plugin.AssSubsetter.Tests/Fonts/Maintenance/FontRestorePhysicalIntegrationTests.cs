@@ -16,14 +16,14 @@ public sealed class FontRestorePhysicalIntegrationTests
     [InlineData(true, true)]
     public async Task RestoreAsync_ShouldPromoteVerifiedCopyAndResumeInterruptedRestore(bool interrupted, bool linkedSource)
     {
-        var sourceRoot = Path.Combine(Environment.GetEnvironmentVariable("ASS_SUBSETTER_TEST_DIRECTORY") ?? Path.GetTempPath(), "ass-restore-source-" + Guid.NewGuid().ToString("N"));
-        var quarantineRoot = Path.Combine(Path.GetTempPath(), "ass-restore-quarantine-" + Guid.NewGuid().ToString("N"));
+        var sourceRoot = Path.Join(Environment.GetEnvironmentVariable("ASS_SUBSETTER_TEST_DIRECTORY") ?? Path.GetTempPath(), "ass-restore-source-" + Guid.NewGuid().ToString("N"));
+        var quarantineRoot = Path.Join(Path.GetTempPath(), "ass-restore-quarantine-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(sourceRoot);
         Directory.CreateDirectory(quarantineRoot);
         try
         {
-            var original = Path.Combine(sourceRoot, "恢复字体.ttf");
-            var quarantine = Path.Combine(quarantineRoot, "1.font");
+            var original = Path.Join(sourceRoot, "恢复字体.ttf");
+            var quarantine = Path.Join(quarantineRoot, "1.font");
             byte[] bytes = [1, 2, 3, 4, 5];
             await File.WriteAllBytesAsync(quarantine, bytes, TestContext.Current.CancellationToken);
             var repository = new InMemoryFontRepository();
@@ -34,7 +34,7 @@ public sealed class FontRestorePhysicalIntegrationTests
                 StartedUtc = DateTimeOffset.UnixEpoch,
                 SummaryJson = "{}"
             }, TestContext.Current.CancellationToken);
-            var restoreStaging = Path.Combine(sourceRoot, ".ass-subsetter-restore-" + batch.Id.ToString("D20", System.Globalization.CultureInfo.InvariantCulture) + "-00000000000000000001");
+            var restoreStaging = Path.Join(sourceRoot, ".ass-subsetter-restore-" + batch.Id.ToString("D20", System.Globalization.CultureInfo.InvariantCulture) + "-00000000000000000001");
             if (interrupted)
             {
                 await File.WriteAllBytesAsync(restoreStaging, bytes, TestContext.Current.CancellationToken);
@@ -66,7 +66,7 @@ public sealed class FontRestorePhysicalIntegrationTests
                     FileId = 1,
                     SourcePath = original,
                     SourcePhysicalIdentity = "original-file-id",
-                    StagingPath = Path.Combine(quarantineRoot, "1.stage"),
+                    StagingPath = Path.Join(quarantineRoot, "1.stage"),
                     QuarantinePath = quarantine,
                     Size = bytes.Length,
                     Sha256 = SHA256.HashData(bytes),

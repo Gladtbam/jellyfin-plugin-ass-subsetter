@@ -247,12 +247,10 @@ internal sealed class OpenTypeLayoutValidator
             return false;
         }
 
-        if (version == 0x00010001)
+        if (version == 0x00010001
+            && (!TryReadOffset32(10, out var variations) || (variations != 0 && !ValidateFeatureVariations(variations, featureCount))))
         {
-            if (!TryReadOffset32(10, out var variations) || (variations != 0 && !ValidateFeatureVariations(variations, featureCount)))
-            {
-                return false;
-            }
+            return false;
         }
 
         for (var index = 0; index < _lookupCount; index++)

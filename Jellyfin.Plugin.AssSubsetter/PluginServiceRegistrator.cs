@@ -108,7 +108,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
                 provider.GetRequiredService<Func<FontDirectoryPolicyResolver>>(),
                 provider.GetRequiredService<ILogger<FontQuarantineManager>>());
         });
-        serviceCollection.AddSingleton(provider => new FileRenameManifestStore(Path.Combine(provider.GetRequiredService<FontStoragePaths>().ManifestPath, "rename")));
+        serviceCollection.AddSingleton(provider => new FileRenameManifestStore(Path.Join(provider.GetRequiredService<FontStoragePaths>().ManifestPath, "rename")));
         serviceCollection.AddSingleton<IFontRenameDirectoryOperations, PhysicalFontRenameDirectoryOperations>();
         serviceCollection.AddSingleton(provider => new FontRenamePlanner(provider.GetRequiredService<IFontRenameDirectoryOperations>(), provider.GetRequiredService<FontMaintenanceCoordinator>().IsInUse));
         serviceCollection.AddSingleton<Func<FontNamingRules>>(provider => () =>

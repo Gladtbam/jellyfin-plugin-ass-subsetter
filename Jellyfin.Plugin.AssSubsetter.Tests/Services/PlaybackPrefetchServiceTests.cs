@@ -97,9 +97,9 @@ public sealed class PlaybackPrefetchServiceTests : IDisposable
         await _service.StopAsync(TestContext.Current.CancellationToken);
 
         // Each handler the service added is the one it removes, so the session manager no longer calls it.
-        foreach (var playbackEvent in (string[])[nameof(ISessionManager.PlaybackProgress), nameof(ISessionManager.PlaybackStopped)])
+        string[] playbackEvents = [nameof(ISessionManager.PlaybackProgress), nameof(ISessionManager.PlaybackStopped)];
+        foreach (var accessors in playbackEvents.Select(playbackEvent => typeof(ISessionManager).GetEvent(playbackEvent)!))
         {
-            var accessors = typeof(ISessionManager).GetEvent(playbackEvent)!;
             var added = Assert.Single(EventHandlers(accessors.AddMethod!));
             Assert.Equal(added, Assert.Single(EventHandlers(accessors.RemoveMethod!)));
         }

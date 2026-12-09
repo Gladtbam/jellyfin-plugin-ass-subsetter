@@ -40,9 +40,9 @@ public sealed class FileRenameManifestStore
     {
         ArgumentNullException.ThrowIfNull(manifest);
         var directory = BatchDirectory(manifest.Batch.Id);
-        var journalPath = Path.Combine(directory, JournalFileName);
+        var journalPath = Path.Join(directory, JournalFileName);
         var written = _written?.BatchId == manifest.Batch.Id ? _written : null;
-        if (written is null || !File.Exists(Path.Combine(directory, IntentFileName)) || JournalLength(journalPath) != written.JournalLength)
+        if (written is null || !File.Exists(Path.Join(directory, IntentFileName)) || JournalLength(journalPath) != written.JournalLength)
         {
             // Another store instance or an interrupted append changed the files after this store last wrote them.
             var stored = await LoadBatchAsync(directory, cancellationToken).ConfigureAwait(false);
@@ -53,7 +53,7 @@ public sealed class FileRenameManifestStore
         {
             Validate(manifest);
             Directory.CreateDirectory(directory);
-            await WriteNewAsync(Path.Combine(directory, IntentFileName), manifest, cancellationToken).ConfigureAwait(false);
+            await WriteNewAsync(Path.Join(directory, IntentFileName), manifest, cancellationToken).ConfigureAwait(false);
             _written = new(manifest.Batch.Id, manifest, 0);
             return;
         }
@@ -137,7 +137,7 @@ public sealed class FileRenameManifestStore
         {
             // The checkpoint stands in for every snapshot, so entries appended after the snapshots still apply on top of it.
             var checkpoint = Transition(stored.Intent, stored.Snapshot, checkpoint: true) ?? Entry(stored.Snapshot, true, [], []);
-            var journalPath = Path.Combine(directory, JournalFileName);
+            var journalPath = Path.Join(directory, JournalFileName);
             var temporaryPath = journalPath + ".tmp";
             try
             {
@@ -176,7 +176,7 @@ public sealed class FileRenameManifestStore
 
     private async Task<StoredBatch?> LoadBatchAsync(string directory, CancellationToken cancellationToken)
     {
-        var intentPath = Path.Combine(directory, IntentFileName);
+        var intentPath = Path.Join(directory, IntentFileName);
         if (!File.Exists(intentPath))
         {
             return null;
@@ -189,7 +189,7 @@ public sealed class FileRenameManifestStore
             throw new InvalidDataException("A rename manifest is outside its generated batch directory.");
         }
 
-        var (entries, journal) = await ReadJournalAsync(Path.Combine(directory, JournalFileName), cancellationToken).ConfigureAwait(false);
+        var (entries, journal) = await ReadJournalAsync(Path.Join(directory, JournalFileName), cancellationToken).ConfigureAwait(false);
         var superseded = entries.Count > 0 && entries[0].Checkpoint;
         var snapshot = intent;
         if (!superseded)
@@ -558,7 +558,7 @@ public sealed class FileRenameManifestStore
                 || !Path.IsPathFullyQualified(item.SourceRoot) || !Path.IsPathFullyQualified(item.OldPath) || !Path.IsPathFullyQualified(item.NewPath)
                 || !FontPathComparison.IsWithin(item.OldPath, item.SourceRoot) || !FontPathComparison.IsWithin(item.NewPath, item.SourceRoot)
                 || !string.Equals(Path.GetExtension(item.OldPath), Path.GetExtension(item.NewPath), StringComparison.OrdinalIgnoreCase) || !FontDirectoryPolicyResolver.IsSupportedFont(item.NewPath)
-                || !string.Equals(item.TemporaryPath, Path.Combine(parent!, ".ass-subsetter-rename-" + manifest.Batch.Id.ToString(CultureInfo.InvariantCulture) + "-" + item.FileId.ToString(CultureInfo.InvariantCulture) + ".tmp"), StringComparison.Ordinal))
+                || !string.Equals(item.TemporaryPath, Path.Join(parent!, ".ass-subsetter-rename-" + manifest.Batch.Id.ToString(CultureInfo.InvariantCulture) + "-" + item.FileId.ToString(CultureInfo.InvariantCulture) + ".tmp"), StringComparison.Ordinal))
             {
                 throw new InvalidDataException("A rename manifest contains invalid root-bounded file evidence.");
             }
@@ -600,7 +600,7 @@ public sealed class FileRenameManifestStore
 
     private static InvalidDataException UnauthorizedDirectory() => new("A rename manifest contains an unauthorized directory action.");
 
-    private string BatchDirectory(long id) => Path.Combine(_root, id.ToString("D20", CultureInfo.InvariantCulture));
+    private string BatchDirectory(long id) => Path.Join(_root, id.ToString("D20", CultureInfo.InvariantCulture));
 
     private sealed record Written(long BatchId, RenameManifest Manifest, long JournalLength);
 

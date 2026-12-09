@@ -441,8 +441,8 @@ public sealed class SqliteRenameCandidateTests
 
         public static async Task<Fixture> CreateAsync(int count = 2)
         {
-            var root = Path.Combine(Path.GetTempPath(), "ass-rename-candidates-tests", Guid.NewGuid().ToString("N"));
-            var paths = new FontStoragePaths(root, Path.Combine(root, "catalog.db"), Path.Combine(root, "quarantine"), Path.Combine(root, "manifests"));
+            var root = Path.Join(Path.GetTempPath(), "ass-rename-candidates-tests", Guid.NewGuid().ToString("N"));
+            var paths = new FontStoragePaths(root, Path.Join(root, "catalog.db"), Path.Join(root, "quarantine"), Path.Join(root, "manifests"));
             var database = new FontDatabase(paths);
             try
             {
@@ -454,7 +454,7 @@ public sealed class SqliteRenameCandidateTests
                     : [.. Enumerable.Range(0, count).Select(index => "source-" + index.ToString("D6", System.Globalization.CultureInfo.InvariantCulture) + ".ttf")];
                 FontFileRecord[] inventory = [.. sourceNames.Select(name => new FontFileRecord
                 {
-                    Path = Path.Combine(root, name), NormalizedPath = Path.Combine(root, name), PhysicalIdentity = name, Size = 128,
+                    Path = Path.Join(root, name), NormalizedPath = Path.Join(root, name), PhysicalIdentity = name, Size = 128,
                     ModifiedUtc = DateTimeOffset.UnixEpoch, Sha256 = new byte[32], Health = FontFileHealth.Healthy, Faces = []
                 })];
                 await repository.WriteInventoryAsync(generation, inventory, CancellationToken.None);
@@ -462,7 +462,7 @@ public sealed class SqliteRenameCandidateTests
                 var files = await repository.LoadInventoryAsync(generation, CancellationToken.None);
                 var rules = new FontNamingRules(FontNamingRules.DefaultFileNameTemplate, "", false);
                 var state = new FontRenameCandidateState(generation, analysis.Id, rules, rules.GetFingerprint(), 1, FontRenameCandidateGenerationStatus.Ready, DateTimeOffset.UnixEpoch, null, null);
-                var items = files.Select((file, index) => new FontRenameCandidate { File = file, SourceRoot = root, NewPath = Path.Combine(root, count == 2 ? (index == 0 ? "Example.ttf" : "Second.ttf") : "Target-" + index.ToString("D6", System.Globalization.CultureInfo.InvariantCulture) + ".ttf"), SkipReason = count == 2 ? (index == 0 ? null : "test-skip") : (index % 7 == 0 ? "test-skip" : null) }).ToArray();
+                var items = files.Select((file, index) => new FontRenameCandidate { File = file, SourceRoot = root, NewPath = Path.Join(root, count == 2 ? (index == 0 ? "Example.ttf" : "Second.ttf") : "Target-" + index.ToString("D6", System.Globalization.CultureInfo.InvariantCulture) + ".ttf"), SkipReason = count == 2 ? (index == 0 ? null : "test-skip") : (index % 7 == 0 ? "test-skip" : null) }).ToArray();
                 return new(paths, database, repository, state, items);
             }
             catch

@@ -1078,7 +1078,7 @@ public sealed class FontInventoryScanner : IDisposable
                 {
                     ObservedPath[] members = [.. group];
                     if (members.Length > 1 && members.Any(member => member.ViaDirectoryLink)
-                        && !(_identityProvider.GetLinkCount(members[0].Path) >= members.Length))
+                        && _identityProvider.GetLinkCount(members[0].Path) < members.Length)
                     {
                         ObservedPath[] direct = [.. members.Where(member => !member.ViaDirectoryLink)];
                         members = direct.Length > 0 ? direct : [members.MinBy(member => member.Path, FontPathComparison.Comparer)!];

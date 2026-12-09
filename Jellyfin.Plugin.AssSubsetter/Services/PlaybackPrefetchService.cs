@@ -215,8 +215,6 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
         {
             _logger.LogInformation("[AssSubsetter] Prefetch cancelled because the application is stopping.");
         }
-
-        // codeql[cs/catch-of-all-exceptions] Justification: Prevent an unobserved background task exception.
         catch (Exception ex)
         {
             _logger.LogError(ex, "[AssSubsetter] Error occurred while prefetching next episode subtitles.");

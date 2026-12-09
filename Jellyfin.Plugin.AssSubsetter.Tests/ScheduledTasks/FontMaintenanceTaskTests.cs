@@ -139,11 +139,11 @@ public sealed partial class FontMaintenanceTaskTests
     [InlineData("superseded")]
     public async Task UnchangedAnalysisRequestRejectsDriftBeforeReportingReuse(string drift)
     {
-        var root = Path.Combine(Path.GetTempPath(), "reuse-drift-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), "reuse-drift-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
-            var path = Path.Combine(root, "font.ttf");
+            var path = Path.Join(root, "font.ttf");
             await System.IO.File.WriteAllBytesAsync(path, [1, 2, 3, 4], TestContext.Current.CancellationToken);
             var repository = new InMemoryFontRepository();
             string? protectedRoot = null;
@@ -337,7 +337,9 @@ public sealed partial class FontMaintenanceTaskTests
         var repository = new InMemoryFontRepository();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var executor = CreateExecutor(
+
+        // Disposed again at the end if the run throws before the test disposes it on purpose.
+        using var executor = CreateExecutor(
             repository,
             refresh: (_, _, _) => Task.FromResult(new FontInventoryScanResult(7, true, FontAnalysisInputSnapshot.Empty, [])),
             analyze: async (generationId, _) =>
@@ -855,8 +857,8 @@ public sealed partial class FontMaintenanceTaskTests
                 normalizeCalls++;
                 return Maintenance(52, request.Id, FontOperationKind.NormalizeNames);
             },
-            createLatestPlanRequest: async cancellationToken =>
-                (OperationRequest?)await repository.CreateOperationRequestAsync(
+            createLatestPlanRequest: async Task<OperationRequest?> (cancellationToken) =>
+                await repository.CreateOperationRequestAsync(
                     new OperationRequest
                     {
                         Kind = FontOperationKind.NormalizeNames,

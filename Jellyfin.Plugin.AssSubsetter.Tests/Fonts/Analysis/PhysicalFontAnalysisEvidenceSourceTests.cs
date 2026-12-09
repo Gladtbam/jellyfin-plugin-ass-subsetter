@@ -87,7 +87,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             var repository = new Mock<IFontAnalysisEvidenceRepository>();
             repository.Setup(value => value.LoadInventoryAsync(1, It.IsAny<CancellationToken>())).ReturnsAsync(files);
             repository.Setup(value => value.LoadReusableDeepEvidenceAsync(It.IsAny<FontFileRecord>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-                .ReturnsAsync((string?)null);
+                .ReturnsAsync(default(string));
             var saved = new List<long>();
             repository.Setup(value => value.SaveDeepEvidenceAsync(It.IsAny<long>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
                 .Callback<long, string, string, CancellationToken>((id, _, _, _) => saved.Add(id))
@@ -417,7 +417,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [Fact]
     public async Task LoadFiles_ShouldRejectIncompleteNativeVerificationFromTheRealVerifier()
     {
-        var root = Path.Combine(Path.GetTempPath(), "ass-strict-native-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), "ass-strict-native-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
@@ -473,7 +473,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [InlineData("embeddingRights", FontVerificationStatus.Unknown, true, true)]
     public async Task LoadFiles_ShouldEnforceFunctionalVerificationOnCachedEvidence(string check, FontVerificationStatus status, bool functional, bool loads)
     {
-        var root = Path.Combine(Path.GetTempPath(), "ass-strict-cache-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), "ass-strict-cache-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
@@ -521,7 +521,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     public async Task LoadFiles_ShouldNotTrustCachedEvidenceThatLacksCurrentVerificationChecks()
     {
         var token = TestContext.Current.CancellationToken;
-        var root = Path.Combine(Path.GetTempPath(), "ass-legacy-deep-cache-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), "ass-legacy-deep-cache-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
@@ -565,7 +565,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [Fact]
     public async Task LoadFiles_ShouldReuseInventorySnapshotAcrossCandidateBatches()
     {
-        var root = Path.Combine(Path.GetTempPath(), "ass-inventory-reuse-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), "ass-inventory-reuse-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
@@ -593,7 +593,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     public async Task LoadFiles_ShouldReadCachedEvidenceForEveryFileInOneBatchQuery()
     {
         var token = TestContext.Current.CancellationToken;
-        var root = Path.Combine(Path.GetTempPath(), "ass-deep-batch-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), "ass-deep-batch-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
@@ -634,7 +634,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [Fact]
     public async Task LoadFiles_ShouldReuseCompleteEvidenceAcrossUnchangedStagedGenerations()
     {
-        var root = Path.Combine(Path.GetTempPath(), "ass-deep-reuse-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), "ass-deep-reuse-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
@@ -679,11 +679,11 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     public async Task LoadFiles_ShouldReuseDurableSqliteEvidenceAfterSourceRecreation(bool mappingsOnly)
     {
         var token = TestContext.Current.CancellationToken;
-        var root = Path.Combine(Path.GetTempPath(), "ass-deep-sqlite-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), "ass-deep-sqlite-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
-            var paths = new FontStoragePaths(root, Path.Combine(root, "catalog.db"), Path.Combine(root, "quarantine"), Path.Combine(root, "manifests"));
+            var paths = new FontStoragePaths(root, Path.Join(root, "catalog.db"), Path.Join(root, "quarantine"), Path.Join(root, "manifests"));
             IReadOnlySet<long>? requiredGlyphFaces = mappingsOnly ? new HashSet<long>() : null;
             FontFileRecord firstRecord;
             await using (var database = new FontDatabase(paths))
@@ -830,7 +830,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [Fact]
     public async Task LoadFiles_ShouldReparseWhenContentHashChangesEvenIfSizeAndTimestampMatch()
     {
-        var root = Path.Combine(Path.GetTempPath(), "ass-deep-invalidate-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), "ass-deep-invalidate-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
@@ -875,11 +875,11 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [Fact]
     public async Task Analyze_ShouldPersistRealFaceQualityForRuntimeWithoutPreferringProtectedLowerQuality()
     {
-        var root = Path.Combine(Path.GetTempPath(), "ass-runtime-quality-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), "ass-runtime-quality-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
-            var paths = new FontStoragePaths(root, Path.Combine(root, "catalog.db"), Path.Combine(root, "quarantine"), Path.Combine(root, "manifests"));
+            var paths = new FontStoragePaths(root, Path.Join(root, "catalog.db"), Path.Join(root, "quarantine"), Path.Join(root, "manifests"));
             await using var database = new FontDatabase(paths);
             var repository = new SqliteFontRepository(database);
             await repository.InitializeAsync(TestContext.Current.CancellationToken);
@@ -920,7 +920,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     {
         // FreeType and libass are not installed: they report Unknown, which blocks every non-identical relationship.
         var token = TestContext.Current.CancellationToken;
-        var root = Path.Combine(Path.GetTempPath(), "ass-exact-load-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), "ass-exact-load-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
@@ -952,12 +952,12 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [Fact]
     public async Task Analyze_ShouldPreferPreferredDirectoryOverNewerIdenticalCopy()
     {
-        var root = Path.Combine(Path.GetTempPath(), "ass-runtime-preferred-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), "ass-runtime-preferred-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
             var token = TestContext.Current.CancellationToken;
-            var paths = new FontStoragePaths(root, Path.Combine(root, "catalog.db"), Path.Combine(root, "quarantine"), Path.Combine(root, "manifests"));
+            var paths = new FontStoragePaths(root, Path.Join(root, "catalog.db"), Path.Join(root, "quarantine"), Path.Join(root, "manifests"));
             await using var database = new FontDatabase(paths);
             var repository = new SqliteFontRepository(database);
             await repository.InitializeAsync(token);
@@ -997,7 +997,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [InlineData("capability", true, true)]
     public async Task LoadFiles_ShouldCreditOnlyVerifiedQuality(string mutation, bool checksumCredit, bool embeddingCredit)
     {
-        var root = Path.Combine(Path.GetTempPath(), "ass-quality-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), "ass-quality-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
@@ -1068,7 +1068,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [InlineData("OS/2", 6, 6)]
     public async Task Classify_ShouldNotTreatFunctionalFieldsAsMetadata(string table, int offset, ushort value)
     {
-        var root = Path.Combine(Path.GetTempPath(), "ass-functional-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), "ass-functional-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
@@ -1098,7 +1098,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [InlineData("mapping", FontRelationshipKind.RenderingAndLayoutEquivalent)]
     public async Task Classify_ShouldCanonicalizeRealFieldLevelSemantics(string difference, FontRelationshipKind expected)
     {
-        var root = Path.Combine(Path.GetTempPath(), "ass-semantic-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), "ass-semantic-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
@@ -1161,7 +1161,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     [InlineData(2, true)]
     public async Task CoverageSuperset_ShouldPreserveActualVariationGlyphBehavior(ushort replacementGlyph, bool mayReplace)
     {
-        var root = Path.Combine(Path.GetTempPath(), "ass-uvs-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Join(Path.GetTempPath(), "ass-uvs-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
@@ -1302,7 +1302,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
 
     private static async Task<FontFileRecord> WriteDataAsync(string root, string name, byte[] data)
     {
-        var path = Path.Combine(root, name);
+        var path = Path.Join(root, name);
         await File.WriteAllBytesAsync(path, data, TestContext.Current.CancellationToken);
         var fileId = name.StartsWith("left.", StringComparison.Ordinal) ? 1 : 2;
         return new FontFileRecord

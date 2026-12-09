@@ -59,8 +59,8 @@ public sealed class FileQuarantineManifestStore : IQuarantineManifestStore
     {
         ArgumentNullException.ThrowIfNull(manifest);
         var directory = ManifestBatchDirectory(manifest.BatchId);
-        var manifestPath = Path.Combine(directory, ManifestFileName);
-        var journalPath = Path.Combine(directory, JournalFileName);
+        var manifestPath = Path.Join(directory, ManifestFileName);
+        var journalPath = Path.Join(directory, JournalFileName);
         lock (_cacheSync)
         {
             // Loads read the map without the lock, so it is replaced rather than changed.
@@ -143,14 +143,14 @@ public sealed class FileQuarantineManifestStore : IQuarantineManifestStore
         foreach (var directory in Directory.EnumerateDirectories(_manifestRoot))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var path = Path.Combine(directory, ManifestFileName);
+            var path = Path.Join(directory, ManifestFileName);
             var manifestStamp = FileStamp.Read(path);
             if (!manifestStamp.Exists)
             {
                 continue;
             }
 
-            var journalStamp = FileStamp.Read(Path.Combine(directory, JournalFileName));
+            var journalStamp = FileStamp.Read(Path.Join(directory, JournalFileName));
             if (previous.TryGetValue(path, out var cached) && cached.Manifest == manifestStamp && cached.Journal == journalStamp)
             {
                 current.Add(path, cached);
@@ -203,14 +203,14 @@ public sealed class FileQuarantineManifestStore : IQuarantineManifestStore
 
         var manifest = JsonSerializer.Deserialize<QuarantineManifest>(bytes, _jsonOptions);
         if (manifest is null
-            || !string.Equals(Path.GetFullPath(manifestPath), Path.Combine(ManifestBatchDirectory(manifest.BatchId), ManifestFileName), FontPathComparison.Comparison))
+            || !string.Equals(Path.GetFullPath(manifestPath), Path.Join(ManifestBatchDirectory(manifest.BatchId), ManifestFileName), FontPathComparison.Comparison))
         {
             return null;
         }
 
         ValidateGeneratedItemPaths(manifest, QuarantineBatchDirectory(manifest.BatchId));
         var sha256 = Convert.ToHexString(SHA256.HashData(bytes));
-        var journalPath = Path.Combine(Path.GetDirectoryName(manifestPath)!, JournalFileName);
+        var journalPath = Path.Join(Path.GetDirectoryName(manifestPath)!, JournalFileName);
         var (states, journalLength) = await ReadJournalAsync(journalPath, sha256, manifest, cancellationToken).ConfigureAwait(false);
         if (states.Count > 0)
         {
@@ -458,12 +458,12 @@ public sealed class FileQuarantineManifestStore : IQuarantineManifestStore
     {
         manifest.ValidateCurrentFormat();
 
-        var itemRoot = Path.Combine(batchDirectory, "items");
+        var itemRoot = Path.Join(batchDirectory, "items");
         foreach (var item in manifest.Items)
         {
             var stem = item.FileId.ToString("D20", CultureInfo.InvariantCulture);
-            if (!string.Equals(Path.GetFullPath(item.StagingPath), Path.Combine(itemRoot, stem + ".stage"), FontPathComparison.Comparison)
-                || !string.Equals(Path.GetFullPath(item.QuarantinePath), Path.Combine(itemRoot, stem + ".font"), FontPathComparison.Comparison))
+            if (!string.Equals(Path.GetFullPath(item.StagingPath), Path.Join(itemRoot, stem + ".stage"), FontPathComparison.Comparison)
+                || !string.Equals(Path.GetFullPath(item.QuarantinePath), Path.Join(itemRoot, stem + ".font"), FontPathComparison.Comparison))
             {
                 throw new InvalidDataException("A manifest contains a non-generated staging or quarantine path.");
             }
@@ -473,13 +473,13 @@ public sealed class FileQuarantineManifestStore : IQuarantineManifestStore
     private string ManifestBatchDirectory(long batchId)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batchId);
-        return Path.Combine(_manifestRoot, batchId.ToString("D20", CultureInfo.InvariantCulture));
+        return Path.Join(_manifestRoot, batchId.ToString("D20", CultureInfo.InvariantCulture));
     }
 
     private string QuarantineBatchDirectory(long batchId)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batchId);
-        return Path.Combine(_quarantineRoot, batchId.ToString("D20", CultureInfo.InvariantCulture));
+        return Path.Join(_quarantineRoot, batchId.ToString("D20", CultureInfo.InvariantCulture));
     }
 
     /// <summary>The length and last write time that identify one version of a file, or a missing file.</summary>

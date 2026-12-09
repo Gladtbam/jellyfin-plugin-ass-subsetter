@@ -20,7 +20,7 @@ internal static class Program
     {
         var artifactsPath = GetArtifactsPath(args);
         Directory.CreateDirectory(artifactsPath);
-        var contractPath = Path.Combine(artifactsPath, "benchmark-contract.json");
+        var contractPath = Path.Join(artifactsPath, "benchmark-contract.json");
         File.WriteAllText(contractPath, JsonSerializer.Serialize(SubsettingBenchmarkContract.Create(), _contractJsonOptions));
         (var job, var benchmarkArgs) = GetJob(args);
         IConfig config = ManualConfig.CreateMinimumViable()

@@ -55,97 +55,78 @@ public static partial class HarfBuzzSubsetNative
         }
     }
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_blob_create")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial nint HbBlobCreate(nint data, uint length, int memoryMode, nint userData, nint destroy);
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_face_create")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial nint HbFaceCreate(nint blob, uint index);
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_face_reference_table")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial nint HbFaceReferenceTable(nint face, uint tag);
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_font_create")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial nint HbFontCreate(nint face);
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_font_get_nominal_glyph")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial int HbFontGetNominalGlyph(nint font, uint unicode, out uint glyph);
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_font_destroy")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial void HbFontDestroy(nint font);
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_subset_input_create_or_fail")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial nint HbSubsetInputCreateOrFail();
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_subset_input_unicode_set")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial nint HbSubsetInputUnicodeSet(nint input);
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_subset_input_set")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial nint HbSubsetInputSet(nint input, int setType);
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_subset_input_set_flags")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial void HbSubsetInputSetFlags(nint input, uint flags);
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_subset_input_pin_axis_location")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial int HbSubsetInputPinAxisLocation(nint input, nint face, uint axisTag, float axisValue);
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_set_add")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial void HbSetAdd(nint set, uint codepoint);
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_set_del")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial void HbSetDel(nint set, uint codepoint);
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_subset_or_fail")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial nint HbSubsetOrFail(nint face, nint input);
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_face_reference_blob")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial nint HbFaceReferenceBlob(nint face);
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_blob_get_data")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial IntPtr HbBlobGetData(IntPtr blob, out uint length);
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_subset_input_destroy")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial void HbSubsetInputDestroy(nint input);
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_face_destroy")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial void HbFaceDestroy(nint face);
 
-    // codeql[cs/unmanaged-code] Justification: Required for HarfBuzz native interop.
     [LibraryImport(LibName, EntryPoint = "hb_blob_destroy")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial void HbBlobDestroy(nint blob);
@@ -158,7 +139,6 @@ public static partial class HarfBuzzSubsetNative
     /// <param name="unicodeCodepoints">A collection of Unicode codepoints to retain.</param>
     /// <param name="logger">The logger for warnings/errors.</param>
     /// <returns>The subsetted binary font data, or null if subsetting failed.</returns>
-    // codeql[cs/call-to-unmanaged-code] Justification: Official HarfBuzzSharp NuGet package does not expose subsetting APIs for libHarfBuzzSharp.
     public static byte[]? SubsetFont(byte[] fontData, uint faceIndex, IEnumerable<uint> unicodeCodepoints, ILogger logger)
         => SubsetFont(fontData, faceIndex, unicodeCodepoints, HarfBuzzSubsetOptions.Default, logger);
 
@@ -196,7 +176,6 @@ public static partial class HarfBuzzSubsetNative
         try
         {
             // 1 = HB_MEMORY_MODE_READONLY: HarfBuzz reads the pinned managed array directly.
-            // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
             blob = HbBlobCreate(pin.AddrOfPinnedObject(), (uint)fontData.Length, 1, nint.Zero, nint.Zero);
             if (blob == nint.Zero)
             {
@@ -204,7 +183,6 @@ public static partial class HarfBuzzSubsetNative
                 return null;
             }
 
-            // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
             face = HbFaceCreate(blob, faceIndex);
             if (face == nint.Zero)
             {
@@ -241,7 +219,6 @@ public static partial class HarfBuzzSubsetNative
         }
         catch (Exception ex)
         {
-            // codeql[cs/catch-of-all-exceptions] Justification: Native interop crashes can yield unpredictable managed exceptions.
             logger.LogError(ex, "[AssSubsetter] Exception occurred during font subsetting via HarfBuzzSharp.");
             return null;
         }
@@ -249,13 +226,11 @@ public static partial class HarfBuzzSubsetNative
         {
             if (face != nint.Zero)
             {
-                // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
                 HbFaceDestroy(face);
             }
 
             if (blob != nint.Zero)
             {
-                // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
                 HbBlobDestroy(blob);
             }
 
@@ -280,9 +255,7 @@ public static partial class HarfBuzzSubsetNative
         var face = nint.Zero;
         try
         {
-            // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
             blob = HbBlobCreate(pin.AddrOfPinnedObject(), (uint)fontData.Length, 1, nint.Zero, nint.Zero);
-            // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
             face = blob == nint.Zero ? nint.Zero : HbFaceCreate(blob, faceIndex);
             if (face == nint.Zero || ReadTable(face, _cff2Tag, static cff2 => cff2.Length > 0))
             {
@@ -299,13 +272,11 @@ public static partial class HarfBuzzSubsetNative
         {
             if (face != nint.Zero)
             {
-                // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
                 HbFaceDestroy(face);
             }
 
             if (blob != nint.Zero)
             {
-                // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
                 HbBlobDestroy(blob);
             }
 
@@ -524,7 +495,6 @@ public static partial class HarfBuzzSubsetNative
 
     private static byte[]? Subset(nint face, uint[] codepoints, SubsetPlan plan, ILogger logger)
     {
-        // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
         var input = HbSubsetInputCreateOrFail();
         if (input == nint.Zero)
         {
@@ -599,7 +569,6 @@ public static partial class HarfBuzzSubsetNative
                 }
             }
 
-            // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
             subsetFace = HbSubsetOrFail(face, input);
             if (subsetFace == nint.Zero)
             {
@@ -607,7 +576,6 @@ public static partial class HarfBuzzSubsetNative
                 return null;
             }
 
-            // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
             resultBlob = HbFaceReferenceBlob(subsetFace);
             if (resultBlob == nint.Zero)
             {
@@ -615,7 +583,6 @@ public static partial class HarfBuzzSubsetNative
                 return null;
             }
 
-            // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
             var resultDataPtr = HbBlobGetData(resultBlob, out var length);
             if (resultDataPtr == nint.Zero || length == 0)
             {
@@ -631,17 +598,14 @@ public static partial class HarfBuzzSubsetNative
         {
             if (resultBlob != nint.Zero)
             {
-                // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
                 HbBlobDestroy(resultBlob);
             }
 
             if (subsetFace != nint.Zero)
             {
-                // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
                 HbFaceDestroy(subsetFace);
             }
 
-            // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
             HbSubsetInputDestroy(input);
         }
     }
@@ -649,7 +613,6 @@ public static partial class HarfBuzzSubsetNative
     /// <summary>Reads one table of the face in place; an absent table reads as empty.</summary>
     private static unsafe T ReadTable<T>(nint face, uint tag, Func<ReadOnlySpan<byte>, T> read)
     {
-        // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
         var blob = HbFaceReferenceTable(face, tag);
         if (blob == nint.Zero)
         {
@@ -658,13 +621,11 @@ public static partial class HarfBuzzSubsetNative
 
         try
         {
-            // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
             var data = HbBlobGetData(blob, out var length);
             return read(data == nint.Zero ? [] : new ReadOnlySpan<byte>((void*)data, checked((int)length)));
         }
         finally
         {
-            // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
             HbBlobDestroy(blob);
         }
     }
@@ -709,7 +670,6 @@ public static partial class HarfBuzzSubsetNative
             return false;
         }
 
-        // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
         var font = HbFontCreate(face);
         if (font == nint.Zero)
         {
@@ -721,7 +681,6 @@ public static partial class HarfBuzzSubsetNative
         {
             foreach (var codepoint in codepoints)
             {
-                // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
                 if (HbFontGetNominalGlyph(font, codepoint, out var glyph) != 0)
                 {
                     glyphs.Add(glyph);
@@ -730,7 +689,6 @@ public static partial class HarfBuzzSubsetNative
         }
         finally
         {
-            // codeql[cs/call-to-unmanaged-code] Justification: Native API call.
             HbFontDestroy(font);
         }
 

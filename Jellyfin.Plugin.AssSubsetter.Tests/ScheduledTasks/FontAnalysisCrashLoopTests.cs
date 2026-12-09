@@ -17,9 +17,9 @@ namespace Jellyfin.Plugin.AssSubsetter.Tests.ScheduledTasks;
 /// <summary>Analyses that take the Jellyfin process down must not be queued again on every start.</summary>
 public sealed class FontAnalysisCrashLoopTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "analysis-crash-" + Guid.NewGuid().ToString("N"));
+    private readonly string _root = Path.Join(Path.GetTempPath(), "analysis-crash-" + Guid.NewGuid().ToString("N"));
 
-    private string JournalPath => Path.Combine(_root, FontAnalysisRunJournal.FileName);
+    private string JournalPath => Path.Join(_root, FontAnalysisRunJournal.FileName);
 
     [Fact]
     public async Task AnalysisThatKillsTheProcess_ShouldBeQueuedAgainOnceThenStopTheRestartLoop()
@@ -101,7 +101,7 @@ public sealed class FontAnalysisCrashLoopTests : IDisposable
         using (var previous = RuntimeFontLibraryFixture.CreateStartupService(
             libraryFixture.Library,
             repository,
-            new FileRenameManifestStore(Path.Combine(_root, "rename")),
+            new FileRenameManifestStore(Path.Join(_root, "rename")),
             new InMemoryQuarantineManifestStore(),
             new FontMaintenanceCoordinator(),
             readiness,
@@ -211,7 +211,7 @@ public sealed class FontAnalysisCrashLoopTests : IDisposable
         using var startup = RuntimeFontLibraryFixture.CreateStartupService(
             libraryFixture.Library,
             repository,
-            new FileRenameManifestStore(Path.Combine(_root, "rename")),
+            new FileRenameManifestStore(Path.Join(_root, "rename")),
             new InMemoryQuarantineManifestStore(),
             new FontMaintenanceCoordinator(),
             readiness,

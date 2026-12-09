@@ -147,12 +147,14 @@ public static class FontNamingTemplate
         var suffix = string.Empty;
         string? failure = null;
         var total = 0;
+        var text = new StringBuilder();
+        var tail = new StringBuilder();
         try
         {
             foreach (var parts in program.Components)
             {
-                var text = new StringBuilder();
-                var tail = new StringBuilder();
+                text.Clear();
+                tail.Clear();
                 var optionalOnly = true;
                 foreach (var part in parts)
                 {

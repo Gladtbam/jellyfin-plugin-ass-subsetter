@@ -24,7 +24,7 @@ internal sealed class FontDbContext : DbContext
         schema_info.Property(row => row.SingletonId).ValueGeneratedNever();
         schema_info.ToTable(table => table.HasCheckConstraint("ck_schema_info_1", "singleton_id = 1"));
 
-        var scan_generation = Configure<ScanGenerationRow>(modelBuilder, "scan_generation", nameof(ScanGenerationRow.Id));
+        Configure<ScanGenerationRow>(modelBuilder, "scan_generation", nameof(ScanGenerationRow.Id));
 
         var font_file = Configure<FontFileRow>(modelBuilder, "font_file", nameof(FontFileRow.Id));
         font_file.HasIndex(nameof(FontFileRow.GenerationId), nameof(FontFileRow.NormalizedPath)).IsUnique();

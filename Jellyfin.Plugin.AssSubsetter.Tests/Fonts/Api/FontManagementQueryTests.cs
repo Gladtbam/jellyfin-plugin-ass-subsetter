@@ -13,7 +13,7 @@ public sealed class FontManagementQueryTests
     public async Task AnalysisValidityExplainsConfigurationChangeBeforeNextScanAndSupersededPublication()
     {
         var repository = new InMemoryFontRepository();
-        var root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "analysis-validity"));
+        var root = Path.GetFullPath(Path.Join(Path.GetTempPath(), "analysis-validity"));
         string? preferred = null;
         Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontDirectoryPolicyResolver Policy() => new(root, null, preferred, false);
         var input = Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontInventoryInputComparer.Capture([], Policy(), PhysicalFontAnalysisEvidenceSource.AnalysisCompatibilityKey);
@@ -357,11 +357,11 @@ public sealed class FontManagementQueryTests
     {
         var repository = new InMemoryFontRepository();
         var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
-        var custom = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "custom"));
-        var tooLong = Path.Combine(Path.GetTempPath(), new string('x', 5000), "broken.ttf");
+        var custom = Path.GetFullPath(Path.Join(Path.GetTempPath(), "custom"));
+        var tooLong = Path.Join(Path.GetTempPath(), new string('x', 5000), "broken.ttf");
         await repository.WriteInventoryAsync(generationId,
         [
-            File(1, generationId, Path.Combine(custom, "broken.ttf"), FontFileHealth.Unclassifiable),
+            File(1, generationId, Path.Join(custom, "broken.ttf"), FontFileHealth.Unclassifiable),
             File(2, generationId, tooLong, FontFileHealth.Unclassifiable)
         ], CancellationToken.None);
         var batch = await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = generationId, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" }, CancellationToken.None);

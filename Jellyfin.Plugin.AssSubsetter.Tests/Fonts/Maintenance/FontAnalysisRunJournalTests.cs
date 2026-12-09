@@ -5,9 +5,9 @@ namespace Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Maintenance;
 
 public sealed class FontAnalysisRunJournalTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "analysis-run-" + Guid.NewGuid().ToString("N"));
+    private readonly string _root = Path.Join(Path.GetTempPath(), "analysis-run-" + Guid.NewGuid().ToString("N"));
 
-    private string JournalPath => Path.Combine(_root, FontAnalysisRunJournal.FileName);
+    private string JournalPath => Path.Join(_root, FontAnalysisRunJournal.FileName);
 
     [Fact]
     public void Recover_ShouldReportNothingWhenNoAnalysisWasRunning()

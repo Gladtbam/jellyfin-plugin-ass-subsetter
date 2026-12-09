@@ -64,12 +64,9 @@ public sealed class FontDirectoryPolicyResolver
     {
         var fullPath = Path.GetFullPath(path);
         var policy = DomainPolicy.None;
-        foreach (var root in ConfiguredRoots)
+        foreach (var root in ConfiguredRoots.Where(root => FontPathComparison.IsWithin(fullPath, root.Path)))
         {
-            if (FontPathComparison.IsWithin(fullPath, root.Path))
-            {
-                policy |= root.Policy;
-            }
+            policy |= root.Policy;
         }
 
         return policy;

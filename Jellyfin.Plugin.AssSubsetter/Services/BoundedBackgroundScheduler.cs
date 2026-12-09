@@ -215,6 +215,7 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
             await Task.WhenAll(_workers).ConfigureAwait(false);
             while (_playback.Reader.TryRead(out _) || _background.Reader.TryRead(out _))
             {
+                // Drains what is still queued; those jobs are completed below without running.
             }
 
             lock (_gate)
@@ -263,6 +264,7 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
         }
         catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
         {
+            // The scheduler is stopping; DisposeAsync completes the jobs left behind.
         }
     }
 
@@ -275,6 +277,7 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
         }
         catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
         {
+            // Stopped by shutdown, which is not a failure of the job.
         }
         catch (Exception exception)
         {

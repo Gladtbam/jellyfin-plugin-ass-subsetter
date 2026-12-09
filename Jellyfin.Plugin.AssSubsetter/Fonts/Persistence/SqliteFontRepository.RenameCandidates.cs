@@ -439,7 +439,7 @@ public sealed partial class SqliteFontRepository
             return new(context, items);
         }
 
-        var chunks = fileIds is null ? [null] : fileIds.Distinct().Chunk(200).Select(chunk => (long[]?)chunk);
+        var chunks = fileIds is null ? [null] : fileIds.Distinct().Chunk(200).Select(long[]? (chunk) => chunk);
         foreach (var chunk in chunks)
         {
             cancellationToken.ThrowIfCancellationRequested();

@@ -57,6 +57,6 @@ internal sealed class RuntimeFontLibraryFixture : IDisposable
         => new(library, logger ?? NullLogger<FontRuntimeSnapshotStartupService>.Instance, repository, repository, renameManifests, quarantineManifests,
             coordinator, applicationHost ?? Mock.Of<IServerApplicationHost>(host => host.CoreStartupHasCompleted),
             normalizer ?? Mock.Of<IFontFilenameNormalizationExecutor>(), readiness,
-            analysisRuns ?? new FontAnalysisRunJournal(Path.Combine(Path.GetTempPath(), "ass-analysis-run-" + Guid.NewGuid().ToString("N") + ".json")),
+            analysisRuns ?? new FontAnalysisRunJournal(Path.Join(Path.GetTempPath(), "ass-analysis-run-" + Guid.NewGuid().ToString("N") + ".json")),
             lifetime: lifetime);
 }

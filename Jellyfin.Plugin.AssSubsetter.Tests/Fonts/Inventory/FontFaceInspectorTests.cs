@@ -462,6 +462,7 @@ public sealed class FontFaceInspectorTests
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
+                // A copy left in the system temp folder is harmless.
             }
         }
     }

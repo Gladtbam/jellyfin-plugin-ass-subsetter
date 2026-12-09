@@ -125,23 +125,16 @@ public sealed class FontQuarantineManager
             var existingBatch = await _repository.GetMaintenanceBatchByOperationRequestAsync(
                 request.Id,
                 cancellationToken).ConfigureAwait(false);
-            if (existingBatch is null)
-            {
-                batch = await _repository.SaveMaintenanceBatchAsync(
-                    new MaintenanceBatch
-                    {
-                        OperationRequestId = request.Id,
-                        Kind = FontOperationKind.Quarantine,
-                        Status = MaintenanceBatchStatus.Running,
-                        StartedUtc = _timeProvider.GetUtcNow(),
-                        SummaryJson = "{}"
-                    },
-                    cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
-                batch = existingBatch;
-            }
+            batch = existingBatch ?? await _repository.SaveMaintenanceBatchAsync(
+                new MaintenanceBatch
+                {
+                    OperationRequestId = request.Id,
+                    Kind = FontOperationKind.Quarantine,
+                    Status = MaintenanceBatchStatus.Running,
+                    StartedUtc = _timeProvider.GetUtcNow(),
+                    SummaryJson = "{}"
+                },
+                cancellationToken).ConfigureAwait(false);
 
             if (batch.Kind != FontOperationKind.Quarantine)
             {
@@ -149,7 +142,7 @@ public sealed class FontQuarantineManager
             }
 
             manifest = BuildManifest(batch, analysis, request, payload.SelectedFileIds, files);
-            await _fileSystem.CreateDirectoryAsync(Path.Combine(BatchDirectory(batch.Id), "items"), cancellationToken).ConfigureAwait(false);
+            await _fileSystem.CreateDirectoryAsync(Path.Join(BatchDirectory(batch.Id), "items"), cancellationToken).ConfigureAwait(false);
             await PersistAsync(BatchWithManifest(batch, manifest, batch.Status, batch.CompletedUtc), manifest, cancellationToken).ConfigureAwait(false);
         }
         else
@@ -393,7 +386,7 @@ public sealed class FontQuarantineManager
         for (var number = 1; number <= 100; number++)
         {
             var suffix = number == 1 ? " (restored)" : " (restored " + number.ToString(CultureInfo.InvariantCulture) + ")";
-            var candidate = Path.Combine(directory, stem + suffix + extension);
+            var candidate = Path.Join(directory, stem + suffix + extension);
             if (!IsOccupied(candidate))
             {
                 return candidate;
@@ -1143,15 +1136,15 @@ public sealed class FontQuarantineManager
                     throw new InvalidOperationException($"Selected physical Font File {fileId} has no retained replacement.");
                 }
 
-                var itemDirectory = Path.Combine(BatchDirectory(batch.Id), "items");
+                var itemDirectory = Path.Join(BatchDirectory(batch.Id), "items");
                 var stem = fileId.ToString("D20", CultureInfo.InvariantCulture);
                 return new QuarantineManifestItem
                 {
                     FileId = fileId,
                     SourcePath = file.Path,
                     SourcePhysicalIdentity = file.PhysicalIdentity,
-                    StagingPath = Path.Combine(itemDirectory, stem + ".stage"),
-                    QuarantinePath = Path.Combine(itemDirectory, stem + ".font"),
+                    StagingPath = Path.Join(itemDirectory, stem + ".stage"),
+                    QuarantinePath = Path.Join(itemDirectory, stem + ".font"),
                     Size = file.Size,
                     ModifiedUtc = file.ModifiedUtc,
                     Sha256 = file.Sha256,
@@ -1738,7 +1731,7 @@ public sealed class FontQuarantineManager
     {
         var sourceDirectory = Path.GetDirectoryName(item.SourcePath)
             ?? throw new InvalidOperationException("The original path has no parent directory.");
-        return Path.Combine(
+        return Path.Join(
             sourceDirectory,
             ".ass-subsetter-restore-"
                 + batchId.ToString("D20", CultureInfo.InvariantCulture)
@@ -1872,7 +1865,7 @@ public sealed class FontQuarantineManager
     }
 
     private string BatchDirectory(long batchId)
-        => Path.Combine(_quarantineRoot, batchId.ToString("D20", CultureInfo.InvariantCulture));
+        => Path.Join(_quarantineRoot, batchId.ToString("D20", CultureInfo.InvariantCulture));
 
     /// <summary>
     ///     Reuses a file's hash within one run while its length, modification time, identity and link count are unchanged,
