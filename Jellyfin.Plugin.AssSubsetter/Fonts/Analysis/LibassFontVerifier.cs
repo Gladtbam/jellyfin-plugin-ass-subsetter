@@ -15,6 +15,10 @@ internal static class LibassFontVerifier
 {
     // Letters only, so the name survives every name-table encoding and libass's name normalisation.
     private const string ProbeFamily = "AssSubsetterQualityProbe";
+    private const uint NameTag = 0x6E616D65; // 'name'
+    private const uint TrueTypeScaler = 0x00010000;
+    private const uint AppleTrueTypeScaler = 0x74727565; // 'true'
+    private const uint OpenTypeCffScaler = 0x4F54544F; // 'OTTO'
 
     private static readonly Lazy<bool> _available = new(CheckAvailability);
     private static readonly Lazy<string?> _version = new(ReadVersion);
@@ -135,10 +139,24 @@ internal static class LibassFontVerifier
             return null;
         }
 
+        // The renamer handles TrueType and CFF outlines only, and needs a name table to rename.
         var face = container.Faces[faceIndex];
+        if (face.ScalerType is not (TrueTypeScaler or AppleTrueTypeScaler or OpenTypeCffScaler)
+            || !face.Tables.TryGetValue(NameTag, out var nameTable))
+        {
+            return null;
+        }
+
+        // Rename first and lay the renamed name table out in place of the face's own, so the face is copied once.
+        var renamedName = FontNameRewriter.BuildRenamedNameTable(nameTable.Data.Span, ProbeFamily, null);
+        if (renamedName is null)
+        {
+            return null;
+        }
+
         var tables = face.Tables.Values.OrderBy(table => table.Tag).ToArray();
         var offset = Align4(12 + (tables.Length * 16));
-        var length = tables.Aggregate((long)offset, (total, table) => total + Align4(table.Length));
+        var length = tables.Aggregate((long)offset, (total, table) => total + Align4(table.Tag == NameTag ? renamedName.Length : table.Length));
         if (length > int.MaxValue)
         {
             return null;
@@ -161,15 +179,17 @@ internal static class LibassFontVerifier
         for (var index = 0; index < tables.Length; index++)
         {
             var record = 12 + (index * 16);
+            var tableData = tables[index].Tag == NameTag ? new ReadOnlyMemory<byte>(renamedName) : tables[index].Data;
             BinaryPrimitives.WriteUInt32BigEndian(font.AsSpan(record, 4), tables[index].Tag);
-            BinaryPrimitives.WriteUInt32BigEndian(font.AsSpan(record + 4, 4), tables[index].Checksum);
             BinaryPrimitives.WriteUInt32BigEndian(font.AsSpan(record + 8, 4), (uint)offset);
-            BinaryPrimitives.WriteUInt32BigEndian(font.AsSpan(record + 12, 4), (uint)tables[index].Length);
-            tables[index].Data.Span.CopyTo(font.AsSpan(offset));
-            offset = Align4(offset + tables[index].Length);
+            BinaryPrimitives.WriteUInt32BigEndian(font.AsSpan(record + 12, 4), (uint)tableData.Length);
+            tableData.Span.CopyTo(font.AsSpan(offset));
+            offset = Align4(offset + tableData.Length);
         }
 
-        return FontNameRewriter.RenameFontFamily(font, ProbeFamily);
+        // Fills in every table checksum, which the loop leaves at zero, and head.checksumAdjustment.
+        FontNameRewriter.UpdateChecksums(font, (ushort)tables.Length);
+        return font;
     }
 
     private static int Align4(int value) => (value + 3) & ~3;

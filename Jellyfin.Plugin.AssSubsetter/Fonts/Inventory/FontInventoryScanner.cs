@@ -1,5 +1,4 @@
 using System;
-using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -24,7 +23,6 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 public sealed class FontInventoryScanner : IDisposable
 {
     private const string PublicationInputsChanged = "Font files or analysis inputs changed during analysis; scan again.";
-    private const int MaximumFileHashBufferSize = 512 * 1024;
     private const string InventoryScanPhase = "inventory-scan";
 
     // Unchanged files are split into this many groups, and each day's scan reads one group in full, so the content of
@@ -547,7 +545,7 @@ public sealed class FontInventoryScanner : IDisposable
                 verified = true;
                 try
                 {
-                    streamedHash = await ReadHashAsync(handle, size, cancellationToken).ConfigureAwait(false);
+                    streamedHash = await FontFileContent.ReadHashAsync(handle, size, cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                 {
@@ -570,7 +568,7 @@ public sealed class FontInventoryScanner : IDisposable
             byte[]? data;
             try
             {
-                data = await ReadAllAsync(handle, (int)size, cancellationToken).ConfigureAwait(false);
+                data = await FontFileContent.ReadAllAsync(handle, (int)size, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -686,48 +684,6 @@ public sealed class FontInventoryScanner : IDisposable
         {
             return (0, DateTimeOffset.MinValue);
         }
-    }
-
-    private static async Task<byte[]> ReadHashAsync(SafeFileHandle handle, long size, CancellationToken cancellationToken)
-    {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var bufferSize = (int)Math.Clamp(size, 16 * 1024, MaximumFileHashBufferSize);
-        var buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
-        try
-        {
-            long offset = 0;
-            int read;
-            while ((read = await RandomAccess.ReadAsync(handle, buffer.AsMemory(0, bufferSize), offset, cancellationToken).ConfigureAwait(false)) != 0)
-            {
-                hash.AppendData(buffer.AsSpan(0, read));
-                offset += read;
-            }
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer);
-        }
-
-        return hash.GetHashAndReset();
-    }
-
-    // Returns null when the file ends before its length, which means it changed while being read.
-    private static async Task<byte[]?> ReadAllAsync(SafeFileHandle handle, int size, CancellationToken cancellationToken)
-    {
-        var data = GC.AllocateUninitializedArray<byte>(size);
-        var offset = 0;
-        while (offset < size)
-        {
-            var read = await RandomAccess.ReadAsync(handle, data.AsMemory(offset), offset, cancellationToken).ConfigureAwait(false);
-            if (read == 0)
-            {
-                return null;
-            }
-
-            offset += read;
-        }
-
-        return data;
     }
 
     private void EnsureObservationStable(ObservedFile observed, SafeFileHandle handle, long size, DateTimeOffset modified)

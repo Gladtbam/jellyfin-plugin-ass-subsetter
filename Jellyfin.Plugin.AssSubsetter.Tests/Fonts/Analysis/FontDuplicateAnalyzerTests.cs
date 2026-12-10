@@ -242,6 +242,26 @@ public sealed class FontDuplicateAnalyzerTests
     }
 
     [Fact]
+    public async Task AnalyzeAsync_ShouldReleaseTheSourceWhenTheAnalysisEndsOrFails()
+    {
+        var first = Evidence(1, 10, "first.ttf", 100);
+        var second = Evidence(2, 20, "second.ttf", 100);
+        FontAnalysisSnapshot deep = new(
+            [first, second],
+            new DirectoryPolicySnapshot([RetentionFile(10, "first.ttf", 100, 1), RetentionFile(20, "second.ttf", 100, 2)]));
+        var source = new LazyEvidenceSource(Lightweight(deep), deep);
+        var analyzer = new FontDuplicateAnalyzer(source, new FontRelationshipClassifier(), new FontRetentionSelector(), TimeProvider.System);
+
+        await analyzer.AnalyzeAsync(42, null, TestContext.Current.CancellationToken);
+        Assert.Equal([42L], source.Released);
+
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => analyzer.AnalyzeAsync(43, null, cancelled.Token));
+        Assert.Equal([42L, 43L], source.Released);
+    }
+
+    [Fact]
     public async Task AnalyzeAsync_ShouldLoadSmallDisconnectedCandidateGroupsTogether()
     {
         var first = Evidence(1, 10, "first.ttf", 100);
@@ -497,6 +517,10 @@ public sealed class FontDuplicateAnalyzerTests
         public List<IReadOnlyList<long>> LoadCalls { get; } = [];
 
         public IReadOnlySet<long> RequiredGlyphFaceIds { get; private set; } = new HashSet<long>();
+
+        public List<long> Released { get; } = [];
+
+        void IFontAnalysisEvidenceSource.Release(long generationId) => Released.Add(generationId);
 
         public Task<FontAnalysisSnapshot> LoadAsync(long generationId, CancellationToken cancellationToken)
         {

@@ -26,6 +26,25 @@ public sealed class NativeFontFileSystemTests : IDisposable
     }
 
     [Fact]
+    public void DropCachedPages_ShouldAdviseTheKernelOnlyOn64BitLinux()
+    {
+        var file = Path.Join(_root, "font.ttf");
+        File.WriteAllBytes(file, new byte[64 * 1024]);
+        var handle = File.OpenHandle(file);
+        try
+        {
+            Assert.Equal(OperatingSystem.IsLinux() && Environment.Is64BitProcess, NativeFontFileSystem.DropCachedPages(handle));
+        }
+        finally
+        {
+            handle.Dispose();
+        }
+
+        Assert.False(NativeFontFileSystem.DropCachedPages(handle));
+        Assert.Equal([.. new byte[64 * 1024]], File.ReadAllBytes(file));
+    }
+
+    [Fact]
     public void CreateSingleDirectory_ShouldReportCreatedExistingAndFailed()
     {
         var path = Path.Join(_root, "新目录");

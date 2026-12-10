@@ -590,6 +590,35 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
         }
     }
     [Fact]
+    public async Task Release_ShouldDropTheInventorySnapshotOfThatGenerationOnly()
+    {
+        var root = Path.Join(Path.GetTempPath(), "ass-inventory-release-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var file = await WriteDataAsync(root, "font.ttf", GeneratedAnalysisFont.Create());
+            var repository = new InMemoryFontRepository();
+            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            await repository.WriteInventoryAsync(generation, [file with { GenerationId = generation }], TestContext.Current.CancellationToken);
+            var source = new PhysicalFontAnalysisEvidenceSource(repository);
+            IFontAnalysisEvidenceSource analysisSource = source;
+
+            await source.LoadAsync(generation, TestContext.Current.CancellationToken);
+            analysisSource.Release(generation + 1);
+            await source.LoadFilesAsync(generation, [file.Id], TestContext.Current.CancellationToken);
+            Assert.Equal(1, repository.InventoryLoadCallCount);
+
+            analysisSource.Release(generation);
+            await source.LoadFilesAsync(generation, [file.Id], TestContext.Current.CancellationToken);
+            Assert.Equal(2, repository.InventoryLoadCallCount);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task LoadFiles_ShouldReadCachedEvidenceForEveryFileInOneBatchQuery()
     {
         var token = TestContext.Current.CancellationToken;

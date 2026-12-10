@@ -111,9 +111,25 @@ public static class FontNameRewriter
             return null;
         }
 
+        var newNameTable = BuildRenamedNameTable(fontData.AsSpan(nameTableOffset, nameTableLength), newFamilyName, typographicFamilyName);
+        if (newNameTable is null)
+        {
+            return null;
+        }
+
+        // Now rebuild the entire font with the new name table
+        return RebuildFontWithNewNameTable(fontData, nameTableDirEntryOffset, nameTableOffset, nameTableLength, newNameTable, numTables);
+    }
+
+    /// <summary>Builds the name table <see cref="RenameFontFamily(byte[], string, string?)"/> writes in place of a font's own.</summary>
+    /// <param name="nameSpan">The font's name table.</param>
+    /// <param name="newFamilyName">The new family name to set.</param>
+    /// <param name="typographicFamilyName">The typographic family to write, or <see langword="null"/> to give it the new family name as well.</param>
+    /// <returns>The renamed name table, or <see langword="null"/> when the font's own is truncated.</returns>
+    internal static byte[]? BuildRenamedNameTable(ReadOnlySpan<byte> nameSpan, string newFamilyName, string? typographicFamilyName)
+    {
         // Parse the 'name' table
         // format (2) | count (2) | stringOffset (2) | nameRecords[count] (12 each)
-        var nameSpan = fontData.AsSpan(nameTableOffset, nameTableLength);
         if (nameSpan.Length < 6)
         {
             return null;
@@ -200,8 +216,7 @@ public static class FontNameRewriter
         // String storage
         newStringData.CopyTo(0, newNameTable, newStorageOffset, newStringData.Count);
 
-        // Now rebuild the entire font with the new name table
-        return RebuildFontWithNewNameTable(fontData, nameTableDirEntryOffset, nameTableOffset, nameTableLength, newNameTable, numTables);
+        return newNameTable;
     }
 
     /// <summary>
@@ -326,7 +341,9 @@ public static class FontNameRewriter
     ///     Recomputes every table checksum and head.checksumAdjustment, which the OpenType specification requires after
     ///     any table changes and which Windows' font loader checks for some fonts.
     /// </summary>
-    private static void UpdateChecksums(byte[] font, ushort numTables)
+    /// <param name="font">A single-face SFNT font, changed in place.</param>
+    /// <param name="numTables">The number of tables in its directory.</param>
+    internal static void UpdateChecksums(byte[] font, ushort numTables)
     {
         var headOffset = -1;
         for (var i = 0; i < numTables; i++)

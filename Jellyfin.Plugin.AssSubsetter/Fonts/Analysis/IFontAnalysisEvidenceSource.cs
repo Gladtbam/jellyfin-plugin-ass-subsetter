@@ -11,4 +11,10 @@ public interface IFontAnalysisEvidenceSource
     /// <param name="cancellationToken">A token that cancels evidence loading.</param>
     /// <returns>The immutable analysis snapshot.</returns>
     Task<FontAnalysisSnapshot> LoadAsync(long generationId, CancellationToken cancellationToken);
+
+    /// <summary>Releases what the source kept for an analysis of the generation, once that analysis has ended.</summary>
+    /// <param name="generationId">The inventory generation the analysis read.</param>
+    internal void Release(long generationId)
+    {
+    }
 }

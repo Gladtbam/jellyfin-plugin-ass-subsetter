@@ -36,10 +36,11 @@ internal static class FontGlyphCanonicalizer
                 return false;
             }
 
-            using var outlineStream = new MemoryStream();
-            using var hintStream = new MemoryStream();
-            using var outlineWriter = new BinaryWriter(outlineStream);
-            using var hintWriter = new BinaryWriter(hintStream);
+            // Every glyph is parsed before anything is copied, so each output is allocated once at its final length.
+            // Grown in a stream and then copied out, a large CJK Face made several times its glyf table in garbage.
+            var glyphs = new GlyphLayout[count];
+            long outlineLength = 0;
+            long hintLength = 0;
             for (var index = 0; index < count; index++)
             {
                 var start = Offset(loca.Data.Span, index, entrySize);
@@ -52,21 +53,21 @@ internal static class FontGlyphCanonicalizer
 
                 try
                 {
-                    CanonicalGlyph(glyf.Data.Span[start..end], count, out var outline, out var hint);
-                    outlineWriter.Write(outline.Length);
-                    outlineWriter.Write(outline);
-                    hintWriter.Write(hint.Length);
-                    hintWriter.Write(hint);
+                    glyphs[index] = MeasureGlyph(glyf.Data.Span[start..end], start, count);
                 }
                 catch (InvalidDataException exception)
                 {
                     error = $"Glyph {index}: {exception.Message}";
                     return false;
                 }
+
+                outlineLength += sizeof(int) + glyphs[index].OutlineLength;
+                hintLength += sizeof(int) + glyphs[index].HintLength;
             }
 
-            outlines = outlineStream.ToArray();
-            instructions = hintStream.ToArray();
+            outlines = new byte[checked((int)outlineLength)];
+            instructions = new byte[checked((int)hintLength)];
+            WriteGlyphs(glyf.Data.Span, glyphs, outlines, instructions);
             return true;
         }
         catch (Exception exception) when (exception is InvalidDataException or ArgumentOutOfRangeException or OverflowException)
@@ -76,20 +77,42 @@ internal static class FontGlyphCanonicalizer
         }
     }
 
-    private static void CanonicalGlyph(ReadOnlySpan<byte> data, int glyphCount, out byte[] outline, out byte[] hint)
+    // Each glyph is written as its little-endian length and bytes, in the outline and in the instruction output alike.
+    private static void WriteGlyphs(ReadOnlySpan<byte> glyf, GlyphLayout[] glyphs, Span<byte> outlines, Span<byte> instructions)
     {
-        outline = [];
-        hint = [];
+        foreach (var glyph in glyphs)
+        {
+            var data = glyf[glyph.Start..];
+            BinaryPrimitives.WriteInt32LittleEndian(outlines, glyph.OutlineLength);
+            outlines = outlines[sizeof(int)..];
+            data[..glyph.HeadLength].CopyTo(outlines);
+            if (glyph.IsComposite)
+            {
+                ClearInstructionFlags(outlines[..glyph.HeadLength]);
+            }
+
+            data.Slice(glyph.TailStart, glyph.TailLength).CopyTo(outlines[glyph.HeadLength..]);
+            outlines = outlines[glyph.OutlineLength..];
+            BinaryPrimitives.WriteInt32LittleEndian(instructions, glyph.HintLength);
+            instructions = instructions[sizeof(int)..];
+            data.Slice(glyph.HintStart, glyph.HintLength).CopyTo(instructions);
+            instructions = instructions[glyph.HintLength..];
+        }
+    }
+
+    // A simple glyph's outline is its bytes without the instruction length and instructions; a composite glyph's is
+    // its component records with the flag that announces instructions cleared.
+    private static GlyphLayout MeasureGlyph(ReadOnlySpan<byte> data, int start, int glyphCount)
+    {
         if (data.IsEmpty)
         {
-            return;
+            return new GlyphLayout(start, 0, 0, 0, 0, 0, false);
         }
 
         Require(data, 0, 10);
         var contours = BinaryPrimitives.ReadInt16BigEndian(data);
         var cursor = 10;
-        int hintOffset;
-        int hintLength;
+        GlyphLayout layout;
         if (contours >= 0)
         {
             var points = 0;
@@ -105,12 +128,12 @@ internal static class FontGlyphCanonicalizer
                 cursor += 2;
             }
 
-            hintOffset = cursor;
-            hintLength = data.Length == cursor && contours == 0 ? 0 : Read16(data, cursor);
+            var hintOffset = cursor;
+            var hintLength = data.Length == cursor && contours == 0 ? 0 : Read16(data, cursor);
             var hintFieldLength = data.Length == cursor && contours == 0 ? 0 : 2;
             cursor += hintFieldLength;
             Require(data, cursor, hintLength);
-            hint = [.. data.Slice(cursor, hintLength)];
+            var hintStart = cursor;
             cursor += hintLength;
             var coordinateBytes = 0;
             for (var point = 0; point < points;)
@@ -135,9 +158,7 @@ internal static class FontGlyphCanonicalizer
 
             Require(data, cursor, coordinateBytes);
             cursor += coordinateBytes;
-            outline = new byte[cursor - hintFieldLength - hintLength];
-            data[..hintOffset].CopyTo(outline);
-            data.Slice(hintOffset + hintFieldLength + hintLength, cursor - hintOffset - hintFieldLength - hintLength).CopyTo(outline.AsSpan(hintOffset));
+            layout = new GlyphLayout(start, hintOffset, hintStart + hintLength, cursor - hintStart - hintLength, hintStart, hintLength, false);
         }
         else
         {
@@ -166,31 +187,41 @@ internal static class FontGlyphCanonicalizer
             }
             while ((flags & 0x20) != 0);
 
-            outline = [.. data[..cursor]];
-            var component = 10;
-            do
-            {
-                flags = Read16(outline, component);
-                BinaryPrimitives.WriteUInt16BigEndian(outline.AsSpan(component, 2), (ushort)(flags & ~0x100));
-                component += 4 + ((flags & 1) != 0 ? 4 : 2);
-                component += (flags & 8) != 0 ? 2 : (flags & 0x40) != 0 ? 4 : (flags & 0x80) != 0 ? 8 : 0;
-            }
-            while ((flags & 0x20) != 0);
-
+            var componentsLength = cursor;
+            var hintStart = 0;
+            var hintLength = 0;
             if (hasInstructions)
             {
                 hintLength = Read16(data, cursor);
                 cursor += 2;
                 Require(data, cursor, hintLength);
-                hint = [.. data.Slice(cursor, hintLength)];
+                hintStart = cursor;
                 cursor += hintLength;
             }
+
+            layout = new GlyphLayout(start, componentsLength, componentsLength, 0, hintStart, hintLength, true);
         }
 
         if (data[cursor..].IndexOfAnyExcept((byte)0) >= 0)
         {
             throw new InvalidDataException("Nonzero unparsed glyph bytes.");
         }
+
+        return layout;
+    }
+
+    private static void ClearInstructionFlags(Span<byte> components)
+    {
+        var component = 10;
+        ushort flags;
+        do
+        {
+            flags = Read16(components, component);
+            BinaryPrimitives.WriteUInt16BigEndian(components.Slice(component, 2), (ushort)(flags & ~0x100));
+            component += 4 + ((flags & 1) != 0 ? 4 : 2);
+            component += (flags & 8) != 0 ? 2 : (flags & 0x40) != 0 ? 4 : (flags & 0x80) != 0 ? 8 : 0;
+        }
+        while ((flags & 0x20) != 0);
     }
 
     private static int Offset(ReadOnlySpan<byte> data, int index, int size)
@@ -208,5 +239,18 @@ internal static class FontGlyphCanonicalizer
         {
             throw new InvalidDataException("Truncated glyph field.");
         }
+    }
+
+    /// <summary>Where one glyph's canonical outline and instructions lie in the glyf table.</summary>
+    /// <param name="Start">The glyph's offset in the glyf table.</param>
+    /// <param name="HeadLength">The length of the outline's first part, from the glyph's start.</param>
+    /// <param name="TailStart">Where the outline's second part starts, from the glyph's start.</param>
+    /// <param name="TailLength">The length of the outline's second part.</param>
+    /// <param name="HintStart">Where the instructions start, from the glyph's start.</param>
+    /// <param name="HintLength">The length of the instructions.</param>
+    /// <param name="IsComposite">Whether the outline holds component records, whose instruction flags are cleared.</param>
+    private readonly record struct GlyphLayout(int Start, int HeadLength, int TailStart, int TailLength, int HintStart, int HintLength, bool IsComposite)
+    {
+        public int OutlineLength => HeadLength + TailLength;
     }
 }

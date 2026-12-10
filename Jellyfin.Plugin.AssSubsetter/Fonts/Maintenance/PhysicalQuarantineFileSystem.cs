@@ -118,6 +118,7 @@ public sealed class PhysicalQuarantineFileSystem : IQuarantineFileSystem
             FileOptions.Asynchronous | FileOptions.SequentialScan);
         await using var streamScope = stream.ConfigureAwait(false);
         var digest = await SHA256.HashDataAsync(stream, cancellationToken).ConfigureAwait(false);
+        NativeFontFileSystem.DropCachedPages(stream.SafeFileHandle);
         info.Refresh();
         if (!info.Exists || info.Length != size || info.LastWriteTimeUtc != modifiedUtc.UtcDateTime
             || !string.Equals(physicalIdentity, _identity.GetIdentity(path), StringComparison.Ordinal)
@@ -181,6 +182,10 @@ public sealed class PhysicalQuarantineFileSystem : IQuarantineFileSystem
         await source.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
         await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
         RandomAccess.FlushToDisk(destination.SafeFileHandle);
+
+        // Flushed to disk, the copy's pages are clean, so both files leave the page cache, as a scan's reads do.
+        NativeFontFileSystem.DropCachedPages(source.SafeFileHandle);
+        NativeFontFileSystem.DropCachedPages(destination.SafeFileHandle);
     }
 
     /// <summary>Atomically moves a file without overwriting an occupied destination.</summary>

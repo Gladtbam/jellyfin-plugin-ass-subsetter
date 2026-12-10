@@ -81,7 +81,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
             var configFactory = provider.GetRequiredService<Func<PluginConfiguration>>();
             return new PhysicalFontAnalysisEvidenceSource(
                 provider.GetRequiredService<IFontRepository>(),
-                File.ReadAllBytesAsync,
+                FontFileContent.ReadAllBytesAsync,
                 inspectionConcurrency: () => configFactory().FontDeepAnalysisConcurrency);
         });
         serviceCollection.AddSingleton<FontRelationshipClassifier>();

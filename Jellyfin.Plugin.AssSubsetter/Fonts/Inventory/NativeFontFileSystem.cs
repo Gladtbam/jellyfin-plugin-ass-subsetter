@@ -16,6 +16,9 @@ internal static class NativeFontFileSystem
     private const uint LinuxRenameNoReplace = 1;
     private const uint MacRenameExclusive = 4;
 
+    // POSIX_FADV_DONTNEED on Linux.
+    private const int LinuxAdviseDontNeed = 4;
+
     // CreateFileW: FILE_READ_ATTRIBUTES, OPEN_EXISTING, and FILE_FLAG_BACKUP_SEMANTICS, which also opens directories.
     private const uint WindowsReadAttributes = 0x80;
     private const uint WindowsOpenExisting = 3;
@@ -253,6 +256,43 @@ internal static class NativeFontFileSystem
         _ => false,
     };
 
+    /// <summary>
+    /// Asks Linux to drop the cached pages of a file that was just read through once. The page cache a read fills is
+    /// charged to the reader's cgroup, so reading a whole font library would count every byte read against the Jellyfin
+    /// service, up to most of the machine's memory, and push other files out of the cache. Pages another process has
+    /// mapped, or that are dirty, stay. Elsewhere, and in a 32-bit process, whose off_t may be 32 bits, nothing happens.
+    /// </summary>
+    /// <param name="handle">An open handle to the file.</param>
+    /// <returns>Whether the kernel accepted the advice.</returns>
+    internal static bool DropCachedPages(SafeFileHandle handle)
+    {
+        ArgumentNullException.ThrowIfNull(handle);
+        if (!OperatingSystem.IsLinux() || !Environment.Is64BitProcess || handle.IsInvalid || handle.IsClosed)
+        {
+            return false;
+        }
+
+        var added = false;
+        try
+        {
+            handle.DangerousAddRef(ref added);
+
+            // posix_fadvise returns the error number instead of setting errno; a length of zero means to the end of the file.
+            return PosixFadvise((int)handle.DangerousGetHandle(), 0, 0, LinuxAdviseDontNeed) == 0;
+        }
+        catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException or ObjectDisposedException)
+        {
+            return false;
+        }
+        finally
+        {
+            if (added)
+            {
+                handle.DangerousRelease();
+            }
+        }
+    }
+
     // Intel macOS keeps the legacy 32-bit-inode struct behind plain "stat"; the 144-byte layout is "stat$INODE64".
     // Apple silicon only has the 64-bit-inode layout, exported as plain "stat".
     internal static int MacStat(string path, out MacStatBuffer buffer)
@@ -264,6 +304,9 @@ internal static class NativeFontFileSystem
 
     private static SafeFileHandle OpenWindowsAttributes(string path)
         => CreateFile(WindowsPath(path), WindowsReadAttributes, FileShare.ReadWrite | FileShare.Delete, nint.Zero, WindowsOpenExisting, WindowsBackupSemantics, nint.Zero);
+
+    [DllImport("libc", EntryPoint = "posix_fadvise")]
+    private static extern int PosixFadvise(int fileDescriptor, long offset, long length, int advice);
 
     [DllImport("libc", EntryPoint = "link", SetLastError = true)]
     private static extern int Link([MarshalAs(UnmanagedType.LPUTF8Str)] string source, [MarshalAs(UnmanagedType.LPUTF8Str)] string destination);

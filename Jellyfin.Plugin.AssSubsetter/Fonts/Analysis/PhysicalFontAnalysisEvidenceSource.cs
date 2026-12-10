@@ -49,7 +49,7 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
     /// <summary>Initializes a new instance of the <see cref="PhysicalFontAnalysisEvidenceSource"/> class.</summary>
     /// <param name="repository">The durable staged and published font inventory.</param>
     public PhysicalFontAnalysisEvidenceSource(IFontAnalysisEvidenceRepository repository)
-        : this(repository, File.ReadAllBytesAsync)
+        : this(repository, FontFileContent.ReadAllBytesAsync)
     {
     }
 
@@ -107,6 +107,17 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
         }
 
         return new FontAnalysisSnapshot(faces, new DirectoryPolicySnapshot(retentionFiles));
+    }
+
+    /// <summary>Drops the inventory an analysis of the generation kept, with what that analysis learned about it.</summary>
+    /// <param name="generationId">The inventory generation the analysis read.</param>
+    void IFontAnalysisEvidenceSource.Release(long generationId)
+    {
+        var snapshot = Volatile.Read(ref _inventorySnapshot);
+        if (snapshot?.GenerationId == generationId)
+        {
+            Interlocked.CompareExchange(ref _inventorySnapshot, null, snapshot);
+        }
     }
 
     /// <summary>Loads complete comparison evidence only for selected candidate physical files, reusing verified cache entries.</summary>
@@ -406,6 +417,10 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
             var sourceFaces = container.Faces.ToDictionary(face => face.FaceIndex);
             var analysisFaces = new List<FontFaceEvidence>(file.Faces.Count);
             var retentionFaces = new List<FontRetentionFace>(file.Faces.Count);
+
+            // Skia reads every Face of the file from one view of the bytes already in memory, as the inventory scan
+            // does, instead of from a native copy of the whole file made for each Face.
+            using var skiaData = SkiaFaceLoader.Wrap(data);
             foreach (var record in file.Faces)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -436,8 +451,9 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
                 var copy = SubsetSource.For(sourceFace)?.Data;
                 var (checkedData, checkedFace) = copy is null ? (data, sourceFace) : (copy, OpenTypeFontReader.Read(copy).Faces[0]);
                 var includeFingerprints = glyphIndexes?.Contains(record.FaceIndex) != false;
+                using var copySkiaData = copy is null ? null : SkiaFaceLoader.Wrap(copy);
                 var mapping = ValidateMappings(
-                    checkedData,
+                    copySkiaData ?? skiaData,
                     checkedFace,
                     inspected,
                     includeFingerprints,
@@ -554,7 +570,7 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
     }
 
     private static MappingEvidence? ValidateMappings(
-        byte[] data,
+        SKData data,
         OpenTypeFace face,
         InspectedFontFace inspected,
         bool includeFingerprints,

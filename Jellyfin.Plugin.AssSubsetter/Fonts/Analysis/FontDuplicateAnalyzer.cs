@@ -49,6 +49,20 @@ public sealed class FontDuplicateAnalyzer
     public async Task<AnalysisBatch> AnalyzeAsync(long generationId, IProgress<double>? progress, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(generationId);
+        try
+        {
+            return await AnalyzeCoreAsync(generationId, progress, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            // The source keeps the generation's inventory while deep loads read from it. It lives as long as Jellyfin
+            // does, so without this the whole inventory would stay in memory until the next analysis.
+            _evidenceSource.Release(generationId);
+        }
+    }
+
+    private async Task<AnalysisBatch> AnalyzeCoreAsync(long generationId, IProgress<double>? progress, CancellationToken cancellationToken)
+    {
         progress?.Report(0);
         var startedUtc = _timeProvider.GetUtcNow();
         var snapshot = await _evidenceSource.LoadAsync(generationId, cancellationToken).ConfigureAwait(false);
