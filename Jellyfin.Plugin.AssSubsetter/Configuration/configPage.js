@@ -56,13 +56,23 @@ var i18nStrings = {
         fontQuarantineTab: '隔离区',
         fontRenameTab: '文件名重命名',
         fontDatabaseTab: '数据库健康',
-        overviewIntro: '查看已发布字体、最新分析结果、数据库健康和近期处理耗时。',
+        overviewIntro: '汇总字体库存和最新一次分析的结果。分析完成后，到“分析报告”中查看并隔离重复字体。',
         overviewScanChanges: '上次扫描变更原因',
         overviewAnalysisValidity: '分析结论有效性',
         analysisCurrent: '分析有效',
         analysisStale: '分析已过期',
-        renameIntro: '核对当前文件的源路径、目标路径和证据，选择待处理项执行。',
-        databaseIntro: '查看数据库状态和近期字体处理耗时。',
+        renameIntro: '核对每个文件的原文件名和目标文件名。点击卡片选中后执行重命名；已重命名的文件可以回滚。',
+        subtitleSettingsSection: '字幕处理',
+        fontDirectorySection: '字体目录',
+        technicalDetails: '技术详情：发布规则、数据库与处理耗时',
+        filterPanel: '筛选',
+        filterPanelActive: '筛选 · 已启用 {0} 项',
+        selectPage: '全选本页',
+        deselectPage: '取消全选本页',
+        selectedItemsStatus: '已选 {0} 项',
+        quarantineExpired: '已到期，可清除',
+        renameTargetMissing: '没有目标文件名',
+        directoryLabel: '目录',
         analyzeFonts: '分析字体',
         exportReport: '导出报告',
         analysisBatch: '分析批次',
@@ -101,7 +111,7 @@ var i18nStrings = {
         renameCandidatesGenerated: '上次生成：{0}',
         renameCandidatesNeedAnalysis: '请先完成字体扫描与分析',
         renameFailedFilter: '失败', renameRenamedFilter: '已重命名', renameRolledbackFilter: '已回滚',
-        publicationHelp: '仅扫描完整成功且文件、目录策略或分析证据版本发生变化，才发布新代次和新分析批次；无变化沿用当前值，失败或取消不发布。重命名不发布计划批次。',
+        publicationHelp: '只有完整成功的扫描，且文件、目录设置或分析证据版本有变化时，才发布新的库存代次和分析批次；没有变化时沿用当前结果，失败或取消的扫描不发布。',
         staleReasonLabels: { 'files-changed': '文件已变化', 'analysis-incomplete': '分析未完成', 'generation-superseded': '源代次已被替代', 'analysis-superseded': '分析批次已被替代', 'directory-policy-changed': '目录策略已变化', 'evidence-version-changed': '分析证据版本已变化', 'initial-scan': '首次扫描' },
         lastScanChanged: '上次扫描：发布新代次和分析', lastScanUnchanged: '上次扫描：无变化，沿用代次和分析',
 
@@ -244,7 +254,7 @@ var i18nStrings = {
         overviewAnalysis: '最新分析批次',
         overviewCandidates: '候选对',
         overviewGroups: '重复组',
-        overviewBytes: '可回收字节',
+        overviewBytes: '可回收空间',
         overviewGeneration: '已发布代次',
         overviewEligible: '可隔离文件数',
         relationshipFilter: '关系',
@@ -265,7 +275,7 @@ var i18nStrings = {
         exportComplete: '分析批次 #{0} 的报告已导出。',
         confirmAllVerifiedFirst: '将准备隔离当前批次的全部已验证重复字体。是否继续查看最终确认？',
         confirmAllVerified: '最终确认：隔离分析批次 {batchId} 中 {itemCount} 个物理文件，共 {bytes} 字节。此操作将由计划任务执行。是否继续？',
-        confirmPurge: '确认请求清除所有已到期的字体隔离项？',
+        confirmPurge: '永久删除所有已到期（隔离满 30 天）的隔离副本？删除后无法恢复。',
         confirmRebuild: '确认请求重建字体派生数据？',
         relationshipLabels: {
             identicalFileHash: '文件哈希相同', strictFaceDuplicate: '字体面严格重复',
@@ -351,13 +361,23 @@ var i18nStrings = {
         fontQuarantineTab: 'Quarantine',
         fontRenameTab: 'Filename Renaming',
         fontDatabaseTab: 'Database Health',
-        overviewIntro: 'Published inventory, latest analysis, database health and recent processing times.',
+        overviewIntro: 'Summary of the font inventory and the latest analysis. After an analysis, review and quarantine duplicates under Analysis Reports.',
         overviewScanChanges: 'Last Scan Change Reasons',
         overviewAnalysisValidity: 'Analysis Validity',
         analysisCurrent: 'Analysis is current',
         analysisStale: 'Analysis is stale',
-        renameIntro: 'Review current source paths, targets and evidence before executing selected pending items.',
-        databaseIntro: 'Database state and recent font processing times.',
+        renameIntro: 'Check the current and target filename of each file. Click cards to select them, then rename; renamed files can be rolled back.',
+        subtitleSettingsSection: 'Subtitle Processing',
+        fontDirectorySection: 'Font Directories',
+        technicalDetails: 'Technical details: publication rules, database and processing times',
+        filterPanel: 'Filters',
+        filterPanelActive: 'Filters · {0} active',
+        selectPage: 'Select page',
+        deselectPage: 'Deselect page',
+        selectedItemsStatus: '{0} selected',
+        quarantineExpired: 'Expired; can be purged',
+        renameTargetMissing: 'No target filename',
+        directoryLabel: 'Directory',
         analyzeFonts: 'Analyze Fonts',
         exportReport: 'Export Report',
         analysisBatch: 'Analysis Batch',
@@ -396,7 +416,7 @@ var i18nStrings = {
         renameCandidatesGenerated: 'Last generated: {0}',
         renameCandidatesNeedAnalysis: 'Complete a font scan and analysis first',
         renameFailedFilter: 'Failed', renameRenamedFilter: 'Renamed', renameRolledbackFilter: 'Rolled back',
-        publicationHelp: 'A complete successful scan publishes a generation and analysis only when files, directory policy or evidence version change. Unchanged scans reuse both; failed or cancelled scans publish neither. Renaming publishes no plan batches.',
+        publicationHelp: 'Only a complete, successful scan that finds changed files, directory settings or evidence version publishes a new inventory generation and analysis batch. Otherwise the current results stay; failed or cancelled scans publish nothing.',
         staleReasonLabels: { 'files-changed': 'Files changed', 'analysis-incomplete': 'Analysis incomplete', 'generation-superseded': 'Source generation superseded', 'analysis-superseded': 'Analysis superseded', 'directory-policy-changed': 'Directory policy changed', 'evidence-version-changed': 'Evidence version changed', 'initial-scan': 'Initial scan' },
         lastScanChanged: 'Last scan: new generation and analysis published', lastScanUnchanged: 'Last scan: unchanged, generation and analysis reused',
 
@@ -539,7 +559,7 @@ var i18nStrings = {
         overviewAnalysis: 'Latest Analysis Batch',
         overviewCandidates: 'Candidate Pairs',
         overviewGroups: 'Duplicate Groups',
-        overviewBytes: 'Reclaimable Bytes',
+        overviewBytes: 'Reclaimable Space',
         overviewGeneration: 'Published Generation',
         overviewEligible: 'Eligible Quarantine Files',
         relationshipFilter: 'Relationship',
@@ -560,7 +580,7 @@ var i18nStrings = {
         exportComplete: 'The report for analysis batch #{0} was exported.',
         confirmAllVerifiedFirst: 'This will prepare every verified duplicate in the current batch for quarantine. Continue to final confirmation?',
         confirmAllVerified: 'Final confirmation: quarantine {itemCount} physical files from analysis batch {batchId}, totalling {bytes} bytes. The scheduled task will execute this operation. Continue?',
-        confirmPurge: 'Request purge of all expired font quarantine items?',
+        confirmPurge: 'Permanently delete every quarantine copy that has expired (quarantined for 30 days)? This cannot be undone.',
         confirmRebuild: 'Request a rebuild of font derived data?',
         relationshipLabels: {
             identicalFileHash: 'Identical file hash', strictFaceDuplicate: 'Strict face duplicate',
@@ -955,9 +975,10 @@ function createFontManagementPage(view) {
         return cell;
     }
 
-    function appendDefinition(list, label, value, wide) {
+    // A variant such as 'primary', 'status' or 'wide' adds the matching fontMetricCard-- class.
+    function appendDefinition(list, label, value, variant) {
         var card = document.createElement('div');
-        card.className = 'fontMetricCard' + (wide ? ' fontMetricCard--wide' : '');
+        card.className = 'fontMetricCard' + (variant ? ' fontMetricCard--' + variant : '');
         var term = document.createElement('dt');
         var description = document.createElement('dd');
         term.textContent = label;
@@ -1000,11 +1021,21 @@ function createFontManagementPage(view) {
         parent.appendChild(block);
     }
 
-    function appendBadge(parent, label, caution) {
+    function appendBadge(parent, label, caution, success) {
         var badge = document.createElement('span');
-        badge.className = 'fontBadge' + (caution ? ' fontBadge--caution' : '');
+        badge.className = 'fontBadge' + (caution ? ' fontBadge--caution' : success ? ' fontBadge--success' : '');
         badge.textContent = label;
         parent.appendChild(badge);
+    }
+
+    // Jellyfin's theme highlights the current tab by this class; aria-selected alone leaves every tab looking the same.
+    function setTabSelected(button, selected) {
+        button.setAttribute('aria-selected', selected ? 'true' : 'false');
+        var classes = String(button.className || '').split(/\s+/).filter(function (name) {
+            return name && name !== 'emby-tab-button-active';
+        });
+        if (selected) classes.push('emby-tab-button-active');
+        button.className = classes.join(' ');
     }
 
     function localizedValue(value, labels, numericNames) {
@@ -1515,21 +1546,36 @@ function createFontManagementPage(view) {
         return getFontJson('overview').then(function (overview) {
             var list = query('#FontOverviewValues');
             clearElement(list);
-            appendDefinition(list, strings.overviewFiles, formatNumber(overview.publishedFileCount));
-            appendDefinition(list, strings.overviewFaces, formatNumber(overview.publishedFaceCount));
-            appendDefinition(list, strings.overviewGeneration, overview.publishedGenerationId == null ? strings.notAvailable : overview.publishedGenerationId);
-            appendDefinition(list, strings.overviewAnalysis, overview.latestAnalysis ? overview.latestAnalysis.id : strings.notAvailable);
-            appendDefinition(list, strings.overviewCandidates, formatNumber(overview.latestAnalysis ? overview.latestAnalysis.candidateCount : 0));
-            appendDefinition(list, strings.overviewGroups, formatNumber(overview.latestAnalysis ? overview.latestAnalysis.groupCount : 0));
-            appendDefinition(list, strings.overviewEligible, formatNumber(overview.eligibleQuarantineCount));
-            appendDefinition(list, strings.overviewBytes, formatBytes(overview.reclaimableBytes));
-
-            if (overview.lastScan) {
-                appendDefinition(list, overview.lastScan.changed ? strings.lastScanChanged : strings.lastScanUnchanged, '#' + overview.lastScan.generationId + ' / #' + overview.lastScan.analysisBatchId);
-                var changeReasons = overview.lastScan.changeReasons || [];
-                if (changeReasons.length) appendDefinition(list, strings.overviewScanChanges, changeReasons.map(function (reason) { return strings.staleReasonLabels[reason] || reason; }).join(' · '), true);
+            // What can be cleaned up and whether the analysis still holds come first; inventory sizes next; the
+            // generation and batch numbers that identify the published results last.
+            var primary = appendMetricGroup(list, 'fontMetricGrid fontMetricGrid--primary');
+            var inventory = appendMetricGroup(list, 'fontMetricGrid fontMetricGrid--inventory');
+            var identifiers = appendMetricGroup(list, 'fontMetricGrid fontMetricGrid--minor');
+            appendDefinition(primary, strings.overviewEligible, formatNumber(overview.eligibleQuarantineCount), 'primary');
+            appendDefinition(primary, strings.overviewBytes, formatBytes(overview.reclaimableBytes), 'primary');
+            if (overview.latestAnalysis) {
+                var current = overview.latestAnalysis.isCurrent === true;
+                var validity = appendDefinition(primary, strings.overviewAnalysisValidity, '', 'status');
+                appendBadge(validity, current ? strings.analysisCurrent : strings.analysisStale, !current, current);
+                var validityReasons = analysisValidityReasons(overview.latestAnalysis);
+                if (validityReasons) {
+                    var note = document.createElement('span');
+                    note.className = 'fontMetricNote';
+                    note.textContent = validityReasons;
+                    validity.appendChild(note);
+                }
             }
-            if (overview.latestAnalysis) appendDefinition(list, strings.overviewAnalysisValidity, analysisValidityText(overview.latestAnalysis), true);
+            appendDefinition(inventory, strings.overviewFiles, formatNumber(overview.publishedFileCount));
+            appendDefinition(inventory, strings.overviewFaces, formatNumber(overview.publishedFaceCount));
+            appendDefinition(inventory, strings.overviewGroups, formatNumber(overview.latestAnalysis ? overview.latestAnalysis.groupCount : 0));
+            appendDefinition(inventory, strings.overviewCandidates, formatNumber(overview.latestAnalysis ? overview.latestAnalysis.candidateCount : 0));
+            appendDefinition(identifiers, strings.overviewGeneration, overview.publishedGenerationId == null ? strings.notAvailable : overview.publishedGenerationId);
+            appendDefinition(identifiers, strings.overviewAnalysis, overview.latestAnalysis ? overview.latestAnalysis.id : strings.notAvailable);
+            if (overview.lastScan) {
+                appendDefinition(identifiers, overview.lastScan.changed ? strings.lastScanChanged : strings.lastScanUnchanged, '#' + overview.lastScan.generationId + ' / #' + overview.lastScan.analysisBatchId);
+                var changeReasons = overview.lastScan.changeReasons || [];
+                if (changeReasons.length) appendDefinition(identifiers, strings.overviewScanChanges, changeReasons.map(function (reason) { return strings.staleReasonLabels[reason] || reason; }).join(' · '), 'wide');
+            }
             renderDatabase(overview.databaseHealth || {}, overview.phaseTimings || []);
             setAnalysisBatch(overview.latestAnalysis || null);
             setViewState('#FontOverviewState', 'ready', '');
@@ -1555,10 +1601,22 @@ function createFontManagementPage(view) {
 
     function analysisValidityText(batch) {
         var strings = currentStrings();
-        var parts = [batch.isCurrent === true ? strings.analysisCurrent : strings.analysisStale];
-        parts = parts.concat((batch.staleReasons || []).map(function (reason) { return strings.staleReasonLabels[reason] || reason; }));
+        return [batch.isCurrent === true ? strings.analysisCurrent : strings.analysisStale, analysisValidityReasons(batch)].filter(Boolean).join(' · ');
+    }
+
+    // Why the analysis is stale, if it is, and the inventory generation it describes.
+    function analysisValidityReasons(batch) {
+        var strings = currentStrings();
+        var parts = (batch.staleReasons || []).map(function (reason) { return strings.staleReasonLabels[reason] || reason; });
         if (batch.generationId != null) parts.push(strings.overviewGeneration + ' #' + batch.generationId);
         return parts.join(' · ');
+    }
+
+    function appendMetricGroup(parent, className) {
+        var group = document.createElement('dl');
+        group.className = className;
+        parent.appendChild(group);
+        return group;
     }
 
     function populateAnalysisBatches(page) {
@@ -1605,6 +1663,18 @@ function createFontManagementPage(view) {
             var allSelected = fileIds.every(function (id) { return selected.has(id); });
             button.textContent = allSelected ? currentStrings().deselectPlan : currentStrings().selectPlan;
             button.setAttribute('aria-pressed', String(allSelected));
+        });
+        var pageFileIds = reportPageFileIds();
+        var selectPage = query('#ReportSelectPageButton');
+        selectPage.disabled = !pageFileIds.length;
+        setElementText(selectPage, pageFileIds.length && pageFileIds.every(function (id) { return selected.has(id); })
+            ? currentStrings().deselectPage : currentStrings().selectPage);
+    }
+
+    // The quarantine candidates shown on the current report page, including those inside folded file lists.
+    function reportPageFileIds() {
+        return Array.from(queryAll('[data-report-file-id]')).map(function (checkbox) {
+            return Number(checkbox.getAttribute('data-report-file-id'));
         });
     }
 
@@ -2244,12 +2314,32 @@ function createFontManagementPage(view) {
         return error ? failureText(error) : '';
     }
 
+    // The restore checkboxes on the current quarantine page, each with the item it selects.
+    var quarantineCheckboxes = [];
+
+    function selectQuarantineItem(entry, selected) {
+        entry.checkbox.checked = selected;
+        if (selected) fontManagementState.quarantineSelections.set(entry.item.id, { batchId: entry.item.maintenanceBatchId, fileId: entry.item.fileId });
+        else fontManagementState.quarantineSelections.delete(entry.item.id);
+    }
+
+    function updateQuarantineSelection() {
+        var strings = currentStrings();
+        var count = fontManagementState.quarantineSelections.size;
+        var selectPage = query('#QuarantineSelectPageButton');
+        selectPage.hidden = !quarantineCheckboxes.length;
+        setElementText(selectPage, quarantineCheckboxes.length && count === quarantineCheckboxes.length ? strings.deselectPage : strings.selectPage);
+        setElementText('#QuarantineSelectionStatus', quarantineCheckboxes.length ? formatText(strings.selectedItemsStatus, count) : '');
+    }
+
     function renderQuarantineItems(items) {
         var strings = currentStrings();
         var list = query('#FontQuarantineRows');
         var entries = items || [];
+        var now = Date.now();
         clearElement(list);
         fontManagementState.quarantineSelections.clear();
+        quarantineCheckboxes = [];
         entries.forEach(function (item) {
             var status = enumName(item.status, quarantineStatusNames);
             // The server decides which items can be restored; the page only offers what it allows.
@@ -2262,10 +2352,12 @@ function createFontManagementPage(view) {
                 var checkbox = document.createElement('input');
                 checkbox.type = 'checkbox';
                 checkbox.setAttribute('aria-label', strings.selectColumn + ' ' + formatText(strings.fileNumber, item.fileId));
+                var entry = { checkbox: checkbox, item: item };
                 checkbox.addEventListener('change', function () {
-                    if (checkbox.checked) fontManagementState.quarantineSelections.set(item.id, { batchId: item.maintenanceBatchId, fileId: item.fileId });
-                    else fontManagementState.quarantineSelections.delete(item.id);
+                    selectQuarantineItem(entry, checkbox.checked);
+                    updateQuarantineSelection();
                 });
+                quarantineCheckboxes.push(entry);
                 header.appendChild(checkbox);
             }
             var title = document.createElement('h3');
@@ -2274,6 +2366,9 @@ function createFontManagementPage(view) {
             header.appendChild(title);
             // A stopped item kept the state its request left it in, but nothing will carry it further.
             appendBadge(header, item.stopped ? strings.quarantineStopped : localizedEnumName(item.status, quarantineStatusNames, strings.quarantineStatuses), !!item.error || item.stopped === true);
+            // Purging removes only quarantined copies past their expiry, so those are the ones it marks.
+            var expires = item.expiresUtc ? new Date(item.expiresUtc).getTime() : NaN;
+            if (status === 'Quarantined' && expires <= now) appendBadge(header, strings.quarantineExpired, true);
             card.appendChild(header);
             var paths = document.createElement('div');
             paths.className = 'fontPathGrid';
@@ -2308,6 +2403,7 @@ function createFontManagementPage(view) {
         });
         // Restore is offered wherever the server allows it, which includes failed restores that can be tried again.
         query('#RestoreSelectedButton').hidden = !entries.some(function (item) { return item.canRestore === true; });
+        updateQuarantineSelection();
         setViewState('#FontQuarantineState', entries.length ? 'ready' : 'empty', entries.length ? '' : strings.emptyState);
     }
 
@@ -2320,6 +2416,8 @@ function createFontManagementPage(view) {
         });
         query('.fontQuarantineTabs').setAttribute('aria-label', strings.quarantineStatusFilter);
         query('#RestoreSelectedButton').hidden = true;
+        query('#QuarantineSelectPageButton').hidden = true;
+        setElementText('#QuarantineSelectionStatus', '');
         setViewState('#FontQuarantineState', 'loading', strings.loadingState);
         return getFontJson('quarantine/items', {
             page: fontManagementState.quarantinePage,
@@ -2415,6 +2513,10 @@ function createFontManagementPage(view) {
         }
         query('#NormalizeSelectedButton').disabled = !context || !fontManagementState.renameCurrent || fontManagementState.renameStatus !== 'pending';
         query('#RollbackSelectedButton').disabled = renameCandidatesBusy() || fontManagementState.renameStatus !== 'renamed';
+        // Pending files can be renamed and renamed files rolled back; the other lists only show outcomes.
+        query('#NormalizeSelectedButton').hidden = fontManagementState.renameStatus !== 'pending';
+        query('#RollbackSelectedButton').hidden = fontManagementState.renameStatus !== 'renamed';
+        query('#RenameActions').hidden = fontManagementState.renameStatus !== 'pending' && fontManagementState.renameStatus !== 'renamed';
     }
 
     function appendRenamePath(parent, label, value) {
@@ -2488,12 +2590,29 @@ function createFontManagementPage(view) {
         }).catch(function (error) { rows.textContent = isAbortError(error) ? '' : errorMessage(error); });
     }
 
+    // The cards on the current rename page, each with what decides and shows its selection.
+    var renameCards = [];
+
+    function updateRenameSelection() {
+        var strings = currentStrings();
+        var selectable = renameCards.filter(function (card) { return card.canSelect(); });
+        var button = query('#RenameSelectPageButton');
+        button.disabled = !selectable.length;
+        setElementText(button, selectable.length && selectable.every(function (card) { return fontManagementState.renameFileIds.has(card.key); })
+            ? strings.deselectPage : strings.selectPage);
+        setElementText('#RenameSelectionStatus', formatText(strings.selectedItemsStatus, fontManagementState.renameFileIds.size));
+    }
+
     function renderRenameItems(items) {
         var strings = currentStrings();
         var list = query('#FontRenameRows');
         clearElement(list);
+        renameCards = [];
         (items || []).forEach(function (row) {
             var item = row.item;
+            var oldParts = String(item.oldPath || '').split(/[\\/]/);
+            var newParts = String(item.newPath || '').split(/[\\/]/);
+            var oldName = oldParts[oldParts.length - 1];
             var card = document.createElement('article');
             card.className = 'fontRenameCard';
             var header = document.createElement('div');
@@ -2509,7 +2628,7 @@ function createFontManagementPage(view) {
                 var selected = fontManagementState.renameFileIds.has(row.key);
                 card.className = 'fontRenameCard' + (selectable ? ' fontRenameCard--selectable' : '') + (selected ? ' fontRenameCard--selected' : '');
                 header.setAttribute('role', 'button');
-                header.setAttribute('aria-label', strings.selectColumn + ' ' + formatText(strings.fileNumber, item.fileId));
+                header.setAttribute('aria-label', strings.selectColumn + ' ' + (oldName || formatText(strings.fileNumber, item.fileId)));
                 header.setAttribute('aria-pressed', String(selected));
                 header.setAttribute('aria-disabled', String(!selectable));
                 header.tabIndex = selectable ? 0 : -1;
@@ -2519,7 +2638,9 @@ function createFontManagementPage(view) {
                 if (fontManagementState.renameFileIds.has(row.key)) fontManagementState.renameFileIds.delete(row.key);
                 else fontManagementState.renameFileIds.add(row.key);
                 updateSelection();
+                updateRenameSelection();
             }
+            renameCards.push({ key: row.key, canSelect: canSelect, updateSelection: updateSelection });
             card.addEventListener('click', function (event) {
                 if (event.target.closest('summary, button, a, input, select, textarea')) return;
                 toggleSelection();
@@ -2530,21 +2651,46 @@ function createFontManagementPage(view) {
                 toggleSelection();
             });
             updateSelection();
+            // Drawn as a checkbox but only decoration: the header around it is the button that holds the state.
+            var mark = document.createElement('span');
+            mark.className = 'fontSelectMark';
+            mark.setAttribute('aria-hidden', 'true');
+            header.appendChild(mark);
             var title = document.createElement('h3');
             title.className = 'fontCardTitle';
-            title.textContent = formatText(strings.fileNumber, item.fileId);
+            title.textContent = oldName || formatText(strings.fileNumber, item.fileId);
             header.appendChild(title);
             appendBadge(header, localizedEnumName(item.status, ['Pending', 'Moving', 'Temporary', 'Renamed', 'RollingBack', 'RolledBack', 'DestinationOccupied', 'EvidenceDrift', 'InUse', 'Skipped', 'FailedIo'], strings.renameStatuses), !!item.error);
+            var fileNumber = document.createElement('span');
+            fileNumber.className = 'fontCardMeta';
+            fileNumber.textContent = formatText(strings.fileNumber, item.fileId);
+            header.appendChild(fileNumber);
             card.appendChild(header);
-            var paths = document.createElement('div');
-            paths.className = 'fontPathGrid';
-            var oldParts = String(item.oldPath || '').split(/[\\/]/);
-            var newParts = String(item.newPath || '').split(/[\\/]/);
-            appendRenamePath(paths, strings.originalDirectory, oldParts.slice(0, -1).join('/') || item.sourceRoot);
-            appendRenamePath(paths, strings.originalFilename, oldParts[oldParts.length - 1]);
-            appendRenamePath(paths, strings.targetDirectory, newParts.slice(0, -1).join('/'));
-            appendRenamePath(paths, strings.targetFilename, newParts[newParts.length - 1]);
-            card.appendChild(paths);
+            // The title is the current name, so the body shows only where it goes: the target name, and the folder,
+            // once when the file stays in it or as a move when the folder template changes it.
+            var change = document.createElement('div');
+            change.className = 'fontRenameChange';
+            var newName = item.newPath ? newParts[newParts.length - 1] : '';
+            var target = document.createElement('div');
+            target.className = 'fontRenameTarget' + (newName ? '' : ' fontRenameTarget--missing');
+            var arrow = document.createElement('span');
+            arrow.className = 'fontRenameArrow';
+            arrow.setAttribute('aria-hidden', 'true');
+            arrow.textContent = '→';
+            target.appendChild(arrow);
+            var targetName = document.createElement('span');
+            targetName.textContent = newName ? labelled(strings.targetFilename, newName) : strings.renameTargetMissing;
+            target.appendChild(targetName);
+            change.appendChild(target);
+            var oldDirectory = oldParts.slice(0, -1).join('/') || item.sourceRoot || '';
+            var newDirectory = item.newPath ? newParts.slice(0, -1).join('/') : oldDirectory;
+            var directory = document.createElement('div');
+            directory.className = 'fontRenameDirectory';
+            directory.textContent = newDirectory === oldDirectory
+                ? labelled(strings.directoryLabel, oldDirectory || strings.notAvailable)
+                : labelled(strings.originalDirectory, oldDirectory || strings.notAvailable) + '  →  ' + labelled(strings.targetDirectory, newDirectory || strings.notAvailable);
+            change.appendChild(directory);
+            card.appendChild(change);
             if (item.error) {
                 var error = document.createElement('p');
                 error.className = 'fontDiagnostic';
@@ -2582,6 +2728,7 @@ function createFontManagementPage(view) {
             }
             list.appendChild(card);
         });
+        updateRenameSelection();
         renderPager(fontPagers.renameItems);
         setViewState('#FontRenameState', fontManagementState.renameItemTotal ? 'ready' : 'empty', fontManagementState.renameItemTotal ? '' : strings.emptyState);
     }
@@ -2725,8 +2872,10 @@ function createFontManagementPage(view) {
         appendDefinition(values, strings.databaseSchema, health.schemaVersion == null ? strings.notAvailable : health.schemaVersion);
         appendDefinition(values, strings.databaseJournal, health.journalMode || strings.notAvailable);
         appendDefinition(values, strings.databaseSize, health.size == null ? strings.notAvailable : formatBytes(health.size));
-        appendDefinition(values, strings.databaseRecovery, health.recoveredCorruptDatabasePath || strings.notAvailable, !!health.recoveredCorruptDatabasePath);
+        appendDefinition(values, strings.databaseRecovery, health.recoveredCorruptDatabasePath || strings.notAvailable, health.recoveredCorruptDatabasePath ? 'wide' : '');
         appendDefinition(values, strings.databaseChecked, formatDate(health.checkedUtc));
+        // A database that was found corrupt and replaced is worth seeing without opening the technical details.
+        if (health.recoveredCorruptDatabasePath) query('#FontDatabaseSummary').open = true;
         (samples || []).forEach(function (sample) {
             var row = document.createElement('tr');
             createTextCell(row, phaseName(sample.phase));
@@ -2760,7 +2909,7 @@ function createFontManagementPage(view) {
             view.hidden = view.getAttribute('data-font-view') !== viewName;
         });
         queryAll('[data-font-tab]').forEach(function (button) {
-            button.setAttribute('aria-selected', button.getAttribute('data-font-tab') === viewName ? 'true' : 'false');
+            setTabSelected(button, button.getAttribute('data-font-tab') === viewName);
         });
         loadActiveFontView();
     }
@@ -2770,8 +2919,8 @@ function createFontManagementPage(view) {
         if (settings) cancelRenamePageRead();
         query('#GeneralSettingsPanel').hidden = !settings;
         query('#FontManagementPanel').hidden = settings;
-        query('#GeneralSettingsTab').setAttribute('aria-selected', settings ? 'true' : 'false');
-        query('#FontManagementTab').setAttribute('aria-selected', settings ? 'false' : 'true');
+        setTabSelected(query('#GeneralSettingsTab'), settings);
+        setTabSelected(query('#FontManagementTab'), !settings);
         if (!settings) loadActiveFontView();
     }
 
@@ -2793,19 +2942,41 @@ function createFontManagementPage(view) {
         queryAll('#ReportActionFilter option').forEach(function (option) {
             if (option.value) option.textContent = strings.actionLabels[option.value] || option.textContent;
         });
+        updateFilterSummary();
     }
 
+    // Narrow screens fold the report filters, so their summary says how many applied filters are in effect.
+    function updateFilterSummary() {
+        var filters = fontManagementState.reportFilters;
+        var active = Object.keys(filters).filter(function (name) { return filters[name] && filters[name] !== 'all'; }).length;
+        var strings = currentStrings();
+        setElementText('#ReportFilterSummary', active ? formatText(strings.filterPanelActive, active) : strings.filterPanel);
+    }
+
+    // The filters start folded on narrow screens and are always unfolded on wide ones, where their summary is hidden.
+    var narrowScreen = window.matchMedia ? window.matchMedia('(max-width: 600px)') : null;
+    if (narrowScreen) {
+        query('#ReportFilterPanel').open = !narrowScreen.matches;
+        narrowScreen.addEventListener('change', function (event) {
+            if (!event.matches) query('#ReportFilterPanel').open = true;
+        }, { signal: pageLifetime.signal });
+    }
+
+    // A hidden field is also disabled, so a value it cannot show never blocks saving the form.
     function updateModeVisibility() {
-        var mode = query('#SubtitleMode').value;
-        var supOpts = query('#SupOptions');
-        if (mode === '1') {
-            supOpts.style.display = '';
-        } else {
-            supOpts.style.display = 'none';
-        }
+        var sup = query('#SubtitleMode').value === '1';
+        query('#SupOptions').style.display = sup ? '' : 'none';
+        query('#AssToSupFrameRate').disabled = !sup;
+    }
+
+    function updatePrefetchVisibility() {
+        var prefetch = !!query('#EnablePrefetchSubsetting').checked;
+        query('#PrefetchOptions').style.display = prefetch ? '' : 'none';
+        query('#PrefetchTriggerPercent').disabled = !prefetch;
     }
 
     query('#SubtitleMode').addEventListener('change', updateModeVisibility);
+    query('#EnablePrefetchSubsetting').addEventListener('change', updatePrefetchVisibility);
 
     queryAll('[data-main-tab]').forEach(function (button) {
         button.addEventListener('click', function () {
@@ -2832,6 +3003,7 @@ function createFontManagementPage(view) {
     query('#ReportApplyFilters').addEventListener('click', function () {
         fontManagementState.reportFilters = readReportFilters();
         fontManagementState.reportPage = 1;
+        updateFilterSummary();
         return loadAnalysisReports();
     });
 
@@ -2887,6 +3059,35 @@ function createFontManagementPage(view) {
         }).catch(function (error) {
             setOperationNotice(formatText(currentStrings().errorState, errorMessage(error)));
         });
+    });
+
+    // Each "select page" button selects every selectable item on its page, or clears them when all are selected.
+    query('#ReportSelectPageButton').addEventListener('click', function () {
+        var selected = fontManagementState.selectedFileIds;
+        var fileIds = reportPageFileIds();
+        var all = fileIds.length && fileIds.every(function (id) { return selected.has(id); });
+        fileIds.forEach(function (id) {
+            if (all) selected.delete(id);
+            else selected.add(id);
+        });
+        updateReportSelection();
+    });
+
+    query('#QuarantineSelectPageButton').addEventListener('click', function () {
+        var all = quarantineCheckboxes.length && quarantineCheckboxes.every(function (entry) { return entry.checkbox.checked; });
+        quarantineCheckboxes.forEach(function (entry) { selectQuarantineItem(entry, !all); });
+        updateQuarantineSelection();
+    });
+
+    query('#RenameSelectPageButton').addEventListener('click', function () {
+        var cards = renameCards.filter(function (card) { return card.canSelect(); });
+        var all = cards.length && cards.every(function (card) { return fontManagementState.renameFileIds.has(card.key); });
+        cards.forEach(function (card) {
+            if (all) fontManagementState.renameFileIds.delete(card.key);
+            else fontManagementState.renameFileIds.add(card.key);
+            card.updateSelection();
+        });
+        updateRenameSelection();
     });
 
     query('#ClearReportSelectionButton').addEventListener('click', function () {
@@ -3055,6 +3256,7 @@ function createFontManagementPage(view) {
             query('#AssToSupFrameRate').value = config.AssToSupFrameRate || AssSubsetterConfig.defaults.AssToSupFrameRate;
             query('#WaitForSupConversion').checked = config.WaitForSupConversion === true;
             updateModeVisibility();
+            updatePrefetchVisibility();
             return validateNamingRules();
         }).catch(function (error) {
             setElementText('#FontNamingValidation', errorMessage(error));

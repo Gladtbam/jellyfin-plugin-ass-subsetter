@@ -7,53 +7,110 @@
 <body>
 <div id="AssSubsetterConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox" data-controller="__plugin/ass-subsetter-config.js">
     <style>
+        /* Jellyfin themes publish their palette as --jf-palette-* variables; the fallbacks are the dark theme's values. */
+        #AssSubsetterConfigPage { --assAccent: var(--jf-palette-primary-main, #00a4dc); --assSurface: var(--jf-palette-background-paper, #202020); --assCaution: #f4bd65; --assDivider: color-mix(in srgb, currentColor 14%, transparent); }
         #AssSubsetterConfigPage [hidden] { display: none !important; }
         #AssSubsetterConfigPage [data-font-view] { min-width: 0; }
+        /* Jellyfin gives disabled buttons no style of their own. */
+        #AssSubsetterConfigPage .emby-button[disabled] { opacity: .45; cursor: default; }
+        /* Jellyfin marks the current tab with emby-tab-button-active; the page sets it next to aria-selected. */
+        #AssSubsetterConfigPage .emby-tabs { display: flex; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 0 1.4em; border-bottom: 1px solid var(--assDivider); }
+        #AssSubsetterConfigPage .emby-tabs::-webkit-scrollbar { display: none; }
+        #AssSubsetterConfigPage .emby-tab-button { flex: none; margin: 0; white-space: nowrap; }
+        #AssSubsetterConfigPage .emby-tab-button-active { color: var(--assAccent); box-shadow: inset 0 -3px 0 var(--assAccent); }
+        #AssSubsetterConfigPage .fontSubTabs { margin-top: -.6em; }
+        #AssSubsetterConfigPage .fontSubTabs .emby-tab-button { padding: .9em 1.1em; font-size: .95em; }
+        #AssSubsetterConfigPage .fontSubTabs .emby-tab-button-active { box-shadow: inset 0 -2px 0 var(--assAccent); }
+        @media (max-width: 600px) { #AssSubsetterConfigPage .emby-tab-button { padding: 1em .9em; } }
+        #AssSubsetterConfigPage .fontSettingsSection { margin: 0 0 2.4em; }
+        #AssSubsetterConfigPage .fontSettingsSection > h2 { margin: 0 0 1em; padding-bottom: .45em; border-bottom: 1px solid var(--assDivider); }
+        #AssSubsetterConfigPage .fontInlineActions { display: flex; flex-wrap: wrap; gap: .5em; margin-top: .6em; }
+        #AssSubsetterConfigPage .fontInlineActions button { margin: 0; padding: .55em .9em; font-size: .9em; }
+        #AssSubsetterConfigPage #FontOperationStatus:not(:empty) { margin: 0 0 1.2em; padding: .7em .9em; border-left: 3px solid var(--assAccent); border-radius: .2em; background: color-mix(in srgb, currentColor 5%, transparent); }
         #AssSubsetterConfigPage .fontSectionIntro { margin: -.25em 0 1.4em; opacity: .72; line-height: 1.5; }
         #AssSubsetterConfigPage .fontSectionTitle { margin: 1.7em 0 .8em; font-size: 1.15em; }
         #AssSubsetterConfigPage .fontMetricGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: .85em; margin: 0 0 1.4em; }
+        #AssSubsetterConfigPage #FontOverviewValues .fontMetricGrid { margin-bottom: .85em; }
+        #AssSubsetterConfigPage #FontOverviewValues { margin-bottom: 1.4em; }
+        /* Flex rather than grid, so a status card that wraps to its own row fills it. */
+        #AssSubsetterConfigPage .fontMetricGrid--primary { display: flex; flex-wrap: wrap; }
+        #AssSubsetterConfigPage .fontMetricGrid--primary > .fontMetricCard { flex: 1 1 200px; }
+        #AssSubsetterConfigPage .fontMetricGrid--primary > .fontMetricCard--status { flex: 2 1 260px; }
+        #AssSubsetterConfigPage .fontMetricGrid--inventory { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
         #AssSubsetterConfigPage .fontMetricCard,
         #AssSubsetterConfigPage .fontReportCard,
         #AssSubsetterConfigPage .fontRenameCard,
         #AssSubsetterConfigPage .fontQuarantineCard,
-        #AssSubsetterConfigPage .fontPanel { background: color-mix(in srgb, currentColor 5%, transparent); border: 1px solid color-mix(in srgb, currentColor 14%, transparent); border-radius: .6em; }
+        #AssSubsetterConfigPage .fontPanel { background: color-mix(in srgb, currentColor 5%, transparent); border: 1px solid var(--assDivider); border-radius: .6em; }
         #AssSubsetterConfigPage .fontMetricCard { min-width: 0; padding: 1.15em 1.25em; }
         #AssSubsetterConfigPage .fontMetricCard dt { margin: 0 0 .55em; opacity: .72; font-size: .9em; }
         #AssSubsetterConfigPage .fontMetricCard dd { margin: 0; font-size: 1.55em; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+        #AssSubsetterConfigPage .fontMetricCard--primary { padding: 1.3em 1.4em; border-color: color-mix(in srgb, var(--assAccent) 45%, transparent); background: color-mix(in srgb, var(--assAccent) 8%, transparent); }
+        #AssSubsetterConfigPage .fontMetricCard--primary dd { font-size: 2em; }
+        #AssSubsetterConfigPage .fontMetricCard--status dd { font-size: 1em; font-weight: 400; line-height: 1.6; }
+        #AssSubsetterConfigPage .fontMetricCard--status .fontBadge { margin: 0 .5em .3em 0; font-size: 1em; font-weight: 600; }
+        #AssSubsetterConfigPage .fontMetricNote { display: block; opacity: .75; font-size: .9em; }
+        #AssSubsetterConfigPage .fontMetricGrid--minor { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: .6em; }
+        #AssSubsetterConfigPage .fontMetricGrid--minor .fontMetricCard { padding: .7em .9em; background: transparent; }
+        #AssSubsetterConfigPage .fontMetricGrid--minor dt { margin-bottom: .3em; font-size: .82em; }
+        #AssSubsetterConfigPage .fontMetricGrid--minor dd { font-size: 1em; }
         #AssSubsetterConfigPage .fontMetricCard--wide { grid-column: 1 / -1; }
         #AssSubsetterConfigPage .fontMetricCard--wide dd { font-size: 1em; font-weight: 400; line-height: 1.6; }
         #AssSubsetterConfigPage .fontMetricCard--wide dd span { display: inline-block; margin: .2em .8em .2em 0; }
-        #AssSubsetterConfigPage .fontActionBar { display: flex; flex-wrap: wrap; gap: .7em; margin: 1.1em 0; }
+        #AssSubsetterConfigPage .fontTechnicalDetails { margin-top: 1.6em; }
+        #AssSubsetterConfigPage .fontTechnicalDetails .fontSectionTitle:first-of-type { margin-top: .6em; }
+        #AssSubsetterConfigPage .fontActionBar { display: flex; flex-wrap: wrap; align-items: center; gap: .7em; margin: 1.1em 0; }
         #AssSubsetterConfigPage .fontActionBar button { margin: 0; }
+        /* Bulk actions stay in view above the list they act on; Jellyfin's dashboard app bar is about 52px tall. */
+        #AssSubsetterConfigPage .fontSelectionBar { position: sticky; top: 56px; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: .6em; margin: 1em 0; padding: .7em .9em; border: 1px solid var(--assDivider); border-radius: .5em; background: var(--assSurface); }
+        #AssSubsetterConfigPage .fontSelectionBar button { margin: 0; padding: .6em 1em; }
+        #AssSubsetterConfigPage .fontSelectionStatus { flex: 1; min-width: 9em; font-size: .9em; opacity: .8; }
+        @media (max-width: 600px) { #AssSubsetterConfigPage .fontSelectionBar { position: static; } }
+        #AssSubsetterConfigPage .fontButton--caution { color: var(--assCaution); background: color-mix(in srgb, var(--assCaution) 10%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--assCaution) 60%, transparent); }
+        #AssSubsetterConfigPage .fontButton--caution:hover { background: color-mix(in srgb, var(--assCaution) 20%, transparent); }
+        #AssSubsetterConfigPage .fontButton--danger { color: #ef8a8a; background: color-mix(in srgb, var(--jf-palette-error-main, #c62828) 14%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--jf-palette-error-main, #c62828) 70%, transparent); }
+        #AssSubsetterConfigPage .fontButton--danger:hover { background: color-mix(in srgb, var(--jf-palette-error-main, #c62828) 28%, transparent); }
         #AssSubsetterConfigPage .fontFilterGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: .8em 1em; align-items: end; margin: 1em 0 1.5em; }
         #AssSubsetterConfigPage .fontFilterField { min-width: 0; }
         #AssSubsetterConfigPage .fontFilterField label { display: block; margin-bottom: .35em; }
         #AssSubsetterConfigPage .fontFilterField select,
         #AssSubsetterConfigPage .fontFilterField input { width: 100%; box-sizing: border-box; }
-        #AssSubsetterConfigPage .fontRenameFilter { max-width: 320px; margin: 1em 0; }
-        #AssSubsetterConfigPage .fontFilterButton { align-self: end; }
+        #AssSubsetterConfigPage .fontFilterButton { align-self: end; margin: 0; }
+        /* The filters are always open on wide screens; narrow screens fold them under a summary. */
+        #AssSubsetterConfigPage .fontFilterPanel > summary { display: none; }
         #AssSubsetterConfigPage .fontReportList,
         #AssSubsetterConfigPage .fontRenameList,
         #AssSubsetterConfigPage .fontQuarantineList { display: grid; gap: .85em; margin: 1em 0; }
         #AssSubsetterConfigPage .fontQuarantineTabs,
         #AssSubsetterConfigPage .fontRenameStatusTabs { display: flex; flex-wrap: wrap; gap: .5em; margin: 0 0 1.2em; }
         #AssSubsetterConfigPage .fontQuarantineTabs button,
-        #AssSubsetterConfigPage .fontRenameStatusTabs button { color: inherit; background: color-mix(in srgb, currentColor 6%, transparent); border: 1px solid color-mix(in srgb, currentColor 20%, transparent); border-radius: .4em; padding: .6em 1em; }
+        #AssSubsetterConfigPage .fontRenameStatusTabs button { margin: 0; color: inherit; background: color-mix(in srgb, currentColor 6%, transparent); border: 1px solid color-mix(in srgb, currentColor 20%, transparent); border-radius: .4em; padding: .6em 1em; }
         #AssSubsetterConfigPage .fontQuarantineTabs button[aria-pressed="true"],
-        #AssSubsetterConfigPage .fontRenameStatusTabs button[aria-selected="true"] { color: var(--theme-primary-color, #00a4dc); background: color-mix(in srgb, var(--theme-primary-color, #00a4dc) 12%, transparent); border-color: var(--theme-primary-color, #00a4dc); }
+        #AssSubsetterConfigPage .fontRenameStatusTabs button[aria-selected="true"] { color: var(--assAccent); background: color-mix(in srgb, var(--assAccent) 12%, transparent); border-color: var(--assAccent); }
         #AssSubsetterConfigPage .fontReportCard,
         #AssSubsetterConfigPage .fontRenameCard,
         #AssSubsetterConfigPage .fontQuarantineCard { min-width: 0; padding: 1em 1.2em; }
         #AssSubsetterConfigPage .fontRenameCard--selectable { cursor: pointer; }
-        #AssSubsetterConfigPage .fontRenameCard--selected { outline: 2px solid var(--theme-primary-color, #00a4dc); outline-offset: 2px; }
+        #AssSubsetterConfigPage .fontRenameCard--selected { outline: 2px solid var(--assAccent); outline-offset: 2px; }
         #AssSubsetterConfigPage .fontRenameCard--selectable .fontCardHeader[role="button"]:focus-visible { outline: 1px dashed currentColor; outline-offset: 2px; }
-        #AssSubsetterConfigPage .fontQuarantineCard--attention { border-left: 3px solid #f4bd65; }
+        /* Drawn like a checkbox; the header it sits in is the toggle button. */
+        #AssSubsetterConfigPage .fontSelectMark { flex: none; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: 1.25em; height: 1.25em; border: 2px solid currentColor; border-radius: .2em; opacity: .7; line-height: 1; }
+        #AssSubsetterConfigPage .fontRenameCard:not(.fontRenameCard--selectable) .fontSelectMark { display: none; }
+        #AssSubsetterConfigPage .fontRenameCard--selected .fontSelectMark { opacity: 1; border-color: var(--assAccent); background: var(--assAccent); color: var(--jf-palette-primary-contrastText, #000); }
+        #AssSubsetterConfigPage .fontRenameCard--selected .fontSelectMark::after { content: '\2713'; font-size: .85em; font-weight: 700; }
+        #AssSubsetterConfigPage .fontRenameChange { display: grid; gap: .4em; }
+        #AssSubsetterConfigPage .fontRenameTarget { display: flex; align-items: baseline; gap: .5em; font-weight: 600; overflow-wrap: anywhere; }
+        #AssSubsetterConfigPage .fontRenameArrow { flex: none; color: var(--assAccent); }
+        #AssSubsetterConfigPage .fontRenameTarget--missing { font-weight: 400; opacity: .7; }
+        #AssSubsetterConfigPage .fontRenameDirectory { opacity: .7; font-size: .88em; overflow-wrap: anywhere; }
+        #AssSubsetterConfigPage .fontQuarantineCard--attention { border-left: 3px solid var(--assCaution); }
+        #AssSubsetterConfigPage .fontQuarantineCard input[type="checkbox"] { width: 1.2em; height: 1.2em; margin: 0; accent-color: var(--assAccent); }
         #AssSubsetterConfigPage .fontQuarantineMeta { display: flex; flex-wrap: wrap; gap: .45em 1.2em; margin: .85em 0 0; opacity: .8; font-size: .9em; }
         #AssSubsetterConfigPage .fontCardHeader { display: flex; flex-wrap: wrap; align-items: center; gap: .5em .8em; margin-bottom: .9em; }
-        #AssSubsetterConfigPage .fontCardTitle { margin: 0; font-size: 1.05em; font-weight: 600; }
+        #AssSubsetterConfigPage .fontCardTitle { min-width: 0; margin: 0; font-size: 1.05em; font-weight: 600; overflow-wrap: anywhere; }
         #AssSubsetterConfigPage .fontCardMeta { opacity: .68; font-size: .88em; }
         #AssSubsetterConfigPage .fontBadge { display: inline-block; border-radius: 999px; padding: .25em .7em; background: color-mix(in srgb, currentColor 11%, transparent); font-size: .82em; line-height: 1.35; }
-        #AssSubsetterConfigPage .fontBadge--caution { color: #f4bd65; background: rgba(244, 189, 101, .12); }
+        #AssSubsetterConfigPage .fontBadge--caution { color: var(--assCaution); background: color-mix(in srgb, var(--assCaution) 12%, transparent); }
         #AssSubsetterConfigPage .fontBadge--success { color: #79d7aa; background: rgba(121, 215, 170, .12); }
         #AssSubsetterConfigPage .fontPathGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: .7em; }
         #AssSubsetterConfigPage .fontPathBlock { min-width: 0; padding: .7em .85em; border-radius: .4em; background: color-mix(in srgb, currentColor 5%, transparent); }
@@ -62,7 +119,7 @@
         #AssSubsetterConfigPage .fontPathName { display: block; font-weight: 600; overflow-wrap: anywhere; }
         #AssSubsetterConfigPage .fontPathFull { display: block; margin-top: .3em; opacity: .7; font-size: .84em; overflow-wrap: anywhere; user-select: text; }
         #AssSubsetterConfigPage .fontDisclosure { margin-top: .8em; border-top: 1px solid color-mix(in srgb, currentColor 13%, transparent); }
-        #AssSubsetterConfigPage .fontDisclosure summary { cursor: pointer; padding: .75em 0 .1em; color: var(--theme-primary-color, #00a4dc); }
+        #AssSubsetterConfigPage .fontDisclosure summary { cursor: pointer; padding: .75em 0 .1em; color: var(--assAccent); }
         #AssSubsetterConfigPage .fontDisclosure:focus-within summary { outline-offset: .2em; }
         #AssSubsetterConfigPage .fontDetailContent { padding: .8em 0 .1em; }
         #AssSubsetterConfigPage .fontDetailContent h4 { margin: 1em 0 .65em; font-size: .95em; }
@@ -75,19 +132,16 @@
         #AssSubsetterConfigPage .fontScoreCard ul { display: flex; flex-wrap: wrap; gap: .4em .8em; margin: .7em 0 0; padding: 0; list-style: none; }
         #AssSubsetterConfigPage .fontScoreCard li { font-size: .84em; }
         #AssSubsetterConfigPage .fontScoreCard li[data-state="unknown"] { opacity: .55; }
-        #AssSubsetterConfigPage .fontScoreCard li[data-state="failed"] { color: #f4bd65; }
-        #AssSubsetterConfigPage .fontEvidenceNotes { margin: 0 0 1em; padding: .65em .9em; border-left: 3px solid var(--theme-primary-color, #00a4dc); background: color-mix(in srgb, currentColor 5%, transparent); border-radius: .2em; }
+        #AssSubsetterConfigPage .fontScoreCard li[data-state="failed"] { color: var(--assCaution); }
+        #AssSubsetterConfigPage .fontEvidenceNotes { margin: 0 0 1em; padding: .65em .9em; border-left: 3px solid var(--assAccent); background: color-mix(in srgb, currentColor 5%, transparent); border-radius: .2em; }
         #AssSubsetterConfigPage .fontEvidenceNotes p { margin: .3em 0; line-height: 1.55; font-size: .91em; }
-        #AssSubsetterConfigPage .fontDeferredChecks { opacity: .72; line-height: 1.5; font-size: .85em; }
-        #AssSubsetterConfigPage .fontDeferredChecks { margin: .8em 0 0; }
-        #AssSubsetterConfigPage .fontDiagnostic { margin: .5em 0; padding: .65em .8em; border-left: 3px solid #f4bd65; overflow-wrap: anywhere; }
+        #AssSubsetterConfigPage .fontDeferredChecks { margin: .8em 0 0; opacity: .72; line-height: 1.5; font-size: .85em; }
+        #AssSubsetterConfigPage .fontDiagnostic { margin: .5em 0; padding: .65em .8em; border-left: 3px solid var(--assCaution); overflow-wrap: anywhere; }
         #AssSubsetterConfigPage .fontPairSummary { margin-top: .8em; grid-template-columns: repeat(2, minmax(0, 1fr)); }
         @media (max-width: 700px) { #AssSubsetterConfigPage .fontPairSummary { grid-template-columns: 1fr; } }
-        #AssSubsetterConfigPage .fontPairGuidance { margin: .75em 0 0; padding: .7em .9em; border-left: 3px solid #f4bd65; background: color-mix(in srgb, currentColor 5%, transparent); line-height: 1.55; overflow-wrap: anywhere; }
+        #AssSubsetterConfigPage .fontPairGuidance { margin: .75em 0 0; padding: .7em .9em; border-left: 3px solid var(--assCaution); background: color-mix(in srgb, currentColor 5%, transparent); line-height: 1.55; overflow-wrap: anywhere; }
         #AssSubsetterConfigPage .fontPanel { padding: 1em 1.2em; margin: 1em 0; }
-        #AssSubsetterConfigPage .fontReportCard--replacement { border-left: 3px solid var(--theme-primary-color, #00a4dc); }
-        #AssSubsetterConfigPage .fontReportActions { align-items: center; padding: .9em 1em; border-radius: .5em; background: color-mix(in srgb, currentColor 5%, transparent); }
-        #AssSubsetterConfigPage #ReportSelectionStatus { flex: 1; min-width: 150px; font-size: .9em; opacity: .8; }
+        #AssSubsetterConfigPage .fontReportCard--replacement { border-left: 3px solid var(--assAccent); }
         #AssSubsetterConfigPage .fontReplacementSummary { margin: -.2em 0 .75em; opacity: .8; }
         #AssSubsetterConfigPage .fontReplacementKinds { display: flex; flex-wrap: wrap; gap: .4em; margin-bottom: 1em; }
         #AssSubsetterConfigPage .fontReplacementGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1em; }
@@ -98,7 +152,7 @@
         #AssSubsetterConfigPage .fontReplacementFile .fontPathBlock { margin-top: .4em; padding: .2em 0; background: transparent; }
         #AssSubsetterConfigPage .fontReplacementFile .fontPathLabel:empty { display: none; }
         #AssSubsetterConfigPage .fontFileSelection { display: flex; align-items: center; gap: .5em; cursor: pointer; min-height: 28px; font-size: .9em; }
-        #AssSubsetterConfigPage .fontFileSelection input { width: 1.2em; height: 1.2em; margin: 0; accent-color: var(--theme-primary-color, #00a4dc); }
+        #AssSubsetterConfigPage .fontFileSelection input { width: 1.2em; height: 1.2em; margin: 0; accent-color: var(--assAccent); }
         @media (max-width: 750px) { #AssSubsetterConfigPage .fontReplacementGrid { grid-template-columns: 1fr; } }
         #AssSubsetterConfigPage .fontGroupFileGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: .8em; margin: .8em 0 1.2em; }
         #AssSubsetterConfigPage .fontGroupFileCard { min-width: 0; padding: .9em; border: 1px solid color-mix(in srgb, currentColor 13%, transparent); border-radius: .5em; }
@@ -124,7 +178,16 @@
             #AssSubsetterConfigPage .fontMetricGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
             #AssSubsetterConfigPage .fontMetricCard { padding: .8em; }
             #AssSubsetterConfigPage .fontMetricCard dd { font-size: 1.3em; }
+            #AssSubsetterConfigPage .fontMetricCard--primary dd { font-size: 1.6em; }
+            #AssSubsetterConfigPage .fontMetricCard--status dd,
+            #AssSubsetterConfigPage .fontMetricCard--wide dd,
+            #AssSubsetterConfigPage .fontMetricGrid--minor dd { font-size: 1em; }
+            #AssSubsetterConfigPage .fontMetricGrid--primary > .fontMetricCard { flex-basis: 35%; }
+            #AssSubsetterConfigPage .fontMetricGrid--primary > .fontMetricCard--status { flex-basis: 100%; }
             #AssSubsetterConfigPage .fontFilterGrid { grid-template-columns: minmax(0, 1fr); }
+            #AssSubsetterConfigPage .fontFilterPanel { margin: 1em 0; padding: 0 .9em; border: 1px solid var(--assDivider); border-radius: .5em; }
+            #AssSubsetterConfigPage .fontFilterPanel > summary { display: list-item; padding: .8em 0; cursor: pointer; color: var(--assAccent); }
+            #AssSubsetterConfigPage .fontFilterPanel .fontFilterGrid { margin-top: 0; }
         }
         #AssSubsetterConfigPage .fontRuleExpression { white-space: pre-wrap; overflow-wrap: anywhere; font-family: monospace; line-height: 1.5; }
         #AssSubsetterConfigPage .fontNamingRule { width: 100%; box-sizing: border-box; min-height: 16em; font-family: monospace; line-height: 1.5; }
@@ -136,7 +199,7 @@
     <div data-role="content">
         <div class="content-primary">
             <div class="emby-tabs" role="tablist" aria-label="ASS Subsetter sections">
-                <button id="GeneralSettingsTab" type="button" is="emby-button" class="emby-tab-button emby-button" role="tab" aria-selected="true" aria-controls="GeneralSettingsPanel" data-main-tab="settings">
+                <button id="GeneralSettingsTab" type="button" is="emby-button" class="emby-tab-button emby-button emby-tab-button-active" role="tab" aria-selected="true" aria-controls="GeneralSettingsPanel" data-main-tab="settings">
                     <span data-i18n="generalSettingsTab">General Settings</span>
                 </button>
                 <button id="FontManagementTab" type="button" is="emby-button" class="emby-tab-button emby-button" role="tab" aria-selected="false" aria-controls="FontManagementPanel" data-main-tab="font-management">
@@ -147,73 +210,93 @@
             <section id="GeneralSettingsPanel" role="tabpanel" aria-labelledby="GeneralSettingsTab">
             <form id="AssSubsetterConfigForm">
 
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="SubtitleMode" data-i18n="subtitleMode">Subtitle Processing Mode</label>
-                    <select id="SubtitleMode" name="SubtitleMode" is="emby-select">
-                        <option value="0" data-i18n="optSubsetting">Font Subsetting</option>
-                        <option value="1" data-i18n="optConvertSup">Convert to SUP/PGS</option>
-                        <option value="2" data-i18n="optGenerateMks">Generate MKS (Experimental)</option>
-                    </select>
-                    <div class="fieldDescription" data-i18n="descSubtitleMode">Choose the subtitle processing mode. Subsetting shrinks embedded fonts; SUP mode converts ASS to PGS bitmap subtitles via libass. These modes are mutually exclusive.</div>
-                </div>
-
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="CustomFontDirectories" data-i18n="customFontDirs">Custom Font Directories</label>
-                    <input id="CustomFontDirectories" name="CustomFontDirectories" type="text" is="emby-input"/>
-                    <div class="fieldDescription" data-i18n="descCustomFontDirs">E.g., /fonts/my_anime_fonts;/media/extra_fonts. Separate multiple paths with a semicolon (;). (System default font directories are automatically included)</div>
-                </div>
-
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="ProtectedFontDirectories" data-i18n="protectedFontDirs">Protected Font Directories</label>
-                    <input id="ProtectedFontDirectories" name="ProtectedFontDirectories" type="text" is="emby-input"/>
-                    <div class="fieldDescription" data-i18n="descProtectedFontDirs">Additional paths that duplicate cleanup and renaming must never modify.</div>
-                </div>
-
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="PreferredFontDirectories" data-i18n="preferredFontDirs">Preferred Font Directories</label>
-                    <input id="PreferredFontDirectories" name="PreferredFontDirectories" type="text" is="emby-input"/>
-                    <div class="fieldDescription" data-i18n="descPreferredFontDirs">Paths preferred for runtime lookup and duplicate retention.</div>
-                </div>
-
-                <div id="SupOptions" style="display:none">
+                <div class="verticalSection fontSettingsSection" role="group" aria-labelledby="SubtitleSettingsHeading">
+                    <h2 id="SubtitleSettingsHeading" data-i18n="subtitleSettingsSection">Subtitle Processing</h2>
                     <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="AssToSupFrameRate" data-i18n="scanFrameRate">Scan Frame Rate</label>
-                        <input id="AssToSupFrameRate" name="AssToSupFrameRate" type="number" is="emby-input" min="10" max="60" required/>
-                        <div class="fieldDescription" data-i18n="descScanFrameRate">Rendering sampling frame rate during ASS to SUP conversion. Higher values result in smoother animations but larger files (Recommended: 24). Video resolution is automatically fetched from metadata.</div>
+                        <label class="inputLabel inputLabelUnfocused" for="SubtitleMode" data-i18n="subtitleMode">Subtitle Processing Mode</label>
+                        <select id="SubtitleMode" name="SubtitleMode" is="emby-select">
+                            <option value="0" data-i18n="optSubsetting">Font Subsetting</option>
+                            <option value="1" data-i18n="optConvertSup">Convert to SUP/PGS</option>
+                            <option value="2" data-i18n="optGenerateMks">Generate MKS (Experimental)</option>
+                        </select>
+                        <div class="fieldDescription" data-i18n="descSubtitleMode">Choose the subtitle processing mode. Subsetting shrinks embedded fonts; SUP mode converts ASS to PGS bitmap subtitles via libass. These modes are mutually exclusive.</div>
                     </div>
+
+                    <div id="SupOptions" style="display:none">
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="AssToSupFrameRate" data-i18n="scanFrameRate">Scan Frame Rate</label>
+                            <input id="AssToSupFrameRate" name="AssToSupFrameRate" type="number" is="emby-input" min="10" max="60" required/>
+                            <div class="fieldDescription" data-i18n="descScanFrameRate">Rendering sampling frame rate during ASS to SUP conversion. Higher values result in smoother animations but larger files (Recommended: 24). Video resolution is automatically fetched from metadata.</div>
+                        </div>
+                        <div class="checkboxContainer checkboxContainer-withDescription">
+                            <label class="emby-checkbox-label">
+                                <input id="WaitForSupConversion" name="WaitForSupConversion" type="checkbox" is="emby-checkbox"/>
+                                <span data-i18n="waitForSupConversion">Wait for SUP Conversion on Cache Miss</span>
+                            </label>
+                            <div class="fieldDescription checkboxFieldDescription" data-i18n="descWaitForSupConversion">When enabled, a subtitle request that misses the cache waits until the SUP file is converted, which can take from tens of seconds to minutes. When disabled, the original subtitle is returned at once and the SUP file is converted in the background for later requests.</div>
+                        </div>
+                    </div>
+
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label class="emby-checkbox-label">
-                            <input id="WaitForSupConversion" name="WaitForSupConversion" type="checkbox" is="emby-checkbox"/>
-                            <span data-i18n="waitForSupConversion">Wait for SUP Conversion on Cache Miss</span>
+                            <input id="EnableAutoScanProcessing" name="EnableAutoScanProcessing" type="checkbox" is="emby-checkbox"/>
+                            <span data-i18n="enableAutoScan">Enable Auto Scan Processing</span>
                         </label>
-                        <div class="fieldDescription checkboxFieldDescription" data-i18n="descWaitForSupConversion">When enabled, a subtitle request that misses the cache waits until the SUP file is converted, which can take from tens of seconds to minutes. When disabled, the original subtitle is returned at once and the SUP file is converted in the background for later requests.</div>
+                        <div class="fieldDescription checkboxFieldDescription" data-i18n="descAutoScan">When enabled, the external ASS subtitles of videos added to or updated in the media library (for example after file probing or a metadata refresh) are pre-processed in the background.</div>
+                    </div>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="EnablePrefetchSubsetting" name="EnablePrefetchSubsetting" type="checkbox" is="emby-checkbox"/>
+                            <span data-i18n="enablePrefetch">Enable Prefetch Next Episode</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription" data-i18n="descPrefetch">When enabled, the plugin will automatically pre-process all ASS subtitles for the next episode in the background when the user's playback progress nears the end of the current episode.</div>
+                    </div>
+
+                    <div id="PrefetchOptions" class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="PrefetchTriggerPercent" data-i18n="prefetchTrigger">Prefetch Trigger Percent (%)</label>
+                        <input id="PrefetchTriggerPercent" name="PrefetchTriggerPercent" type="number" is="emby-input" min="50" max="99" required/>
+                        <div class="fieldDescription" data-i18n="descPrefetchTrigger">Triggers the pre-processing of the next episode when playback progress reaches this percentage (Recommended: 85).</div>
+                    </div>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="FallbackToOriginalOnError" name="FallbackToOriginalOnError" type="checkbox" is="emby-checkbox"/>
+                            <span data-i18n="fallbackOnError">Fallback to Original on Error</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription" data-i18n="descFallback">When enabled, if processing fails, the original subtitle will be seamlessly returned to ensure playback is not interrupted.</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="MaxCacheSizeMB" data-i18n="maxCacheSize">Max Cache Size (MB)</label>
+                        <input id="MaxCacheSizeMB" name="MaxCacheSizeMB" type="number" is="emby-input" min="100" max="51200" required/>
+                        <div class="fieldDescription" data-i18n="descMaxCacheSize">The maximum total volume of processed temporary subtitle cache files. Once the limit is reached, the oldest cache will be automatically cleared (Recommended: 1024).</div>
                     </div>
                 </div>
 
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="MaxCacheSizeMB" data-i18n="maxCacheSize">Max Cache Size (MB)</label>
-                    <input id="MaxCacheSizeMB" name="MaxCacheSizeMB" type="number" is="emby-input" min="100" max="51200" required/>
-                    <div class="fieldDescription" data-i18n="descMaxCacheSize">The maximum total volume of processed temporary subtitle cache files. Once the limit is reached, the oldest cache will be automatically cleared (Recommended: 1024).</div>
+                <div class="verticalSection fontSettingsSection" role="group" aria-labelledby="FontDirectorySettingsHeading">
+                    <h2 id="FontDirectorySettingsHeading" data-i18n="fontDirectorySection">Font Directories</h2>
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="CustomFontDirectories" data-i18n="customFontDirs">Custom Font Directories</label>
+                        <input id="CustomFontDirectories" name="CustomFontDirectories" type="text" is="emby-input"/>
+                        <div class="fieldDescription" data-i18n="descCustomFontDirs">E.g., /fonts/my_anime_fonts;/media/extra_fonts. Separate multiple paths with a semicolon (;). (System default font directories are automatically included)</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="ProtectedFontDirectories" data-i18n="protectedFontDirs">Protected Font Directories</label>
+                        <input id="ProtectedFontDirectories" name="ProtectedFontDirectories" type="text" is="emby-input"/>
+                        <div class="fieldDescription" data-i18n="descProtectedFontDirs">Additional paths that duplicate cleanup and renaming must never modify.</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="PreferredFontDirectories" data-i18n="preferredFontDirs">Preferred Font Directories</label>
+                        <input id="PreferredFontDirectories" name="PreferredFontDirectories" type="text" is="emby-input"/>
+                        <div class="fieldDescription" data-i18n="descPreferredFontDirs">Paths preferred for runtime lookup and duplicate retention.</div>
+                    </div>
                 </div>
 
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="FontHistoryRetentionCount" data-i18n="fontHistoryRetention">Analysis reports and inventory generations to retain</label>
-                    <input id="FontHistoryRetentionCount" name="FontHistoryRetentionCount" type="number" is="emby-input" min="0" max="2147483647" step="1" required/>
-                    <div class="fieldDescription" data-i18n="descFontHistoryRetention">Keep the latest N analysis reports and their published inventory generations. Set to 0 to retain all. The current inventory, its analysis report, and reports referenced by pending or running operations are never removed.</div>
-                </div>
-
-                <div role="group" aria-labelledby="ScheduledFontMaintenanceLabel">
+                <div class="verticalSection fontSettingsSection" role="group" aria-labelledby="ScheduledFontMaintenanceLabel">
                     <h2 id="ScheduledFontMaintenanceLabel" data-i18n="scheduledFontMaintenance">Scheduled Font Maintenance</h2>
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="FontInventoryScanConcurrency" data-i18n="fontInventoryScanConcurrency">Font inventory scan concurrency</label>
-                        <input id="FontInventoryScanConcurrency" name="FontInventoryScanConcurrency" type="number" is="emby-input" min="1" max="2147483647" step="1" aria-describedby="FontInventoryScanConcurrencyHelp" required/>
-                        <div id="FontInventoryScanConcurrencyHelp" class="fieldDescription" data-i18n="descFontInventoryScanConcurrency">Applies to inventory scans and validation before publication. The default is 4. Set to 1 for serial processing. Actual concurrency is limited to the number of logical processors available to the Jellyfin process.</div>
-                    </div>
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="FontDeepAnalysisConcurrency" data-i18n="fontDeepAnalysisConcurrency">Font deep analysis concurrency</label>
-                        <input id="FontDeepAnalysisConcurrency" name="FontDeepAnalysisConcurrency" type="number" is="emby-input" min="1" max="2147483647" step="1" aria-describedby="FontDeepAnalysisConcurrencyHelp" required/>
-                        <div id="FontDeepAnalysisConcurrencyHelp" class="fieldDescription" data-i18n="descFontDeepAnalysisConcurrency">The default is 2. Set to 1 for serial processing. Actual concurrency is limited to the number of logical processors available to the Jellyfin process.</div>
-                    </div>
                     <div class="checkboxContainer">
                         <label class="emby-checkbox-label">
                             <input id="EnableScheduledFontAnalysis" name="EnableScheduledFontAnalysis" type="checkbox" is="emby-checkbox" checked/>
@@ -232,64 +315,51 @@
                             <span data-i18n="enableScheduledFontRenaming">Rename fonts using the configured rules</span>
                         </label>
                     </div>
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="FontInventoryScanConcurrency" data-i18n="fontInventoryScanConcurrency">Font inventory scan concurrency</label>
+                        <input id="FontInventoryScanConcurrency" name="FontInventoryScanConcurrency" type="number" is="emby-input" min="1" max="2147483647" step="1" aria-describedby="FontInventoryScanConcurrencyHelp" required/>
+                        <div id="FontInventoryScanConcurrencyHelp" class="fieldDescription" data-i18n="descFontInventoryScanConcurrency">Applies to inventory scans and validation before publication. The default is 4. Set to 1 for serial processing. Actual concurrency is limited to the number of logical processors available to the Jellyfin process.</div>
+                    </div>
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="FontDeepAnalysisConcurrency" data-i18n="fontDeepAnalysisConcurrency">Font deep analysis concurrency</label>
+                        <input id="FontDeepAnalysisConcurrency" name="FontDeepAnalysisConcurrency" type="number" is="emby-input" min="1" max="2147483647" step="1" aria-describedby="FontDeepAnalysisConcurrencyHelp" required/>
+                        <div id="FontDeepAnalysisConcurrencyHelp" class="fieldDescription" data-i18n="descFontDeepAnalysisConcurrency">The default is 2. Set to 1 for serial processing. Actual concurrency is limited to the number of logical processors available to the Jellyfin process.</div>
+                    </div>
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="FontHistoryRetentionCount" data-i18n="fontHistoryRetention">Analysis reports and inventory generations to retain</label>
+                        <input id="FontHistoryRetentionCount" name="FontHistoryRetentionCount" type="number" is="emby-input" min="0" max="2147483647" step="1" required/>
+                        <div class="fieldDescription" data-i18n="descFontHistoryRetention">Keep the latest N analysis reports and their published inventory generations. Set to 0 to retain all. The current inventory, its analysis report, and reports referenced by pending or running operations are never removed.</div>
+                    </div>
                 </div>
 
-                <h2 data-i18n="fontRenameTab">Filename Renaming</h2>
-                <p class="fieldDescription" data-i18n="ruleSettingsIntro">Metadata case is preserved and the source extension is appended in lowercase. Folders start at the owning custom source root.</p>
-                <div class="inputContainer">
-                    <label class="inputLabel" for="txtFontFileNameTemplate" data-i18n="fileNameRule">Filename stem rule</label>
-                    <input id="txtFontFileNameTemplate" name="FontFileNameTemplate" type="text" is="emby-input" maxlength="16384" spellcheck="false" required/>
-                </div>
-                <div class="fontActionBar">
-                    <button id="CopyDefaultFontNameTemplateButton" type="button" is="emby-button" class="raised emby-button"><span data-i18n="copyDefaultRule">Copy default rule</span></button>
-                    <button id="ResetFontNameTemplateButton" type="button" is="emby-button" class="raised emby-button"><span data-i18n="resetDefaultRule">Reset filename rule</span></button>
-                </div>
-                <textarea id="DefaultFontNameTemplate" class="fontNamingRule" readonly hidden aria-label="Default filename rule"></textarea>
-                <div class="inputContainer">
-                    <label class="inputLabel" for="txtFontFolderTemplate" data-i18n="folderRule">Folder template</label>
-                    <input id="txtFontFolderTemplate" name="FontFolderTemplate" type="text" is="emby-input" maxlength="16384" spellcheck="false"/>
-                </div>
-                <div class="checkboxContainer checkboxContainer-withDescription">
-                    <label class="emby-checkbox-label">
-                        <input id="chkRemoveEmptyFontDirectories" name="RemoveEmptyFontDirectories" type="checkbox" is="emby-checkbox"/>
-                        <span data-i18n="removeEmptyDirs">Remove empty ancestor directories</span>
-                    </label>
-                    <div class="fieldDescription checkboxFieldDescription" data-i18n="removeEmptyHelp">Only remove empty ancestors of successfully moved files.</div>
-                </div>
-                <details class="fontDisclosure">
-                    <summary data-i18n="namingHelp">Template placeholders and examples</summary>
-                    <div id="FontNamingHelpContent" class="fontDetailContent fontDetailGrid"></div>
-                </details>
-                <div id="FontNamingValidation" role="status" aria-live="polite"></div>
-
-                <div class="checkboxContainer checkboxContainer-withDescription">
-                    <label class="emby-checkbox-label">
-                        <input id="EnableAutoScanProcessing" name="EnableAutoScanProcessing" type="checkbox" is="emby-checkbox"/>
-                        <span data-i18n="enableAutoScan">Enable Auto Scan Processing</span>
-                    </label>
-                    <div class="fieldDescription checkboxFieldDescription" data-i18n="descAutoScan">When enabled, the external ASS subtitles of videos added to or updated in the media library (for example after file probing or a metadata refresh) are pre-processed in the background.</div>
-                </div>
-
-                <div class="checkboxContainer checkboxContainer-withDescription">
-                    <label class="emby-checkbox-label">
-                        <input id="EnablePrefetchSubsetting" name="EnablePrefetchSubsetting" type="checkbox" is="emby-checkbox"/>
-                        <span data-i18n="enablePrefetch">Enable Prefetch Next Episode</span>
-                    </label>
-                    <div class="fieldDescription checkboxFieldDescription" data-i18n="descPrefetch">When enabled, the plugin will automatically pre-process all ASS subtitles for the next episode in the background when the user's playback progress nears the end of the current episode.</div>
-                </div>
-
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="PrefetchTriggerPercent" data-i18n="prefetchTrigger">Prefetch Trigger Percent (%)</label>
-                    <input id="PrefetchTriggerPercent" name="PrefetchTriggerPercent" type="number" is="emby-input" min="50" max="99" required/>
-                    <div class="fieldDescription" data-i18n="descPrefetchTrigger">Triggers the pre-processing of the next episode when playback progress reaches this percentage (Recommended: 85).</div>
-                </div>
-
-                <div class="checkboxContainer checkboxContainer-withDescription">
-                    <label class="emby-checkbox-label">
-                        <input id="FallbackToOriginalOnError" name="FallbackToOriginalOnError" type="checkbox" is="emby-checkbox"/>
-                        <span data-i18n="fallbackOnError">Fallback to Original on Error</span>
-                    </label>
-                    <div class="fieldDescription checkboxFieldDescription" data-i18n="descFallback">When enabled, if processing fails, the original subtitle will be seamlessly returned to ensure playback is not interrupted.</div>
+                <div class="verticalSection fontSettingsSection" role="group" aria-labelledby="FontNamingSettingsHeading">
+                    <h2 id="FontNamingSettingsHeading" data-i18n="fontRenameTab">Filename Renaming</h2>
+                    <p class="fieldDescription" data-i18n="ruleSettingsIntro">Metadata case is preserved and the source extension is appended in lowercase. Folders start at the owning custom source root.</p>
+                    <div class="inputContainer">
+                        <label class="inputLabel" for="txtFontFileNameTemplate" data-i18n="fileNameRule">Filename stem rule</label>
+                        <input id="txtFontFileNameTemplate" name="FontFileNameTemplate" type="text" is="emby-input" maxlength="16384" spellcheck="false" required/>
+                        <div class="fontInlineActions">
+                            <button id="CopyDefaultFontNameTemplateButton" type="button" is="emby-button" class="raised emby-button"><span data-i18n="copyDefaultRule">Copy default rule</span></button>
+                            <button id="ResetFontNameTemplateButton" type="button" is="emby-button" class="raised emby-button"><span data-i18n="resetDefaultRule">Reset filename rule</span></button>
+                        </div>
+                        <textarea id="DefaultFontNameTemplate" class="fontNamingRule" readonly hidden aria-label="Default filename rule"></textarea>
+                    </div>
+                    <div class="inputContainer">
+                        <label class="inputLabel" for="txtFontFolderTemplate" data-i18n="folderRule">Folder template</label>
+                        <input id="txtFontFolderTemplate" name="FontFolderTemplate" type="text" is="emby-input" maxlength="16384" spellcheck="false"/>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="chkRemoveEmptyFontDirectories" name="RemoveEmptyFontDirectories" type="checkbox" is="emby-checkbox"/>
+                            <span data-i18n="removeEmptyDirs">Remove empty ancestor directories</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription" data-i18n="removeEmptyHelp">Only remove empty ancestors of successfully moved files.</div>
+                    </div>
+                    <details class="fontDisclosure">
+                        <summary data-i18n="namingHelp">Template placeholders and examples</summary>
+                        <div id="FontNamingHelpContent" class="fontDetailContent fontDetailGrid"></div>
+                    </details>
+                    <div id="FontNamingValidation" role="status" aria-live="polite"></div>
                 </div>
 
                 <div>
@@ -301,8 +371,8 @@
             </section>
 
             <section id="FontManagementPanel" role="tabpanel" aria-labelledby="FontManagementTab" hidden>
-                <div class="emby-tabs" role="tablist" aria-label="Font management views">
-                    <button id="FontOverviewTab" type="button" is="emby-button" class="emby-tab-button emby-button" role="tab" aria-selected="true" aria-controls="FontOverviewView" data-font-tab="overview"><span data-i18n="fontOverviewTab">Overview</span></button>
+                <div class="emby-tabs fontSubTabs" role="tablist" aria-label="Font management views">
+                    <button id="FontOverviewTab" type="button" is="emby-button" class="emby-tab-button emby-button emby-tab-button-active" role="tab" aria-selected="true" aria-controls="FontOverviewView" data-font-tab="overview"><span data-i18n="fontOverviewTab">Overview</span></button>
                     <button id="FontAnalysisTab" type="button" is="emby-button" class="emby-tab-button emby-button" role="tab" aria-selected="false" aria-controls="FontAnalysisView" data-font-tab="analysis"><span data-i18n="fontAnalysisTab">Analysis Reports</span></button>
                     <button id="FontQuarantineTab" type="button" is="emby-button" class="emby-tab-button emby-button" role="tab" aria-selected="false" aria-controls="FontQuarantineView" data-font-tab="quarantine"><span data-i18n="fontQuarantineTab">Quarantine</span></button>
                     <button id="FontRenameTab" type="button" is="emby-button" class="emby-tab-button emby-button" role="tab" aria-selected="false" aria-controls="FontRenameView" data-font-tab="rename"><span data-i18n="fontRenameTab">Filename Renaming</span></button>
@@ -312,23 +382,25 @@
 
                 <section id="FontOverviewView" data-font-view="overview" role="tabpanel" aria-labelledby="FontOverviewTab">
                     <h2 id="FontOverviewHeading" data-i18n="fontOverviewTab">Overview</h2>
-                    <p class="fontSectionIntro" data-i18n="overviewIntro">Published inventory, latest analysis, database health and processing times.</p>
-                    <p class="fontSectionIntro" data-i18n="publicationHelp"></p>
-                    <div id="FontOverviewState" role="status" aria-live="polite"></div>
-                    <dl id="FontOverviewValues" class="fontMetricGrid"></dl>
+                    <p class="fontSectionIntro" data-i18n="overviewIntro">Summary of the font inventory and the latest analysis.</p>
                     <div class="fontActionBar">
-                        <button id="AnalyzeFontsButton" type="button" is="emby-button" class="raised emby-button"><span data-i18n="analyzeFonts">Analyze Fonts</span></button>
+                        <button id="AnalyzeFontsButton" type="button" is="emby-button" class="raised button-submit emby-button"><span data-i18n="analyzeFonts">Analyze Fonts</span></button>
                         <button id="ExportAnalysisButton" type="button" is="emby-button" class="raised emby-button"><span data-i18n="exportReport">Export Report</span></button>
                     </div>
+                    <div id="FontOverviewState" role="status" aria-live="polite"></div>
+                    <div id="FontOverviewValues"></div>
 
-                    <div id="FontDatabaseSummary">
-                        <h3 id="FontDatabaseHeading" class="fontSectionTitle" data-i18n="fontDatabaseTab">Database Health</h3>
-                        <p class="fontSectionIntro" data-i18n="databaseIntro">Storage state and recent font processing times.</p>
-                        <dl id="FontDatabaseValues" class="fontMetricGrid"></dl>
-                        <h3 class="fontSectionTitle" data-i18n="performanceSamples">Performance Samples</h3>
-                        <div class="fontTableScroll"><table class="detailTable"><thead><tr><th data-i18n="phaseColumn">Phase</th><th data-i18n="durationColumn">Duration</th><th data-i18n="itemsColumn">Items</th><th data-i18n="reusedColumn">Reused</th><th data-i18n="recordedColumn">Recorded</th></tr></thead><tbody id="FontPerformanceRows"></tbody></table></div>
-                        <div class="fontActionBar"><button id="RebuildDerivedDataButton" type="button" is="emby-button" class="raised emby-button"><span data-i18n="rebuildDerivedData">Rebuild Derived Data</span></button></div>
-                    </div>
+                    <details id="FontDatabaseSummary" class="fontDisclosure fontTechnicalDetails">
+                        <summary data-i18n="technicalDetails">Technical details: publication rules, database and processing times</summary>
+                        <div class="fontDetailContent">
+                            <p class="fontSectionIntro" data-i18n="publicationHelp"></p>
+                            <h3 id="FontDatabaseHeading" class="fontSectionTitle" data-i18n="fontDatabaseTab">Database Health</h3>
+                            <dl id="FontDatabaseValues" class="fontMetricGrid fontMetricGrid--minor"></dl>
+                            <h3 class="fontSectionTitle" data-i18n="performanceSamples">Performance Samples</h3>
+                            <div class="fontTableScroll"><table class="detailTable"><thead><tr><th data-i18n="phaseColumn">Phase</th><th data-i18n="durationColumn">Duration</th><th data-i18n="itemsColumn">Items</th><th data-i18n="reusedColumn">Reused</th><th data-i18n="recordedColumn">Recorded</th></tr></thead><tbody id="FontPerformanceRows"></tbody></table></div>
+                            <div class="fontActionBar"><button id="RebuildDerivedDataButton" type="button" is="emby-button" class="raised emby-button"><span data-i18n="rebuildDerivedData">Rebuild Derived Data</span></button></div>
+                        </div>
+                    </details>
                 </section>
 
                 <section id="FontAnalysisView" data-font-view="analysis" role="tabpanel" aria-labelledby="FontAnalysisTab" hidden>
@@ -338,41 +410,45 @@
                         <label class="inputLabel inputLabelUnfocused" for="AnalysisBatchSelect" data-i18n="analysisBatch">Analysis Batch</label>
                         <select id="AnalysisBatchSelect" is="emby-select"></select>
                     </div>
-                    <div class="fontFilterGrid" role="group" aria-label="Report filters">
-                        <div class="fontFilterField"><label for="ReportRelationshipFilter" data-i18n="relationshipFilter">Relationship</label>
-                        <select id="ReportRelationshipFilter" is="emby-select">
-                            <option value="" data-i18n="allValues">All</option>
-                            <option value="identicalFileHash">Identical file hash</option>
-                            <option value="strictFaceDuplicate">Strict Face duplicate</option>
-                            <option value="renderingAndLayoutEquivalent">Rendering and layout equivalent</option>
-                            <option value="metadataOnlyDifference">Metadata-only difference</option>
-                            <option value="coverageSuperset">Coverage superset</option>
-                            <option value="coverageVariant">Coverage variant</option>
-                            <option value="smallGlyphDifference">Small glyph difference</option>
-                            <option value="layoutOnlyDifference">Layout-only difference</option>
-                            <option value="hintingOnlyDifference">Hinting-only difference</option>
-                            <option value="versionConflict">Version conflict</option>
-                            <option value="sameIdentityContentConflict">Same-identity content conflict</option>
-                            <option value="postScriptNameConflict">PostScript-name conflict</option>
-                            <option value="crossNameConflict">Cross-name conflict</option>
-                            <option value="independent">Independent fonts</option>
-                            <option value="unclassifiable">Unclassifiable relationship</option>
-                        </select></div>
-                        <div class="fontFilterField"><label for="ReportUnclassifiableFilter" data-i18n="unclassifiableFilter">Unclassifiable State</label>
-                        <select id="ReportUnclassifiableFilter" is="emby-select"><option value="all" data-i18n="allValues">All</option><option value="only" data-i18n="onlyUnclassifiable">Only unclassifiable</option><option value="exclude" data-i18n="excludeUnclassifiable">Exclude unclassifiable</option></select></div>
-                        <div class="fontFilterField"><label for="ReportDirectoryFilter" data-i18n="directoryFilter">Exact Directory</label>
-                        <input id="ReportDirectoryFilter" is="emby-input" type="text" maxlength="4096" /></div>
-                        <div class="fontFilterField"><label for="ReportTechnologyFilter" data-i18n="technologyFilter">Technology</label>
-                        <select id="ReportTechnologyFilter" is="emby-select"><option value="" data-i18n="allValues">All</option><option value="TrueType">TrueType</option><option value="OpenType">OpenType</option><option value="OpenType CFF">OpenType CFF</option><option value="OpenType CFF2">OpenType CFF2</option></select></div>
-                        <div class="fontFilterField"><label for="ReportActionFilter" data-i18n="actionFilter">Action</label>
-                        <select id="ReportActionFilter" is="emby-select"><option value="" data-i18n="allValues">All</option><option value="retain">Retain</option><option value="quarantineCandidate">Quarantine candidate</option><option value="reportOnly">Report only</option><option value="conflict">Conflict</option></select></div>
-                        <button id="ReportApplyFilters" type="button" is="emby-button" class="raised emby-button fontFilterButton"><span data-i18n="applyFilters">Apply Filters</span></button>
-                    </div>
-                    <div class="fontActionBar fontReportActions">
-                        <button id="QuarantineSelectedButton" type="button" is="emby-button" class="raised emby-button" disabled><span data-i18n="quarantineSelected">Quarantine Selected</span></button>
+                    <details id="ReportFilterPanel" class="fontFilterPanel" open>
+                        <summary id="ReportFilterSummary" data-i18n="filterPanel">Filters</summary>
+                        <div class="fontFilterGrid" role="group" aria-label="Report filters">
+                            <div class="fontFilterField"><label for="ReportRelationshipFilter" data-i18n="relationshipFilter">Relationship</label>
+                            <select id="ReportRelationshipFilter" is="emby-select">
+                                <option value="" data-i18n="allValues">All</option>
+                                <option value="identicalFileHash">Identical file hash</option>
+                                <option value="strictFaceDuplicate">Strict Face duplicate</option>
+                                <option value="renderingAndLayoutEquivalent">Rendering and layout equivalent</option>
+                                <option value="metadataOnlyDifference">Metadata-only difference</option>
+                                <option value="coverageSuperset">Coverage superset</option>
+                                <option value="coverageVariant">Coverage variant</option>
+                                <option value="smallGlyphDifference">Small glyph difference</option>
+                                <option value="layoutOnlyDifference">Layout-only difference</option>
+                                <option value="hintingOnlyDifference">Hinting-only difference</option>
+                                <option value="versionConflict">Version conflict</option>
+                                <option value="sameIdentityContentConflict">Same-identity content conflict</option>
+                                <option value="postScriptNameConflict">PostScript-name conflict</option>
+                                <option value="crossNameConflict">Cross-name conflict</option>
+                                <option value="independent">Independent fonts</option>
+                                <option value="unclassifiable">Unclassifiable relationship</option>
+                            </select></div>
+                            <div class="fontFilterField"><label for="ReportUnclassifiableFilter" data-i18n="unclassifiableFilter">Unclassifiable State</label>
+                            <select id="ReportUnclassifiableFilter" is="emby-select"><option value="all" data-i18n="allValues">All</option><option value="only" data-i18n="onlyUnclassifiable">Only unclassifiable</option><option value="exclude" data-i18n="excludeUnclassifiable">Exclude unclassifiable</option></select></div>
+                            <div class="fontFilterField"><label for="ReportDirectoryFilter" data-i18n="directoryFilter">Exact Directory</label>
+                            <input id="ReportDirectoryFilter" is="emby-input" type="text" maxlength="4096" /></div>
+                            <div class="fontFilterField"><label for="ReportTechnologyFilter" data-i18n="technologyFilter">Technology</label>
+                            <select id="ReportTechnologyFilter" is="emby-select"><option value="" data-i18n="allValues">All</option><option value="TrueType">TrueType</option><option value="OpenType">OpenType</option><option value="OpenType CFF">OpenType CFF</option><option value="OpenType CFF2">OpenType CFF2</option></select></div>
+                            <div class="fontFilterField"><label for="ReportActionFilter" data-i18n="actionFilter">Action</label>
+                            <select id="ReportActionFilter" is="emby-select"><option value="" data-i18n="allValues">All</option><option value="retain">Retain</option><option value="quarantineCandidate">Quarantine candidate</option><option value="reportOnly">Report only</option><option value="conflict">Conflict</option></select></div>
+                            <button id="ReportApplyFilters" type="button" is="emby-button" class="raised emby-button fontFilterButton"><span data-i18n="applyFilters">Apply Filters</span></button>
+                        </div>
+                    </details>
+                    <div class="fontSelectionBar" role="group" aria-label="Report selection">
+                        <button id="QuarantineSelectedButton" type="button" is="emby-button" class="raised button-submit emby-button" disabled><span data-i18n="quarantineSelected">Quarantine Selected</span></button>
+                        <button id="ReportSelectPageButton" type="button" is="emby-button" class="raised emby-button" disabled><span data-i18n="selectPage">Select page</span></button>
                         <button id="ClearReportSelectionButton" type="button" is="emby-button" class="raised emby-button" disabled><span data-i18n="clearSelection">Clear selection</span></button>
-                        <span id="ReportSelectionStatus" role="status" aria-live="polite"></span>
-                        <button id="QuarantineAllVerifiedButton" type="button" is="emby-button" class="raised emby-button"><span data-i18n="quarantineAllVerified">Quarantine All Verified</span></button>
+                        <span id="ReportSelectionStatus" class="fontSelectionStatus" role="status" aria-live="polite"></span>
+                        <button id="QuarantineAllVerifiedButton" type="button" is="emby-button" class="raised emby-button fontButton--caution"><span data-i18n="quarantineAllVerified">Quarantine All Verified</span></button>
                     </div>
                     <div id="FontReportState" role="status" aria-live="polite"></div>
                     <div id="analysis-report-rows" class="fontReportList"></div>
@@ -395,6 +471,13 @@
                         <button id="QuarantinePendingTab" type="button" is="emby-button" class="emby-button" aria-pressed="false" data-i18n="quarantineWaiting">Pending</button>
                         <button id="QuarantineFailedTab" type="button" is="emby-button" class="emby-button" aria-pressed="false" data-i18n="quarantineFailed">Failed</button>
                     </div>
+                    <div class="fontSelectionBar" role="group" aria-label="Quarantine actions">
+                        <button id="RestoreSelectedButton" type="button" is="emby-button" class="raised button-submit emby-button" hidden><span data-i18n="restoreSelected">Restore Selected Fonts</span></button>
+                        <button id="QuarantineSelectPageButton" type="button" is="emby-button" class="raised emby-button" hidden><span data-i18n="selectPage">Select page</span></button>
+                        <span id="QuarantineSelectionStatus" class="fontSelectionStatus" role="status" aria-live="polite"></span>
+                        <button id="RefreshQuarantineButton" type="button" is="emby-button" class="raised emby-button"><span data-i18n="refreshQuarantine">Refresh</span></button>
+                        <button id="PurgeExpiredButton" type="button" is="emby-button" class="raised emby-button fontButton--danger"><span data-i18n="purgeExpired">Purge Expired</span></button>
+                    </div>
                     <div id="FontQuarantineState" role="status" aria-live="polite"></div>
                     <div id="FontQuarantineRows" class="fontQuarantineList"></div>
                     <div class="fontPageControls">
@@ -406,14 +489,10 @@
                         </label>
                         <button id="QuarantineNextPage" type="button" is="emby-button" class="raised emby-button"><span data-i18n="nextPage">Next</span></button>
                     </div>
-                    <button id="RefreshQuarantineButton" type="button" is="emby-button" class="raised emby-button"><span data-i18n="refreshQuarantine">Refresh</span></button>
-                    <button id="RestoreSelectedButton" type="button" is="emby-button" class="raised emby-button"><span data-i18n="restoreSelected">Restore Selected Fonts</span></button>
-                    <button id="PurgeExpiredButton" type="button" is="emby-button" class="raised emby-button"><span data-i18n="purgeExpired">Purge Expired</span></button>
                 </section>
 
                 <section id="FontRenameView" data-font-view="rename" role="tabpanel" aria-labelledby="FontRenameTab" hidden>
                     <h2 id="FontRenameHeading" data-i18n="fontRenameTab">Filename Renaming</h2>
-                    <p class="fontSectionIntro" data-i18n="publicationHelp"></p>
                     <p class="fontSectionIntro" data-i18n="renameIntro">Review current source paths and targets before execution.</p>
                     <div class="fontActionBar">
                         <button id="RefreshRenameCandidatesButton" type="button" is="emby-button" class="raised emby-button"><span data-i18n="refreshRenameCandidates">Refresh rename candidates</span></button>
@@ -430,6 +509,12 @@
                         <button id="RenameStatus-renamed" type="button" is="emby-button" role="tab" aria-selected="false" class="emby-button"><span data-i18n="renameRenamedFilter">Renamed</span></button>
                         <button id="RenameStatus-rolledback" type="button" is="emby-button" role="tab" aria-selected="false" class="emby-button"><span data-i18n="renameRolledbackFilter">Rolled back</span></button>
                     </div>
+                    <div id="RenameActions" class="fontSelectionBar" role="group" aria-label="Rename actions">
+                        <button id="NormalizeSelectedButton" type="button" is="emby-button" class="raised button-submit emby-button"><span data-i18n="normalizeSelected">Rename Selected</span></button>
+                        <button id="RollbackSelectedButton" type="button" is="emby-button" class="raised emby-button" hidden><span data-i18n="rollbackSelected">Rollback Selected</span></button>
+                        <button id="RenameSelectPageButton" type="button" is="emby-button" class="raised emby-button" disabled><span data-i18n="selectPage">Select page</span></button>
+                        <span id="RenameSelectionStatus" class="fontSelectionStatus" role="status" aria-live="polite"></span>
+                    </div>
                     <div id="FontRenameState" role="status" aria-live="polite"></div>
                     <div id="FontRenameRows" class="fontRenameList"></div>
                     <div class="fontPageControls">
@@ -440,10 +525,6 @@
                             <select id="RenameItemsPageSelect" is="emby-select" disabled></select>
                         </label>
                         <button id="RenameItemsNextPage" type="button" is="emby-button" class="raised emby-button"><span data-i18n="nextPage">Next</span></button>
-                    </div>
-                    <div class="fontActionBar">
-                        <button id="NormalizeSelectedButton" type="button" is="emby-button" class="raised emby-button"><span data-i18n="normalizeSelected">Rename Selected</span></button>
-                        <button id="RollbackSelectedButton" type="button" is="emby-button" class="raised emby-button"><span data-i18n="rollbackSelected">Rollback Selected</span></button>
                     </div>
                 </section>
 
