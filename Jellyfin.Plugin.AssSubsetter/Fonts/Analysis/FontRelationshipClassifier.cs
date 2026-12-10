@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
@@ -136,11 +137,14 @@ public sealed class FontRelationshipClassifier
         var differingGlyphs = DifferingGlyphs(left, right);
         if (SmallGlyphDifference(left, right, differingGlyphs))
         {
+            // A newer release of the same font that redraws a few glyphs, and keeps the mapping, layout, hinting and
+            // font-wide metrics of the older one, replaces it: the redrawn glyphs are the vendor's corrections.
+            (var leftReplaces, var rightReplaces) = NewerReleaseDirections(left, right);
             return new FontRelationshipResult(
                 FontRelationshipKind.SmallGlyphDifference,
-                false,
-                false,
-                ["glyphs.bounded-difference"],
+                leftReplaces,
+                rightReplaces,
+                leftReplaces || rightReplaces ? ["glyphs.bounded-difference", "version.newer"] : ["glyphs.bounded-difference"],
                 differingGlyphs);
         }
 
@@ -154,11 +158,7 @@ public sealed class FontRelationshipClassifier
             return Result(FontRelationshipKind.HintingOnlyDifference, false, false, "semantics.hinting");
         }
 
-        if (left.Identity.Version.IsReliable
-            && right.Identity.Version.IsReliable
-            && left.Identity.Version.Value.HasValue
-            && right.Identity.Version.Value.HasValue
-            && left.Identity.Version.Value != right.Identity.Version.Value)
+        if (CompareVersions(left, right) is { } order && order != 0)
         {
             return Result(FontRelationshipKind.VersionConflict, false, false, "identity.same", "version.orderable");
         }
@@ -305,7 +305,71 @@ public sealed class FontRelationshipClassifier
             && SameIdentity(left, right)
             && SemanticGroupsEqual(left, right, _functionalGroups.Where(group => group != FontSemanticGroup.OutlinesAndMetrics))
             && CoverageEqual(left, right)
-            && SelectorsEqual(left, right);
+            && SelectorsEqualExceptChangedGlyphs(left, right, differingGlyphs);
+    }
+
+    /// <summary>
+    /// Like <see cref="SelectorsEqual"/>, except that a variation sequence may render differently when it shows the very
+    /// glyph of its base character and that character is one of the differing glyphs: it is the same redrawn glyph,
+    /// already counted once. 鮻 and 鮻 with VS17 in A P-OTF KizaKinryou Std 1.003 and 1.004 are one such glyph.
+    /// </summary>
+    private static bool SelectorsEqualExceptChangedGlyphs(FontFaceEvidence left, FontFaceEvidence right, uint[] differingGlyphs)
+    {
+        if (!left.VariationSelectors.SetEquals(right.VariationSelectors)
+            || left.VariationFingerprints.Count != right.VariationFingerprints.Count)
+        {
+            return false;
+        }
+
+        foreach (var (sequence, fingerprint) in right.VariationFingerprints)
+        {
+            if (!left.VariationFingerprints.TryGetValue(sequence, out var other)
+                || (!Equal(fingerprint, other) && !ShowsDifferingBaseGlyph(left, right, sequence, differingGlyphs)))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool ShowsDifferingBaseGlyph(FontFaceEvidence left, FontFaceEvidence right, ulong sequence, uint[] differingGlyphs)
+    {
+        // Variation keys hold the selector above bit 21 and the base scalar below it.
+        var baseCharacter = (uint)(sequence & 0x1FFFFF);
+        return Array.BinarySearch(differingGlyphs, baseCharacter) >= 0
+            && ShowsBaseGlyph(left, sequence, baseCharacter)
+            && ShowsBaseGlyph(right, sequence, baseCharacter);
+    }
+
+    private static bool ShowsBaseGlyph(FontFaceEvidence face, ulong sequence, uint baseCharacter)
+        => face.VariationGlyphs.TryGetValue(sequence, out var glyph)
+            && Glyphs(face).TryGetGlyph(baseCharacter, out var baseGlyph)
+            && glyph == baseGlyph;
+
+    /// <summary>Compares two reliable declared versions; <see langword="null"/> when either is missing or unreliable.</summary>
+    private static int? CompareVersions(FontFaceEvidence left, FontFaceEvidence right)
+        => left.Identity.Version is { IsReliable: true, Value: { } leftVersion }
+            && right.Identity.Version is { IsReliable: true, Value: { } rightVersion }
+                ? leftVersion.CompareTo(rightVersion)
+                : null;
+
+    /// <summary>
+    /// Lets the newer of two releases with a small glyph difference replace the older one, when both declare reliable,
+    /// different versions, their font-wide metrics are equal and the newer one answers every name the older one does.
+    /// </summary>
+    private static (bool LeftReplacesRight, bool RightReplacesLeft) NewerReleaseDirections(FontFaceEvidence left, FontFaceEvidence right)
+    {
+        var order = CompareVersions(left, right);
+        if (order is null or 0
+            || left.FontMetricsFingerprint.IsEmpty
+            || !Equal(left.FontMetricsFingerprint, right.FontMetricsFingerprint))
+        {
+            return (false, false);
+        }
+
+        (var leftNames, var rightNames) = ReplacementDirections(left, right);
+        return (order > 0 && leftNames, order < 0 && rightNames);
     }
 
     private static bool OnlySemanticGroupDiffers(FontFaceEvidence left, FontFaceEvidence right, FontSemanticGroup differingGroup)
@@ -566,6 +630,30 @@ public sealed class FontRelationshipClassifier
         public int Count { get; }
 
         public bool IsComplete { get; }
+
+        /// <summary>Finds the glyph a character maps to.</summary>
+        public bool TryGetGlyph(uint codePoint, out ushort glyph)
+        {
+            glyph = 0;
+            if (!IsComplete)
+            {
+                return false;
+            }
+
+            var index = Array.BinarySearch(Starts, codePoint);
+            if (index < 0)
+            {
+                index = ~index - 1;
+            }
+
+            if (index < 0 || codePoint > Ends[index])
+            {
+                return false;
+            }
+
+            glyph = BinaryPrimitives.ReadUInt16BigEndian(Map.Span.Slice(checked((int)((Offsets[index] + (codePoint - Starts[index])) * 2)), 2));
+            return true;
+        }
 
         public bool FingerprintsComplete(FontFaceEvidence face)
         {

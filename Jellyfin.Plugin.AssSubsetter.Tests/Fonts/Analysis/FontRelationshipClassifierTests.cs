@@ -478,6 +478,83 @@ public sealed class FontRelationshipClassifierTests
     }
 
     [Fact]
+    public void Classify_NewerReleaseWithSmallGlyphDifferenceShouldReplaceOlder()
+    {
+        var older = Release(Face(coverage: Range(0, 1_599)), 1.003m);
+        var newer = Release(GlyphVariant(Face(coverage: Range(0, 1_599), marker: "right"), 1), 1.004m);
+
+        var result = _classifier.Classify(older, newer);
+        var swapped = _classifier.Classify(newer, older);
+
+        Assert.Equal(FontRelationshipKind.SmallGlyphDifference, result.Kind);
+        Assert.False(result.LeftCanReplaceRight);
+        Assert.True(result.RightCanReplaceLeft);
+        Assert.Equal(["glyphs.bounded-difference", "version.newer"], result.EvidenceKeys);
+        Assert.Equal<uint>([0], result.DifferingCodePoints);
+        Assert.True(swapped.LeftCanReplaceRight);
+        Assert.False(swapped.RightCanReplaceLeft);
+    }
+
+    [Theory]
+    [InlineData("same-version")]
+    [InlineData("unreliable-version")]
+    [InlineData("different-font-metrics")]
+    [InlineData("no-font-metrics")]
+    [InlineData("newer-lacks-a-name")]
+    public void Classify_SmallGlyphDifferenceShouldReplaceOnlyWithANewerMatchingRelease(string variant)
+    {
+        var older = Release(Face(coverage: Range(0, 1_599)), 1.003m);
+        var newer = Release(GlyphVariant(Face(coverage: Range(0, 1_599), marker: "right"), 1), 1.004m);
+        (older, newer) = variant switch
+        {
+            "same-version" => (older, Release(newer, 1.003m)),
+            "unreliable-version" => (older, Release(newer, 1.004m, reliable: false)),
+            "different-font-metrics" => (older, Release(newer, 1.004m, "other-font-metrics")),
+            "no-font-metrics" => (Release(older, 1.003m, string.Empty), Release(newer, 1.004m, string.Empty)),
+            _ => (older with { Identity = WithLookupAlias(older.Identity, "EXAMPLE LEGACY") }, newer)
+        };
+
+        var result = _classifier.Classify(older, newer);
+
+        Assert.Equal(FontRelationshipKind.SmallGlyphDifference, result.Kind);
+        Assert.False(result.LeftCanReplaceRight);
+        Assert.False(result.RightCanReplaceLeft);
+        Assert.Equal(["glyphs.bounded-difference"], result.EvidenceKeys);
+    }
+
+    [Theory]
+    [InlineData(0u, (ushort)1, true)] // The sequence shows the redrawn glyph of its base character.
+    [InlineData(0u, (ushort)2, false)] // The sequence shows a glyph of its own.
+    [InlineData(50u, (ushort)51, false)] // The base character was not redrawn.
+    public void Classify_VariationSequenceShouldCountItsRedrawnBaseGlyphOnce(uint baseCharacter, ushort sequenceGlyph, bool sameGlyph)
+    {
+        var sequence = ((ulong)0xfe0f << 21) | baseCharacter;
+        var glyphs = new Dictionary<ulong, ushort> { [sequence] = sequenceGlyph };
+        var left = Face(coverage: Range(0, 1_599)) with
+        {
+            VariationGlyphs = glyphs,
+            VariationFingerprints = new Dictionary<ulong, ReadOnlyMemory<byte>> { [sequence] = Bytes("sequence-old") }
+        };
+        var right = GlyphVariant(Face(coverage: Range(0, 1_599), marker: "right"), 1) with
+        {
+            VariationGlyphs = glyphs,
+            VariationFingerprints = new Dictionary<ulong, ReadOnlyMemory<byte>> { [sequence] = Bytes("sequence-new") }
+        };
+
+        var result = _classifier.Classify(left, right);
+
+        if (sameGlyph)
+        {
+            Assert.Equal(FontRelationshipKind.SmallGlyphDifference, result.Kind);
+            Assert.Equal<uint>([0], result.DifferingCodePoints);
+        }
+        else
+        {
+            Assert.Equal(FontRelationshipKind.SameIdentityContentConflict, result.Kind);
+        }
+    }
+
+    [Fact]
     public void Classify_ShouldVerifyGlyphsEvenWhenSemanticFingerprintsMatch()
     {
         // Equal semantic fingerprints are not trusted on their own: the verified cmap glyph IDs must match too.
@@ -681,6 +758,16 @@ public sealed class FontRelationshipClassifierTests
             }
         };
     }
+
+    private static FontFaceEvidence Release(FontFaceEvidence face, decimal version, string fontMetrics = "font-metrics", bool reliable = true)
+        => face with
+        {
+            FontMetricsFingerprint = fontMetrics.Length == 0 ? ReadOnlyMemory<byte>.Empty : Bytes(fontMetrics),
+            Identity = face.Identity with
+            {
+                Version = new FontVersionEvidence(version, reliable, ["head.fontRevision", "name.5", "name.3"])
+            }
+        };
 
     private static FontFaceEvidence ConflictingIdentity(FontFaceEvidence face, bool samePostScript, bool crossName = false)
     {

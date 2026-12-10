@@ -55,6 +55,12 @@ public sealed record FontFaceEvidence
     public IReadOnlyDictionary<FontSemanticGroup, ReadOnlyMemory<byte>> SemanticFingerprints { get; init; }
         = new Dictionary<FontSemanticGroup, ReadOnlyMemory<byte>>();
 
+    /// <summary>
+    /// Gets the digest of the font-wide metrics that lay out every glyph: line, caret, strikeout and underline metrics,
+    /// units per em and the glyph count, without the extremes a redrawn glyph moves. Empty when it was not computed.
+    /// </summary>
+    public ReadOnlyMemory<byte> FontMetricsFingerprint { get; init; }
+
     /// <summary>Gets normalized identity and version declarations.</summary>
     public required FontIdentityEvidence Identity { get; init; }
 

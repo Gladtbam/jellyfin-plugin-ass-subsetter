@@ -20,15 +20,6 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 public sealed class FontQuarantineManager
 {
     private static readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web);
-    private static readonly HashSet<FontRelationshipKind> _automaticRelationshipKinds =
-    [
-        FontRelationshipKind.IdenticalFileHash,
-        FontRelationshipKind.StrictFaceDuplicate,
-        FontRelationshipKind.RenderingAndLayoutEquivalent,
-        FontRelationshipKind.MetadataOnlyDifference,
-        FontRelationshipKind.CoverageSuperset
-    ];
-
     private readonly IFontRepository _repository;
     private readonly ILogger<FontQuarantineManager> _logger;
     private readonly FontMaintenanceCoordinator _coordinator;
@@ -1185,7 +1176,7 @@ public sealed class FontQuarantineManager
                 var left = Math.Min(replacement.Id, target.Id);
                 var right = Math.Max(replacement.Id, target.Id);
                 if (!relations.TryGetValue((left, right), out var relation)
-                    || !_automaticRelationshipKinds.Contains(relation.RelationshipKind)
+                    || !FontReplacementRules.IsAutomatic(relation.RelationshipKind, relation.ReplacementDirection)
                     || (relation.ReplacementDirection != FontReplacementDirection.Both
                         && !(replacement.Id == left && relation.ReplacementDirection == FontReplacementDirection.LeftReplacesRight)
                         && !(replacement.Id == right && relation.ReplacementDirection == FontReplacementDirection.RightReplacesLeft)))
@@ -1702,7 +1693,7 @@ public sealed class FontQuarantineManager
                 || (proof.ReplacementFaceId == left && proof.ReplacementDirection == FontReplacementDirection.LeftReplacesRight)
                 || (proof.ReplacementFaceId == right && proof.ReplacementDirection == FontReplacementDirection.RightReplacesLeft);
             return replacementFileIds.Contains(proof.ReplacementFileId)
-                && _automaticRelationshipKinds.Contains(proof.RelationshipKind)
+                && FontReplacementRules.IsAutomatic(proof.RelationshipKind, proof.ReplacementDirection)
                 && directionValid
                 && !string.IsNullOrWhiteSpace(proof.Technology);
         });

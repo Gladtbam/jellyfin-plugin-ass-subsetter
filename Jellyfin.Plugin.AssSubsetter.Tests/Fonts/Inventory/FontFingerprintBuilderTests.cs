@@ -149,4 +149,59 @@ public sealed class FontFingerprintBuilderTests
             collectedFingerprint.StrictFingerprint.ToArray(),
             FontFingerprintBuilder.BuildStrictFingerprint(collected).ToArray());
     }
+
+    [Theory]
+    [InlineData("head", 4, false)] // fontRevision
+    [InlineData("head", 28, false)] // modified
+    [InlineData("head", 36, false)] // xMin
+    [InlineData("hhea", 10, false)] // advanceWidthMax
+    [InlineData("hhea", 16, false)] // xMaxExtent
+    [InlineData("hhea", 34, false)] // numberOfHMetrics
+    [InlineData("OS/2", 2, false)] // xAvgCharWidth
+    [InlineData("OS/2", 58, false)] // achVendID
+    [InlineData("post", 0, false)] // version
+    [InlineData("head", 18, true)] // unitsPerEm
+    [InlineData("hhea", 4, true)] // ascender
+    [InlineData("hhea", 20, true)] // caretSlopeRun
+    [InlineData("OS/2", 68, true)] // sTypoAscender
+    [InlineData("post", 8, true)] // underlinePosition
+    [InlineData("maxp", 4, true)] // numGlyphs
+    [InlineData("vhea", 4, true)] // vertTypoAscender
+    public void BuildFontMetrics_ShouldIgnoreWhatARedrawnGlyphMovesAndKeepLineMetrics(string tag, int offset, bool changes)
+    {
+        var original = FontMetrics(tables => { });
+        var edited = FontMetrics(tables => tables[tag][offset] ^= 0x5a);
+
+        Assert.Equal(changes, !original.SequenceEqual(edited));
+    }
+
+    [Fact]
+    public void BuildFontMetrics_ShouldTellAnAbsentTableFromAPresentOne()
+    {
+        Assert.NotEqual(FontMetrics(tables => { }), FontMetrics(tables => tables.Remove("vhea")));
+    }
+
+    private static byte[] FontMetrics(Action<Dictionary<string, byte[]>> edit)
+    {
+        var tables = new Dictionary<string, byte[]>(StringComparer.Ordinal)
+        {
+            ["head"] = Filled(54, 1),
+            ["hhea"] = Filled(36, 2),
+            ["maxp"] = Filled(6, 3),
+            ["OS/2"] = Filled(96, 4),
+            ["post"] = Filled(32, 5),
+            ["vhea"] = Filled(36, 6)
+        };
+        edit(tables);
+        var builder = TestFontBuilder.Sfnt().WithName("Metrics");
+        foreach (var (tag, data) in tables)
+        {
+            builder.WithTable(tag, data);
+        }
+
+        return FontFingerprintBuilder.BuildFontMetrics(OpenTypeFontReader.Read(builder.Build()).Faces[0]).ToArray();
+    }
+
+    private static byte[] Filled(int length, byte seed)
+        => [.. Enumerable.Range(0, length).Select(index => (byte)(seed + index))];
 }

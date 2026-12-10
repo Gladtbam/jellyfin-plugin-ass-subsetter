@@ -86,7 +86,59 @@ public sealed class FontDuplicateAnalyzerTests
         using var evidence = JsonDocument.Parse(relation.EvidenceJson);
         Assert.Equal([0x42U], evidence.RootElement.GetProperty("differingCodePoints").EnumerateArray().Select(value => value.GetUInt32()));
         Assert.Equal(["OutlinesAndMetrics"], evidence.RootElement.GetProperty("differenceTypes").EnumerateArray().Select(value => value.GetString()));
+        Assert.DoesNotContain(persisted.Groups.SelectMany(group => group.Members), member => member.Decision == DuplicateGroupMemberDecision.QuarantineCandidate);
     }
+
+    [Fact]
+    public async Task AnalyzeAsync_ShouldLetANewerReleaseThatRedrawsAGlyphReplaceTheOlderOne()
+    {
+        var characters = Enumerable.Range(0x41, 100).ToDictionary(value => (uint)value, _ => Bytes("glyph"));
+        var older = Evidence(1, 10, "older.otf", 100) with
+        {
+            FileHash = Bytes("older-file"),
+            StrictFingerprint = Bytes("older-face"),
+            UnicodeCoverage = [new UnicodeRange(0x41, 0xa4)],
+            GlyphMap = GlyphMap(0x41, 0xa4),
+            CharacterFingerprints = characters,
+            FontMetricsFingerprint = Bytes("font-metrics"),
+            SemanticFingerprints = new Dictionary<FontSemanticGroup, ReadOnlyMemory<byte>>
+            {
+                [FontSemanticGroup.OutlinesAndMetrics] = Bytes("older-outlines")
+            }
+        };
+        var newer = older with
+        {
+            FaceId = 2,
+            FileId = 20,
+            PhysicalFileId = "newer.otf",
+            FileHash = Bytes("newer-file"),
+            StrictFingerprint = Bytes("newer-face"),
+            CharacterFingerprints = new Dictionary<uint, ReadOnlyMemory<byte>>(characters) { [0x42] = Bytes("redrawn-glyph") },
+            SemanticFingerprints = new Dictionary<FontSemanticGroup, ReadOnlyMemory<byte>>
+            {
+                [FontSemanticGroup.OutlinesAndMetrics] = Bytes("newer-outlines")
+            },
+            Identity = older.Identity with { Version = new FontVersionEvidence(1.1m, true, ["head.fontRevision", "name.5"]) }
+        };
+        var source = new StubEvidenceSource(new FontAnalysisSnapshot(
+            [older, newer],
+            new DirectoryPolicySnapshot([
+                RetentionFile(10, "older.otf", 100, 1),
+                RetentionFile(20, "newer.otf", 100, 2)
+            ])));
+        var analyzer = new FontDuplicateAnalyzer(
+            source, new FontRelationshipClassifier(), new FontRetentionSelector(), TimeProvider.System);
+
+        var result = await analyzer.AnalyzeAsync(42, null, TestContext.Current.CancellationToken);
+
+        var relation = Assert.Single(result.Relations);
+        Assert.Equal(FontRelationshipKind.SmallGlyphDifference, relation.RelationshipKind);
+        Assert.Equal(FontReplacementDirection.RightReplacesLeft, relation.ReplacementDirection);
+        var group = Assert.Single(result.Groups);
+        Assert.Equal(2, group.RetainedFaceId);
+        Assert.Equal(DuplicateGroupMemberDecision.QuarantineCandidate, Assert.Single(group.Members, member => member.FaceId == 1).Decision);
+    }
+
     [Fact]
     public async Task AnalyzeAsync_ShouldPersistSpecificIncompleteEvidenceReasons()
     {

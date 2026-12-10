@@ -58,7 +58,8 @@ internal static class FontReportReplacementProjector
         var covered = new HashSet<FontReportRelation>();
         foreach (var relation in batch.Relations)
         {
-            if (relation.ReplacementDirection == FontReplacementDirection.None || !IsReplacement(relation.RelationshipKind))
+            if (relation.ReplacementDirection == FontReplacementDirection.None
+                || !FontReplacementRules.IsAutomatic(relation.RelationshipKind, relation.ReplacementDirection))
             {
                 continue;
             }
@@ -101,9 +102,4 @@ internal static class FontReportReplacementProjector
 
         return (rows, covered);
     }
-
-    private static bool IsReplacement(FontRelationshipKind kind) => kind is
-        FontRelationshipKind.IdenticalFileHash or FontRelationshipKind.StrictFaceDuplicate or
-        FontRelationshipKind.RenderingAndLayoutEquivalent or FontRelationshipKind.MetadataOnlyDifference or
-        FontRelationshipKind.CoverageSuperset;
 }

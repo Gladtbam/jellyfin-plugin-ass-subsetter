@@ -129,6 +129,20 @@ public sealed class FontIdentityResolverTests
     }
 
     [Fact]
+    public void CoversLookupNames_ShouldTreatFullAndPostScriptNamesAsOneExactNameRole()
+    {
+        // A P-OTF KizaKinryou Std 1.003 also lists its PostScript name as a full name; 1.004 keeps it as the
+        // PostScript name only. An exact request for that name finds either release.
+        var older = LookupIdentity(Record("Foo", Name(1, "Foo"), Name(4, "Foo Regular"), Name(4, "Foo-Regular"), Name(6, "Foo-Regular")));
+        var newer = LookupIdentity(Record("Foo", Name(1, "Foo"), Name(4, "Foo Regular"), Name(6, "Foo-Regular")));
+        var renamed = LookupIdentity(Record("Foo", Name(1, "Foo"), Name(4, "Foo Regular"), Name(6, "Foo-Std")));
+
+        Assert.True(FontIdentityResolver.CoversLookupNames(newer, older));
+        Assert.True(FontIdentityResolver.CoversLookupNames(older, newer));
+        Assert.False(FontIdentityResolver.CoversLookupNames(renamed, older));
+    }
+
+    [Fact]
     public void CoversLookupNames_ShouldRequireEveryFamilyRecordOfTheRemovedFace()
     {
         // FamilyName prefers ID 16, but a family request also matches every Name ID 1 record.

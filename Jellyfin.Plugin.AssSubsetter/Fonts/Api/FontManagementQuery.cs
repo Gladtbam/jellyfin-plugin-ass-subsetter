@@ -215,7 +215,7 @@ public sealed class FontManagementQuery
                 relation.Id,
                 relation.RelationshipKind,
                 relation.RelationshipKind == FontRelationshipKind.Unclassifiable,
-                GetAction(relation.RelationshipKind, membersByFace[relation.LeftFaceId].Concat(membersByFace[relation.RightFaceId])),
+                GetAction(relation.RelationshipKind, relation.ReplacementDirection, membersByFace[relation.LeftFaceId].Concat(membersByFace[relation.RightFaceId])),
                 [.. evidence.Select(item => item.File.Id).Distinct().Order()],
                 [.. evidence.Select(item => item.Face.Id).Distinct().Order()],
                 [.. evidence.Select(item => item.File.Path).Distinct(FontPathComparison.Comparer).Order(FontPathComparison.Comparer)],
@@ -551,13 +551,9 @@ public sealed class FontManagementQuery
             ?? throw new ArgumentException("The technology filter is not supported.", nameof(value));
     }
 
-    private static FontReportAction GetAction(FontRelationshipKind relationship, IEnumerable<FontReportMember> members)
+    private static FontReportAction GetAction(FontRelationshipKind relationship, FontReplacementDirection direction, IEnumerable<FontReportMember> members)
     {
-        if (relationship is FontRelationshipKind.IdenticalFileHash or
-            FontRelationshipKind.StrictFaceDuplicate or
-            FontRelationshipKind.RenderingAndLayoutEquivalent or
-            FontRelationshipKind.MetadataOnlyDifference or
-            FontRelationshipKind.CoverageSuperset
+        if (FontReplacementRules.IsAutomatic(relationship, direction)
             && members.Any(member => member.Decision == DuplicateGroupMemberDecision.QuarantineCandidate))
         {
             return FontReportAction.QuarantineCandidate;

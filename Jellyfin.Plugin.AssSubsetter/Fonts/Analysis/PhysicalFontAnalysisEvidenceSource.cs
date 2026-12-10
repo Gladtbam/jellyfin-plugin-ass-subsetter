@@ -27,7 +27,7 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
     // evidence keeps the names the inspector decoded, so a new inspection version is part of it.
     internal static readonly string DeepEvidenceKey = string.Join(
         '|',
-        "deep-v12",
+        "deep-v13",
         "inspection-" + FontFaceInspector.InspectionVersion.ToString(CultureInfo.InvariantCulture),
         RuntimeInformation.ProcessArchitecture,
         typeof(SKTypeface).Assembly.GetName().Version,
@@ -486,6 +486,7 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
                     FileHash = file.Sha256,
                     StrictFingerprint = fingerprints.StrictFingerprint,
                     SemanticFingerprints = fingerprints.SemanticFingerprints,
+                    FontMetricsFingerprint = FontFingerprintBuilder.BuildFontMetrics(sourceFace),
                     Identity = identity,
                     Technology = inspected.Technology,
                     UnitsPerEm = inspected.UnitsPerEm,
@@ -597,6 +598,7 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
         using var font = new SKFont(typeface, emSize);
         using var paint = new SKPaint();
         using var glyphHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var vertical = VerticalMetrics.Read(face);
         var glyphCache = new Dictionary<ushort, ReadOnlyMemory<byte>>();
         var characters = new Dictionary<uint, ReadOnlyMemory<byte>>();
         var scalarCount = inspected.UnicodeCoverage.Sum(range => (long)range.End - range.Start + 1);
@@ -658,7 +660,7 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
         {
             if (!glyphCache.TryGetValue(glyph, out var fingerprint))
             {
-                fingerprint = FingerprintGlyph(font, paint, glyph, glyphHash);
+                fingerprint = FingerprintGlyph(font, paint, glyph, vertical, glyphHash);
                 glyphCache.Add(glyph, fingerprint);
             }
 
@@ -666,7 +668,7 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
         }
     }
 
-    private static ReadOnlyMemory<byte> FingerprintGlyph(SKFont font, SKPaint paint, ushort glyph, IncrementalHash hash)
+    private static ReadOnlyMemory<byte> FingerprintGlyph(SKFont font, SKPaint paint, ushort glyph, VerticalMetrics vertical, IncrementalHash hash)
     {
         Span<ushort> glyphs = [glyph];
         Span<float> widths = stackalloc float[1];
@@ -679,6 +681,14 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
         BinaryPrimitives.WriteInt32LittleEndian(metrics.Slice(12, 4), BitConverter.SingleToInt32Bits(bounds[0].Right));
         BinaryPrimitives.WriteInt32LittleEndian(metrics.Slice(16, 4), BitConverter.SingleToInt32Bits(bounds[0].Bottom));
         hash.AppendData(metrics);
+
+        // Skia measures glyphs horizontally only; vertical subtitles use the vmtx advance and top side bearing.
+        Span<byte> verticalMetrics = stackalloc byte[4];
+        if (vertical.TryGet(glyph, verticalMetrics))
+        {
+            hash.AppendData(verticalMetrics);
+        }
+
         using var glyphPath = font.GetGlyphPath(glyph);
         if (glyphPath is not null)
         {
@@ -837,6 +847,61 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
             Health = file.Health,
             Faces = faces
         };
+    }
+
+    /// <summary>A Face's vmtx entries. Glyphs past the long entries keep the last advance, as FreeType reads them.</summary>
+    private readonly struct VerticalMetrics
+    {
+        private static readonly uint _vheaTag = OpenTypeTag.FromString("vhea");
+        private static readonly uint _vmtxTag = OpenTypeTag.FromString("vmtx");
+        private readonly ReadOnlyMemory<byte> _vmtx;
+        private readonly int _longMetrics;
+
+        private VerticalMetrics(ReadOnlyMemory<byte> vmtx, int longMetrics)
+        {
+            _vmtx = vmtx;
+            _longMetrics = longMetrics;
+        }
+
+        /// <summary>Reads the vertical metrics, or none when the Face has no usable vhea and vmtx.</summary>
+        public static VerticalMetrics Read(OpenTypeFace face)
+        {
+            if (!face.Tables.TryGetValue(_vheaTag, out var vhea)
+                || vhea.Length < 36
+                || !face.Tables.TryGetValue(_vmtxTag, out var vmtx))
+            {
+                return default;
+            }
+
+            var longMetrics = BinaryPrimitives.ReadUInt16BigEndian(vhea.Data.Span.Slice(34, 2));
+            return longMetrics == 0 || longMetrics * 4L > vmtx.Length ? default : new VerticalMetrics(vmtx.Data, longMetrics);
+        }
+
+        /// <summary>Writes a glyph's advance height and top side bearing, big-endian as vmtx stores them.</summary>
+        public bool TryGet(ushort glyph, Span<byte> destination)
+        {
+            if (_longMetrics == 0)
+            {
+                return false;
+            }
+
+            var entries = _vmtx.Span;
+            if (glyph < _longMetrics)
+            {
+                entries.Slice(glyph * 4, 4).CopyTo(destination);
+                return true;
+            }
+
+            var bearing = (_longMetrics * 4) + ((glyph - _longMetrics) * 2);
+            if (bearing + 2 > entries.Length)
+            {
+                return false;
+            }
+
+            entries.Slice((_longMetrics - 1) * 4, 2).CopyTo(destination);
+            entries.Slice(bearing, 2).CopyTo(destination[2..]);
+            return true;
+        }
     }
 
     private readonly record struct VerificationKey(long FileId, int FaceIndex, bool Mapped);

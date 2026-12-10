@@ -151,10 +151,21 @@ public static class FontIdentityResolver
             && string.Equals(kept.RuntimeStyle, removed.RuntimeStyle, StringComparison.Ordinal)
             && string.Equals(kept.TrickyFamily, removed.TrickyFamily, StringComparison.Ordinal)
             && kept.FamilyNames.IsSupersetOf(removed.FamilyNames)
-            && kept.FullNames.IsSupersetOf(removed.FullNames)
-            && kept.PostScriptNames.IsSupersetOf(removed.PostScriptNames)
+            && ExactNames(kept).IsSupersetOf(ExactNames(removed))
             && kept.LookupNames.IsSupersetOf(removed.LookupNames)
             && kept.InstanceNames.IsSupersetOf(removed.InstanceNames);
+    }
+
+    /// <summary>
+    /// The full and PostScript names. libass and <see cref="RuntimeFontIndex"/> match both in one exact-name step, so a
+    /// name a release moves between the two, as A P-OTF KizaKinryou Std 1.004 moved PKizaKinryouStd-Medium from its
+    /// full name to its PostScript name alone, still finds the same Face.
+    /// </summary>
+    private static HashSet<string> ExactNames(FontIdentityEvidence identity)
+    {
+        var names = new HashSet<string>(identity.FullNames, StringComparer.Ordinal);
+        names.UnionWith(identity.PostScriptNames);
+        return names;
     }
 
     private static void AddNormalized(HashSet<string> names, string? value)

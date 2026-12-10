@@ -401,6 +401,35 @@ public sealed class FontQuarantineManagerTests
     }
 
     [Fact]
+    public async Task QuarantineAsync_ShouldMoveASmallGlyphDifferenceThatTheRetainedReleaseReplaces()
+    {
+        var fixture = await QuarantineFixture.CreateAsync(
+            sameVolume: true,
+            relationshipKind: FontRelationshipKind.SmallGlyphDifference,
+            replacementDirection: FontReplacementDirection.LeftReplacesRight);
+
+        var result = await fixture.Manager.QuarantineAsync(fixture.Request, null, CancellationToken.None);
+
+        Assert.Equal(QuarantineItemStatus.Quarantined, Assert.Single(result.Items).Status);
+        Assert.False(fixture.FileSystem.FileExists(fixture.SourcePath));
+        var manifest = Assert.Single(await fixture.ManifestStore.LoadAllAsync(CancellationToken.None));
+        Assert.Equal(FontRelationshipKind.SmallGlyphDifference, Assert.Single(Assert.Single(manifest.Items).FaceReplacementProofs).RelationshipKind);
+    }
+
+    [Fact]
+    public async Task QuarantineAsync_ShouldRefuseASmallGlyphDifferenceWithoutAReplacementDirection()
+    {
+        var fixture = await QuarantineFixture.CreateAsync(
+            sameVolume: true,
+            relationshipKind: FontRelationshipKind.SmallGlyphDifference,
+            replacementDirection: FontReplacementDirection.None);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Manager.QuarantineAsync(fixture.Request, null, CancellationToken.None));
+
+        Assert.True(fixture.FileSystem.FileExists(fixture.SourcePath));
+    }
+
+    [Fact]
     public async Task QuarantineAsync_ShouldDeleteSourceOnlyAfterVerifiedCopy()
     {
         var fixture = await QuarantineFixture.CreateAsync(sameVolume: false);
@@ -2103,7 +2132,9 @@ public sealed class FontQuarantineManagerTests
             bool sameVolume,
             int duplicateCount = 1,
             bool includeUncoveredFace = false,
-            int evidenceVersion = FontDuplicateAnalyzer.CurrentEvidenceVersion)
+            int evidenceVersion = FontDuplicateAnalyzer.CurrentEvidenceVersion,
+            FontRelationshipKind relationshipKind = FontRelationshipKind.StrictFaceDuplicate,
+            FontReplacementDirection replacementDirection = FontReplacementDirection.LeftReplacesRight)
         {
             var repository = new InMemoryFontRepository();
             var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
@@ -2142,8 +2173,8 @@ public sealed class FontQuarantineManagerTests
                         {
                             LeftFaceId = 11,
                             RightFaceId = candidate.Faces[0].Id,
-                            RelationshipKind = FontRelationshipKind.StrictFaceDuplicate,
-                            ReplacementDirection = FontReplacementDirection.LeftReplacesRight,
+                            RelationshipKind = relationshipKind,
+                            ReplacementDirection = replacementDirection,
                             EvidenceVersion = evidenceVersion,
                             EvidenceJson = "{}"
                         })

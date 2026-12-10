@@ -48,15 +48,6 @@ public sealed class FontRetentionSelector
         [FontQualitySignal.AliasesComplete] = 2
     };
 
-    private static readonly HashSet<FontRelationshipKind> _automaticKinds =
-    [
-        FontRelationshipKind.IdenticalFileHash,
-        FontRelationshipKind.StrictFaceDuplicate,
-        FontRelationshipKind.RenderingAndLayoutEquivalent,
-        FontRelationshipKind.MetadataOnlyDifference,
-        FontRelationshipKind.CoverageSuperset
-    ];
-
     /// <summary>Selects file-level retention and quarantine candidates without inferring replacement transitively.</summary>
     /// <param name="relations">Terminal direct Face relationships from one immutable analysis batch.</param>
     /// <param name="policySnapshot">The physical-file safety and quality snapshot for the same generation.</param>
@@ -210,7 +201,7 @@ public sealed class FontRetentionSelector
         var neighbors = files.Keys.ToDictionary(fileId => fileId, _ => new HashSet<long>());
         foreach (var relation in relations)
         {
-            if (!_automaticKinds.Contains(relation.RelationshipKind)
+            if (!FontReplacementRules.IsAutomatic(relation.RelationshipKind, relation.ReplacementDirection)
                 || !filesByFace.TryGetValue(relation.LeftFaceId, out var left)
                 || !filesByFace.TryGetValue(relation.RightFaceId, out var right)
                 || left.FileId == right.FileId)
@@ -659,7 +650,7 @@ public sealed class FontRetentionSelector
 
         foreach (var relation in relations)
         {
-            if (_automaticKinds.Contains(relation.RelationshipKind)
+            if (FontReplacementRules.IsAutomatic(relation.RelationshipKind, relation.ReplacementDirection)
                 && filesByFace.TryGetValue(relation.LeftFaceId, out var left)
                 && filesByFace.TryGetValue(relation.RightFaceId, out var right))
             {
@@ -781,7 +772,7 @@ public sealed class FontRetentionSelector
         var left = Math.Min(candidateFaceId, targetFaceId);
         var right = Math.Max(candidateFaceId, targetFaceId);
         if (!relations.TryGetValue((left, right), out var relation)
-            || !_automaticKinds.Contains(relation.RelationshipKind))
+            || !FontReplacementRules.IsAutomatic(relation.RelationshipKind, relation.ReplacementDirection))
         {
             return false;
         }

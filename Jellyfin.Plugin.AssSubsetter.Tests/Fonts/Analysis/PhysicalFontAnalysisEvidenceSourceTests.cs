@@ -228,6 +228,61 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
         }
     }
 
+    [Theory]
+    [InlineData(5)] // Every glyph has its own advance height.
+    [InlineData(2)] // Glyph 3 keeps the last advance and has only its top side bearing.
+    public async Task LoadFiles_ShouldTellGlyphsApartByTheirVerticalMetrics(int longMetrics)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.Join(Path.GetTempPath(), "ass-vertical-metrics-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            // Two builds that differ only in the top side bearing of glyph 3, which U+0022 maps to; Skia, which
+            // measures the rest of each fingerprint, lays glyphs out horizontally only.
+            byte[] WithVerticalMetrics(short glyphThreeBearing) => GeneratedAnalysisFont.Create(modify: tables =>
+            {
+                var vhea = new byte[36];
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(vhea, 0x00011000);
+                System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(vhea.AsSpan(34, 2), (ushort)longMetrics);
+                var vmtx = new byte[(longMetrics * 4) + ((GeneratedAnalysisFont.GlyphCount - longMetrics) * 2)];
+                for (var glyph = 0; glyph < GeneratedAnalysisFont.GlyphCount; glyph++)
+                {
+                    var bearing = glyph == 3 ? glyphThreeBearing : (short)100;
+                    var offset = glyph < longMetrics ? (glyph * 4) + 2 : (longMetrics * 4) + ((glyph - longMetrics) * 2);
+                    if (glyph < longMetrics)
+                    {
+                        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(vmtx.AsSpan(glyph * 4, 2), 1000);
+                    }
+
+                    System.Buffers.Binary.BinaryPrimitives.WriteInt16BigEndian(vmtx.AsSpan(offset, 2), bearing);
+                }
+
+                tables["vhea"] = vhea;
+                tables["vmtx"] = vmtx;
+            });
+            var left = await WriteDataAsync(root, "left.ttf", WithVerticalMetrics(100));
+            var right = await WriteDataAsync(root, "right.ttf", WithVerticalMetrics(120));
+            var repository = new InMemoryFontRepository();
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+            await repository.WriteInventoryAsync(generation, [left with { GenerationId = generation }, right with { GenerationId = generation }], token);
+
+            var result = await SourceWithPassingExternalNativeChecks(repository).LoadFilesAsync(generation, [left.Id, right.Id], token);
+
+            Assert.All(result.Faces, face => Assert.True(face.IsDeepEvidenceComplete, face.ClassificationError));
+            var differing = result.Faces[0].CharacterFingerprints
+                .Where(pair => !pair.Value.Span.SequenceEqual(result.Faces[1].CharacterFingerprints[pair.Key].Span))
+                .Select(pair => pair.Key);
+            Assert.Equal([0x22U], differing);
+            Assert.False(result.Faces[0].FontMetricsFingerprint.IsEmpty);
+            Assert.Equal(result.Faces[0].FontMetricsFingerprint.ToArray(), result.Faces[1].FontMetricsFingerprint.ToArray());
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task LoadFiles_ShouldVerifyFacesWithMonochromeBitmapsAndStillTellThemApartByTheBitmaps()
     {
