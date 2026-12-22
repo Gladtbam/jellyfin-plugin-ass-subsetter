@@ -66,9 +66,6 @@ internal sealed class FontFallbackIndex
         ];
     }
 
-    /// <summary>Gets an index without candidates.</summary>
-    internal static FontFallbackIndex Empty { get; } = new([]);
-
     /// <summary>
     /// Finds the characters a subtitle's embedded subsets cannot draw: every character of a request no Face matched,
     /// and every character a selected Face lacks, which the runtime index leaves with the primary when no Face of
@@ -91,40 +88,11 @@ internal sealed class FontFallbackIndex
             // A Face without recorded coverage is assumed complete, as the runtime index assumes.
             foreach (var part in selection.Parts.Where(part => part.Face.UnicodeCoverage.Count > 0))
             {
-                result.UnionWith(part.Characters.Where(character => !Covers(part.Face.UnicodeCoverage, character)));
+                result.UnionWith(part.Characters.Where(character => !UnicodeRange.Covers(part.Face.UnicodeCoverage, character)));
             }
         }
 
         return [.. result];
-    }
-
-    /// <summary>Determines whether recorded coverage includes a character.</summary>
-    /// <param name="ranges">Sorted, disjoint coverage ranges.</param>
-    /// <param name="character">The character.</param>
-    /// <returns><see langword="true"/> when the character is covered.</returns>
-    internal static bool Covers(IReadOnlyList<UnicodeRange> ranges, uint character)
-    {
-        var low = 0;
-        var high = ranges.Count - 1;
-        while (low <= high)
-        {
-            var middle = low + ((high - low) / 2);
-            var range = ranges[middle];
-            if (character < range.Start)
-            {
-                high = middle - 1;
-            }
-            else if (character > range.End)
-            {
-                low = middle + 1;
-            }
-            else
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /// <summary>Chooses the fallback Faces for characters no embedded subset covers.</summary>
@@ -195,8 +163,8 @@ internal sealed class FontFallbackIndex
                 }
 
                 var coverage = best.Face.UnicodeCoverage;
-                parts.Add(new FontSelectionPart(best.Face, [.. remaining.Where(character => Covers(coverage, character))]));
-                remaining = [.. remaining.Where(character => !Covers(coverage, character))];
+                parts.Add(new FontSelectionPart(best.Face, [.. remaining.Where(character => UnicodeRange.Covers(coverage, character))]));
+                remaining = [.. remaining.Where(character => !UnicodeRange.Covers(coverage, character))];
                 live.Remove(best);
                 pool = live;
             }
@@ -214,7 +182,7 @@ internal sealed class FontFallbackIndex
         {
             foreach (var character in characters)
             {
-                count += Covers(ranges, character) ? 1 : 0;
+                count += UnicodeRange.Covers(ranges, character) ? 1 : 0;
             }
 
             return count;

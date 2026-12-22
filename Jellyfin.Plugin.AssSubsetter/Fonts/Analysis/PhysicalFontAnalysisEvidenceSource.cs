@@ -20,14 +20,14 @@ using SkiaSharp;
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 
 /// <summary>Loads lightweight catalog evidence and reuses versioned deep glyph evidence for unchanged candidate files.</summary>
-public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSource, IFontDeepAnalysisEvidenceSource
+public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSource
 {
     // Only the libraries that produce the evidence are part of the key. A runtime or host kernel update leaves the
     // evidence unchanged, and keying on it would discard every cached result and re-analyse the whole library. The
     // evidence keeps the names the inspector decoded, so a new inspection version is part of it.
     internal static readonly string DeepEvidenceKey = string.Join(
         '|',
-        "deep-v13",
+        "deep-v14",
         "inspection-" + FontFaceInspector.InspectionVersion.ToString(CultureInfo.InvariantCulture),
         RuntimeInformation.ProcessArchitecture,
         typeof(SKTypeface).Assembly.GetName().Version,
@@ -111,7 +111,7 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
 
     /// <summary>Drops the inventory an analysis of the generation kept, with what that analysis learned about it.</summary>
     /// <param name="generationId">The inventory generation the analysis read.</param>
-    void IFontAnalysisEvidenceSource.Release(long generationId)
+    public void Release(long generationId)
     {
         var snapshot = Volatile.Read(ref _inventorySnapshot);
         if (snapshot?.GenerationId == generationId)
@@ -123,20 +123,10 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
     /// <summary>Loads complete comparison evidence only for selected candidate physical files, reusing verified cache entries.</summary>
     /// <param name="generationId">The staged or published inventory generation.</param>
     /// <param name="fileIds">The distinct candidate physical-file identifiers.</param>
+    /// <param name="glyphFaceIds">The Faces whose rendered glyphs are fingerprinted, or <see langword="null"/> for every Face.</param>
     /// <param name="cancellationToken">A token that cancels file reading or glyph evidence construction.</param>
     /// <returns>The replacement deep Face and file-quality evidence.</returns>
-    public Task<FontDeepAnalysisEvidence> LoadFilesAsync(
-        long generationId,
-        IReadOnlyList<long> fileIds,
-        CancellationToken cancellationToken) => LoadFilesAsync(generationId, fileIds, null, cancellationToken);
-
-    Task<FontDeepAnalysisEvidence> IFontDeepAnalysisEvidenceSource.LoadFilesAsync(
-        long generationId,
-        IReadOnlyList<long> fileIds,
-        IReadOnlySet<long> glyphFaceIds,
-        CancellationToken cancellationToken) => LoadFilesAsync(generationId, fileIds, glyphFaceIds, cancellationToken);
-
-    internal async Task<FontDeepAnalysisEvidence> LoadFilesAsync(
+    public async Task<FontDeepAnalysisEvidence> LoadFilesAsync(
         long generationId,
         IReadOnlyList<long> fileIds,
         IReadOnlySet<long>? glyphFaceIds,
@@ -279,27 +269,7 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
                 return info.Exists && info.Length == file.Size && new DateTimeOffset(info.LastWriteTimeUtc) == file.ModifiedUtc;
             })
         ];
-        if (unchanged.Length == 0)
-        {
-            return new Dictionary<long, string>();
-        }
-
-        if (_repository is IFontDeepEvidenceBatchReader batch)
-        {
-            return await batch.LoadReusableDeepEvidenceAsync(unchanged, DeepEvidenceKey, cancellationToken).ConfigureAwait(false);
-        }
-
-        var payloads = new Dictionary<long, string>();
-        foreach (var file in unchanged)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (await _repository.LoadReusableDeepEvidenceAsync(file, DeepEvidenceKey, cancellationToken).ConfigureAwait(false) is { } payload)
-            {
-                payloads[file.Id] = payload;
-            }
-        }
-
-        return payloads;
+        return await _repository.LoadReusableDeepEvidenceAsync(unchanged, DeepEvidenceKey, cancellationToken).ConfigureAwait(false);
     }
 
     private static FileEvidence? RebindCachedEvidence(FontFileRecord file, string payload, IReadOnlySet<int>? glyphIndexes)
@@ -496,7 +466,8 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
                     GlyphMap = mapping?.GlyphMap ?? ReadOnlyMemory<byte>.Empty,
                     VariationGlyphs = mapping?.VariationGlyphs ?? [],
                     VariationFingerprints = mapping?.Variations ?? [],
-                    CharacterFingerprints = characters ?? []
+                    CharacterFingerprints = characters ?? [],
+                    UnencodedGlyphsFingerprint = mapping?.UnencodedGlyphs ?? ReadOnlyMemory<byte>.Empty
                 });
                 retentionFaces.Add(new FontRetentionFace(
                     record.Id,
@@ -654,7 +625,27 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
             }
         }
 
-        return new MappingEvidence(characters, variations, glyphMap, variationGlyphs);
+        return new MappingEvidence(characters, variations, glyphMap, variationGlyphs, includeFingerprints ? FingerprintUnencodedGlyphs() : null);
+
+        ReadOnlyMemory<byte> FingerprintUnencodedGlyphs()
+        {
+            using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            Span<byte> id = stackalloc byte[2];
+            for (var glyph = 0; glyph < typeface.GlyphCount; glyph++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (glyphCache.ContainsKey((ushort)glyph))
+                {
+                    continue;
+                }
+
+                BinaryPrimitives.WriteUInt16BigEndian(id, (ushort)glyph);
+                digest.AppendData(id);
+                digest.AppendData(FingerprintGlyph(font, paint, (ushort)glyph, vertical, glyphHash).Span);
+            }
+
+            return digest.GetHashAndReset();
+        }
 
         ReadOnlyMemory<byte> GetFingerprint(ushort glyph)
         {
@@ -921,7 +912,8 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
         Dictionary<uint, ReadOnlyMemory<byte>> Characters,
         Dictionary<ulong, ReadOnlyMemory<byte>> Variations,
         byte[] GlyphMap,
-        Dictionary<ulong, ushort> VariationGlyphs);
+        Dictionary<ulong, ushort> VariationGlyphs,
+        ReadOnlyMemory<byte>? UnencodedGlyphs);
 
     private sealed record FileEvidence(
         IReadOnlyList<FontFaceEvidence> Faces,

@@ -95,7 +95,7 @@ public sealed class AssFontReferenceRewriterTests
     {
         const string Content = Styles + Events + Dialogue + @"{\fnOther}A" + "\n";
 
-        Assert.Same(Content, AssProcessor.RewriteAssFontNames(Content, new Dictionary<string, string> { ["Missing"] = "NEW" }));
+        Assert.Same(Content, AssFontReferenceRewriter.Rewrite(Content, new Dictionary<string, string> { ["Missing"] = "NEW" }));
     }
 
     // Line endings have their own tests; CRLF, which the rewriter always wrote before, keeps these about names alone.
@@ -103,5 +103,5 @@ public sealed class AssFontReferenceRewriterTests
         => Assert.Equal(expected.ReplaceLineEndings("\r\n"), Rewrite(content.ReplaceLineEndings("\r\n")));
 
     private static string Rewrite(string content)
-        => AssProcessor.RewriteAssFontNames(content, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Old"] = "NEW" });
+        => AssFontReferenceRewriter.Rewrite(content, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Old"] = "NEW" });
 }

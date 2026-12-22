@@ -107,7 +107,7 @@ public sealed class LibassSupRenderingTests : IDisposable
             await FaceAsync("primary.ttf", "Primary Sans", ('A', Short)),
             await FaceAsync("fallback.ttf", "Fallback Sans", ('B', Tall)));
         var source = await SourceAsync(Script("Primary Sans", "AB"));
-        var processor = new AssProcessor(() => new PluginConfiguration(), library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
+        var processor = new AssProcessor(library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
 
         var sup = await processor.GenerateSupArtifactAsync(source, TestContext.Current.CancellationToken);
         var ass = await processor.GenerateSubsetArtifactAsync(source, TestContext.Current.CancellationToken);
@@ -138,7 +138,7 @@ public sealed class LibassSupRenderingTests : IDisposable
         };
         var library = await PublishAsync(await FaceAsync("primary.ttf", "Primary Sans", ('A', Short)), fallback);
         var source = await SourceAsync(Script("Primary Sans", "A\u4E2D"));
-        var processor = new AssProcessor(() => new PluginConfiguration(), library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
+        var processor = new AssProcessor(library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
 
         var sup = await processor.GenerateSupArtifactAsync(source, TestContext.Current.CancellationToken);
 
@@ -167,7 +167,7 @@ public sealed class LibassSupRenderingTests : IDisposable
         };
         var library = await PublishAsync(await FaceAsync("primary.ttf", "Primary Sans", ('A', Short)), fallback);
         var source = await SourceAsync(Script("Primary Sans", "A!"));
-        var processor = new AssProcessor(() => new PluginConfiguration(), library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
+        var processor = new AssProcessor(library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
 
         var sup = await processor.GenerateSupArtifactAsync(source, TestContext.Current.CancellationToken);
 
@@ -201,8 +201,8 @@ public sealed class LibassSupRenderingTests : IDisposable
         var library = await PublishAsync(await FaceAsync("fallback.ttf", "Fallback Sans", ('B', Tall)));
         var source = await SourceAsync(Script("Missing Family", "B"));
         var config = new PluginConfiguration { SubtitleMode = SubtitleProcessingMode.ConvertToSup, WaitForSupConversion = true };
-        var processor = new AssProcessor(() => config, library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
-        using var converter = new AssToSupConverter(() => config, NullLogger<AssToSupConverter>.Instance, processor);
+        var processor = new AssProcessor(library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
+        var converter = new AssToSupConverter(() => config, NullLogger<AssToSupConverter>.Instance, processor);
         using var service = new SubtitleCacheService(() => config, processor, converter, null, Path.Join(_root, "cache"), NullLogger<SubtitleCacheService>.Instance, library);
         var item = Guid.NewGuid();
 
@@ -223,8 +223,8 @@ public sealed class LibassSupRenderingTests : IDisposable
         var library = await PublishAsync(await FaceAsync("primary.ttf", "Primary Sans", ('A', Tall)));
         var source = await SourceAsync(Script("Primary Sans", "A"));
         var config = new PluginConfiguration { SubtitleMode = SubtitleProcessingMode.ConvertToSup, WaitForSupConversion = true };
-        var processor = new AssProcessor(() => config, library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
-        using var converter = new AssToSupConverter(() => config, NullLogger<AssToSupConverter>.Instance, processor);
+        var processor = new AssProcessor(library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
+        var converter = new AssToSupConverter(() => config, NullLogger<AssToSupConverter>.Instance, processor);
         using var service = new SubtitleCacheService(() => config, processor, converter, null, Path.Join(_root, "cache"), NullLogger<SubtitleCacheService>.Instance, library);
         var item = Guid.NewGuid();
 
@@ -342,8 +342,8 @@ public sealed class LibassSupRenderingTests : IDisposable
     {
         var source = await SourceAsync(script);
         var output = Path.Join(_root, Guid.NewGuid().ToString("N") + ".sup");
-        var processor = new AssProcessor(() => new PluginConfiguration(), library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
-        using var converter = new AssToSupConverter(() => new PluginConfiguration(), logger ?? NullLogger<AssToSupConverter>.Instance, processor);
+        var processor = new AssProcessor(library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
+        var converter = new AssToSupConverter(() => new PluginConfiguration(), logger ?? NullLogger<AssToSupConverter>.Instance, processor);
         Assert.True(await converter.ConvertAsync(source, output, video, TestContext.Current.CancellationToken));
         return await File.ReadAllBytesAsync(output, TestContext.Current.CancellationToken);
     }

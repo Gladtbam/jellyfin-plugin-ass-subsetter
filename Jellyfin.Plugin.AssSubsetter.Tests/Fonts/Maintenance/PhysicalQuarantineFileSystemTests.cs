@@ -32,6 +32,8 @@ public sealed class PhysicalQuarantineFileSystemTests
         var source = Path.Join(root, "source.ttf");
         var destination = Path.Join(root, "copy.ttf");
         await File.WriteAllBytesAsync(source, [1, 2, 3, 4], TestContext.Current.CancellationToken);
+        var modified = new DateTime(2020, 1, 2, 3, 4, 6, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(source, modified);
         var fileSystem = new PhysicalQuarantineFileSystem();
         try
         {
@@ -42,6 +44,7 @@ public sealed class PhysicalQuarantineFileSystemTests
                 TestContext.Current.CancellationToken);
             Assert.NotNull(evidence);
             Assert.Equal(4, evidence.Size);
+            Assert.Equal(modified, evidence.ModifiedUtc.UtcDateTime);
             await Assert.ThrowsAsync<IOException>(() => fileSystem.CopyAsync(
                 source,
                 destination,

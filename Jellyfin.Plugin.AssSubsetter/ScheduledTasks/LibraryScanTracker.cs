@@ -4,7 +4,6 @@ using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
-using Jellyfin.Plugin.AssSubsetter.Models;
 using Jellyfin.Plugin.AssSubsetter.Services;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
@@ -88,16 +87,8 @@ public class LibraryScanTracker : IHostedService, IDisposable
     /// <returns>A task that completes after the queue consumer exits.</returns>
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        try
-        {
-            _libraryManager.ItemAdded -= OnItemAdded;
-            _libraryManager.ItemUpdated -= OnItemUpdated;
-        }
-        catch (ObjectDisposedException)
-        {
-            // Ignore exceptions if the manager is already disposed during shutdown
-        }
-
+        _libraryManager.ItemAdded -= OnItemAdded;
+        _libraryManager.ItemUpdated -= OnItemUpdated;
         _processQueue.Writer.TryComplete();
 
         if (_cts != null)
@@ -158,8 +149,7 @@ public class LibraryScanTracker : IHostedService, IDisposable
             try
             {
                 // Jellyfin records external subtitles when it probes a new item, and the update it then raises queues the item again.
-                VideoGeometry? geometry = null;
-                foreach (var originalAssPath in _subtitleStreamResolver.GetExternalAssPaths(video))
+                foreach (var (originalAssPath, geometry) in _subtitleStreamResolver.GetExternalAssSubtitles(video))
                 {
                     if (_logger.IsEnabled(LogLevel.Debug))
                     {
@@ -168,7 +158,7 @@ public class LibraryScanTracker : IHostedService, IDisposable
 
                     try
                     {
-                        await _cacheService.PrepareSubtitleAsync(video.Id, originalAssPath, geometry ??= _subtitleStreamResolver.GetVideoGeometry(video), cancellationToken).ConfigureAwait(false);
+                        await _cacheService.PrepareSubtitleAsync(video.Id, originalAssPath, geometry, cancellationToken).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {
@@ -208,16 +198,8 @@ public class LibraryScanTracker : IHostedService, IDisposable
 
         if (disposing)
         {
-            try
-            {
-                _libraryManager.ItemAdded -= OnItemAdded;
-                _libraryManager.ItemUpdated -= OnItemUpdated;
-            }
-            catch (ObjectDisposedException)
-            {
-                // Ignore exceptions if the manager is already disposed during shutdown
-            }
-
+            _libraryManager.ItemAdded -= OnItemAdded;
+            _libraryManager.ItemUpdated -= OnItemUpdated;
             _cts?.Dispose();
         }
 

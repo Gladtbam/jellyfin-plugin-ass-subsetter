@@ -116,17 +116,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
             var config = provider.GetRequiredService<Func<PluginConfiguration>>()();
             return new FontNamingRules(config.FontFileNameTemplate, config.FontFolderTemplate, config.RemoveEmptyFontDirectories);
         });
-        serviceCollection.AddSingleton(provider => new FontRenameCandidateService(
-            provider.GetRequiredService<IFontRepository>(),
-            provider.GetRequiredService<FontRenamePlanner>(),
-            provider.GetRequiredService<Func<FontNamingRules>>(),
-            provider.GetRequiredService<Func<FontDirectoryPolicyResolver>>(),
-            provider.GetRequiredService<TimeProvider>(),
-            provider.GetRequiredService<IQuarantineFileSystem>(),
-            provider.GetRequiredService<IFontRenameDirectoryOperations>(),
-            provider.GetRequiredService<FontMaintenanceCoordinator>(),
-            provider.GetRequiredService<IQuarantineManifestStore>(),
-            provider.GetService<ILogger<FontRenameCandidateService>>()));
+        serviceCollection.AddSingleton<FontRenameCandidateService>();
         serviceCollection.AddSingleton<IFontFilenameNormalizationExecutor>(provider => new FontFilenameNormalizer(
             provider.GetRequiredService<IFontRepository>(),
             provider.GetRequiredService<FontMaintenanceCoordinator>(),
@@ -136,7 +126,8 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
             provider.GetRequiredService<IPhysicalFileIdentityProvider>(),
             provider.GetRequiredService<FontRenameCandidateService>(),
             provider.GetRequiredService<IFontRenameDirectoryOperations>(),
-            async token => await provider.GetRequiredService<FontQuarantineManager>().ReconcileAsync(token).ConfigureAwait(false)));
+            async token => await provider.GetRequiredService<FontQuarantineManager>().ReconcileAsync(token).ConfigureAwait(false),
+            provider.GetRequiredService<ILogger<FontFilenameNormalizer>>()));
         serviceCollection.AddSingleton(provider => new FontRenameCandidateRefreshQueue(
             provider.GetRequiredService<IFontRepository>(),
             provider.GetRequiredService<Func<FontNamingRules>>(),
@@ -152,7 +143,6 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
                 plugin.ConfigurationChanged += handler;
                 return new ConfigurationSignalSubscription(() => plugin.ConfigurationChanged -= handler);
             },
-            provider.GetRequiredService<Func<FontNamingRules>>(),
             provider.GetRequiredService<ILogger<FontRenameCandidateRefreshService>>(),
             provider.GetRequiredService<FontCatalogReadiness>()));
         serviceCollection.AddSingleton<IHostedService>(provider => provider.GetRequiredService<FontRenameCandidateRefreshService>());
@@ -173,50 +163,29 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<IFontRestoreRequestDispatcher>(provider => provider.GetRequiredService<FontRestoreRequestWorker>());
         serviceCollection.AddSingleton<IHostedService>(provider => provider.GetRequiredService<FontRestoreRequestWorker>());
 
-        serviceCollection.AddSingleton(provider =>
-        {
-            // Resolved on first publication, so the library does not need the manifest storage paths to be constructed.
-            var quarantineFences = new Lazy<QuarantineFenceCalculator>(() => new QuarantineFenceCalculator(
-                provider.GetRequiredService<IQuarantineManifestStore>(),
-                provider.GetRequiredService<IFontRepository>(),
-                provider.GetRequiredService<ILogger<RuntimeFontLibrary>>()));
-            return new RuntimeFontLibrary(
-                provider.GetRequiredService<IFontRepository>(),
-                provider.GetRequiredService<FontInventoryScanner>(),
-                provider.GetRequiredService<FontMaintenanceCoordinator>(),
-                token => quarantineFences.Value.ComputeAsync(token));
-        });
+        serviceCollection.AddSingleton<QuarantineFenceCalculator>();
+
+        // The fences are resolved on first publication, so the library does not need the manifest storage paths to be constructed.
+        serviceCollection.AddSingleton(provider => new RuntimeFontLibrary(
+            provider.GetRequiredService<IFontRepository>(),
+            provider.GetRequiredService<FontInventoryScanner>(),
+            provider.GetRequiredService<FontMaintenanceCoordinator>(),
+            token => provider.GetRequiredService<QuarantineFenceCalculator>().ComputeAsync(token)));
         serviceCollection.AddHostedService<FontRuntimeSnapshotStartupService>();
         serviceCollection.AddSingleton<AssDocumentParser>();
-
-        serviceCollection.AddSingleton(provider =>
-        {
-            var logger = provider.GetRequiredService<ILogger<AssProcessor>>();
-            var configFactory = provider.GetRequiredService<Func<PluginConfiguration>>();
-            var fontLibrary = provider.GetRequiredService<RuntimeFontLibrary>();
-            var assParser = provider.GetRequiredService<AssDocumentParser>();
-            return new AssProcessor(configFactory, fontLibrary, assParser, logger);
-        });
-
-        serviceCollection.AddSingleton(provider =>
-        {
-            var configFactory = provider.GetRequiredService<Func<PluginConfiguration>>();
-            var logger = provider.GetRequiredService<ILogger<AssToSupConverter>>();
-            return new AssToSupConverter(configFactory, logger, provider.GetRequiredService<AssProcessor>());
-        });
-
+        serviceCollection.AddSingleton<AssProcessor>();
+        serviceCollection.AddSingleton<AssToSupConverter>();
         serviceCollection.AddSingleton<MksMuxer>();
         serviceCollection.AddSingleton<SubtitleStreamResolver>();
-
-        serviceCollection.AddSingleton(provider =>
-        {
-            var assProcessor = provider.GetRequiredService<AssProcessor>();
-            var assToSupConverter = provider.GetRequiredService<AssToSupConverter>();
-            var mksMuxer = provider.GetRequiredService<MksMuxer>();
-            var logger = provider.GetRequiredService<ILogger<SubtitleCacheService>>();
-            var configFactory = provider.GetRequiredService<Func<PluginConfiguration>>();
-            return new SubtitleCacheService(configFactory, assProcessor, assToSupConverter, mksMuxer, string.Empty, logger, provider.GetRequiredService<RuntimeFontLibrary>());
-        });
+        serviceCollection.AddSingleton(provider => new SubtitleCacheService(
+            provider.GetRequiredService<Func<PluginConfiguration>>(),
+            provider.GetRequiredService<AssProcessor>(),
+            provider.GetRequiredService<AssToSupConverter>(),
+            provider.GetRequiredService<MksMuxer>(),
+            string.Empty,
+            provider.GetRequiredService<ILogger<SubtitleCacheService>>(),
+            provider.GetRequiredService<RuntimeFontLibrary>(),
+            provider.GetRequiredService<FontCatalogReadiness>()));
         serviceCollection.AddSingleton<IHostedService>(provider => provider.GetRequiredService<SubtitleCacheService>());
 
         serviceCollection.AddHostedService<LibraryScanTracker>();

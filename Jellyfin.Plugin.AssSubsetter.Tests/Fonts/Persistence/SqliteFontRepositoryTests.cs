@@ -81,7 +81,7 @@ public sealed partial class SqliteFontRepositoryTests
 
         Assert.Equal(oldGeneration, (await fixture.Repository.GetDatabaseHealthAsync(CancellationToken.None)).PublishedGenerationId);
         Assert.Equal(oldBatch.Id, (await fixture.Repository.GetLatestCompleteAnalysisAsync(CancellationToken.None))!.Id);
-        Assert.Single((await fixture.Repository.LoadAnalysisBatchPageAsync(0, 10, CancellationToken.None)).Items);
+        Assert.Single((await fixture.Repository.LoadAnalysisSummaryPageAsync(0, 10, CancellationToken.None)).Items);
         var after = Assert.Single(Assert.Single(await fixture.Repository.LoadInventoryAsync(generation, CancellationToken.None)).Faces);
         Assert.Equal(face.RetentionScore, after.RetentionScore);
         Assert.Equal(face.IsRuntimePreferred, after.IsRuntimePreferred);
@@ -131,7 +131,7 @@ public sealed partial class SqliteFontRepositoryTests
         var second = await scanner.StageAsync(cancellationToken: TestContext.Current.CancellationToken);
         Assert.False(second.HasChanges);
         Assert.Equal(first.GenerationId, second.GenerationId);
-        Assert.Equal(first.Input, await fixture.Repository.GetPublishedAnalysisInputAsync(CancellationToken.None));
+        Assert.Equal(first.Input, (await fixture.Repository.GetPublishedAnalysisStateAsync(includeInput: true, CancellationToken.None)).Input);
         var after = Assert.Single(await fixture.Repository.LoadPublishedInventoryAsync(CancellationToken.None));
         Assert.True(before.Id > 0);
         Assert.Equal(before.Id, after.Id);
@@ -506,7 +506,7 @@ public sealed partial class SqliteFontRepositoryTests
     }
 
     [Fact]
-    public async Task LoadAnalysisBatchPageAsync_ShouldReturnExactPageBeyondTheFirstRow()
+    public async Task LoadAnalysisSummaryPageAsync_ShouldReturnExactPageBeyondTheFirstRow()
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
         await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
@@ -524,40 +524,10 @@ public sealed partial class SqliteFontRepositoryTests
             }, CancellationToken.None);
         }
 
-        var page = await fixture.Repository.LoadAnalysisBatchPageAsync(1, 1, CancellationToken.None);
+        var page = await fixture.Repository.LoadAnalysisSummaryPageAsync(1, 1, CancellationToken.None);
 
         Assert.Equal(3, page.TotalCount);
         Assert.Equal(2, Assert.Single(page.Items).Id);
-    }
-
-    [Fact]
-    public async Task LoadMaintenanceBatchPageAsync_ShouldApplyFilterAndExactCount()
-    {
-        await using var fixture = await SqliteRepositoryFixture.CreateAsync();
-        for (var index = 0; index < 3; index++)
-        {
-            var operation = await fixture.Repository.CreateOperationRequestAsync(new OperationRequest
-            {
-                Kind = FontOperationKind.Quarantine,
-                Status = OperationRequestStatus.Pending,
-                IdempotencyKey = "page-maintenance-" + index,
-                RequestJson = "{}",
-                CreatedUtc = DateTimeOffset.UnixEpoch.AddMinutes(index)
-            }, CancellationToken.None);
-            await fixture.Repository.SaveMaintenanceBatchAsync(new MaintenanceBatch
-            {
-                OperationRequestId = operation.Id,
-                Kind = index == 1 ? FontOperationKind.NormalizeNames : FontOperationKind.Quarantine,
-                Status = MaintenanceBatchStatus.Complete,
-                StartedUtc = DateTimeOffset.UnixEpoch.AddMinutes(index),
-                SummaryJson = "{\"faceScores\":[]}"
-            }, CancellationToken.None);
-        }
-
-        var page = await fixture.Repository.LoadMaintenanceBatchPageAsync(0, 1, new HashSet<FontOperationKind> { FontOperationKind.Quarantine }, CancellationToken.None);
-
-        Assert.Equal(2, page.TotalCount);
-        Assert.Equal(FontOperationKind.Quarantine, Assert.Single(page.Items).Kind);
     }
 
     [Fact]
@@ -620,7 +590,7 @@ public sealed partial class SqliteFontRepositoryTests
 
         var persisted = await fixture.Repository.PublishAnalysisAsync(report, CancellationToken.None);
         var actual = await fixture.Repository.GetLatestCompleteAnalysisAsync(CancellationToken.None);
-        var loaded = (await fixture.Repository.LoadAnalysisBatchPageAsync(0, 10, CancellationToken.None)).Items;
+        var loaded = (await fixture.Repository.LoadAnalysisSummaryPageAsync(0, 10, CancellationToken.None)).Items;
 
         Assert.True(persisted.Id > 0);
         Assert.Equal(persisted.Id, Assert.Single(loaded).Id);
@@ -650,7 +620,7 @@ public sealed partial class SqliteFontRepositoryTests
         var generation = await fixture.Repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await Assert.ThrowsAsync<InvalidDataException>(() => fixture.Repository.PublishAnalysisAsync(
             new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = summaryJson }, CancellationToken.None));
-        Assert.Empty((await fixture.Repository.LoadAnalysisBatchPageAsync(0, 10, CancellationToken.None)).Items);
+        Assert.Empty((await fixture.Repository.LoadAnalysisSummaryPageAsync(0, 10, CancellationToken.None)).Items);
 
     }
 
@@ -663,7 +633,7 @@ public sealed partial class SqliteFontRepositoryTests
         var generation = await fixture.Repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Repository.PublishAnalysisAsync(
             new AnalysisBatch { GenerationId = generation, Status = status, SummaryJson = "{}" }, CancellationToken.None));
-        Assert.Empty((await fixture.Repository.LoadAnalysisBatchPageAsync(0, 10, CancellationToken.None)).Items);
+        Assert.Empty((await fixture.Repository.LoadAnalysisSummaryPageAsync(0, 10, CancellationToken.None)).Items);
 
     }
 
@@ -775,10 +745,10 @@ public sealed partial class SqliteFontRepositoryTests
         }
 
         Assert.Equal(0, await fixture.Repository.PruneAnalysisBatchesAsync(0, CancellationToken.None));
-        Assert.Equal(3, (await fixture.Repository.LoadAnalysisBatchPageAsync(0, 10, CancellationToken.None)).Items.Count);
+        Assert.Equal(3, (await fixture.Repository.LoadAnalysisSummaryPageAsync(0, 10, CancellationToken.None)).Items.Count);
 
         Assert.Equal(2, await fixture.Repository.PruneAnalysisBatchesAsync(1, CancellationToken.None));
-        Assert.Equal(reports[2].Id, Assert.Single((await fixture.Repository.LoadAnalysisBatchPageAsync(0, 10, CancellationToken.None)).Items).Id);
+        Assert.Equal(reports[2].Id, Assert.Single((await fixture.Repository.LoadAnalysisSummaryPageAsync(0, 10, CancellationToken.None)).Items).Id);
     }
 
     [Fact]
@@ -923,6 +893,29 @@ public sealed partial class SqliteFontRepositoryTests
     }
 
     [Fact]
+    public async Task LoadReusableDeepEvidenceAsync_ShouldTreatAnUnreadableEntryAsMissing()
+    {
+        await using var fixture = await SqliteRepositoryFixture.CreateAsync();
+        var token = TestContext.Current.CancellationToken;
+        var generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+        await fixture.Repository.WriteInventoryAsync(generation, [CreateFile("damaged.ttf", "Damaged"), CreateFile("intact.ttf", "Intact")], token);
+        var files = await fixture.Repository.LoadInventoryAsync(generation, token);
+        foreach (var file in files)
+        {
+            await fixture.Repository.SaveDeepEvidenceAsync(file.Id, "deep", file.Path, token);
+        }
+
+        await using (var connection = await fixture.Database.OpenConnectionAsync(token))
+        {
+            await ExecuteScalarAsync<long>(connection, "UPDATE deep_evidence_cache SET payload_gzip = x'1F8B08000000000000FFFFFF' WHERE physical_identity = 'damaged.ttf' RETURNING 1;");
+        }
+
+        var loaded = await fixture.Repository.LoadReusableDeepEvidenceAsync(files, "deep", token);
+
+        Assert.Equal("intact.ttf", Assert.Single(loaded).Value);
+    }
+
+    [Fact]
     public async Task SaveDeepEvidenceAsync_KeepsOneEntryPerContentAndLoadsItOnlyForThatContentAndKey()
     {
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
@@ -1037,11 +1030,9 @@ public sealed partial class SqliteFontRepositoryTests
 
         var persisted = await fixture.Repository.SaveMaintenanceBatchAsync(batch, CancellationToken.None);
         var actual = await fixture.Repository.GetMaintenanceBatchAsync(persisted.Id, CancellationToken.None);
-        var loaded = (await fixture.Repository.LoadMaintenanceBatchPageAsync(0, 10, null, CancellationToken.None)).Items;
         var health = await fixture.Repository.GetDatabaseHealthAsync(CancellationToken.None);
 
         Assert.Equivalent(persisted, actual, strict: true);
-        Assert.Equal(persisted.Id, Assert.Single(loaded).Id);
         Assert.Equal(SqliteSchema.CurrentVersion, health.SchemaVersion);
         Assert.Equal("wal", health.JournalMode);
         Assert.EndsWith("catalog.db", health.DatabasePath, StringComparison.Ordinal);

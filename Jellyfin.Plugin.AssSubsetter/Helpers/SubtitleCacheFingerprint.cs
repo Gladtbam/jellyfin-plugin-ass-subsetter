@@ -55,7 +55,7 @@ internal static class SubtitleCacheFingerprint
         // deletes them a month later.
         var canonical = string.Create(
             CultureInfo.InvariantCulture,
-            $"v3\0{normalizedPath}\0{sourceLength}\0{lastWriteTicks}\0{(int)mode}\0{supParameters}\0{fontDependencies}");
+            $"v4\0{normalizedPath}\0{sourceLength}\0{lastWriteTicks}\0{(int)mode}\0{supParameters}\0{fontDependencies}");
 
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(canonical));
         return Convert.ToBase64String(hash, 0, FingerprintByteCount)

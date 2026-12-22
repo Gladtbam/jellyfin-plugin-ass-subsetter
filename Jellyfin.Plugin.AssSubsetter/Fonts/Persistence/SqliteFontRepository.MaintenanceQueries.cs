@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Linq.Expressions;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -33,75 +34,24 @@ public sealed partial class SqliteFontRepository
     /// <param name="batchId">The persisted batch identifier.</param>
     /// <param name="cancellationToken">A token that cancels the query.</param>
     /// <returns>The batch, or <see langword="null"/> when it does not exist.</returns>
-    public async Task<MaintenanceBatch?> GetMaintenanceBatchAsync(long batchId, CancellationToken cancellationToken)
-    {
-        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
-        await using var scope = context.ConfigureAwait(false);
-        var transaction = await BeginReadSnapshotAsync(context, cancellationToken).ConfigureAwait(false);
-        await using var transactionScope = transaction.ConfigureAwait(false);
-        MaintenanceBatchRow? row = await context.Set<MaintenanceBatchRow>().SingleOrDefaultAsync(row => row.Id == batchId, cancellationToken).ConfigureAwait(false);
-        return row is null ? null : (await LoadMaintenanceRecordsAsync(context, [row], cancellationToken).ConfigureAwait(false))[0];
-    }
+    public Task<MaintenanceBatch?> GetMaintenanceBatchAsync(long batchId, CancellationToken cancellationToken)
+        => FindMaintenanceBatchAsync(row => row.Id == batchId, cancellationToken);
 
     /// <summary>Loads the durable maintenance batch assigned to an immutable operation request.</summary>
     /// <param name="operationRequestId">The immutable operation request identifier.</param>
     /// <param name="cancellationToken">A token that cancels the query.</param>
     /// <returns>The batch, or <see langword="null"/> when the request has not started one.</returns>
-    public async Task<MaintenanceBatch?> GetMaintenanceBatchByOperationRequestAsync(long operationRequestId, CancellationToken cancellationToken)
+    public Task<MaintenanceBatch?> GetMaintenanceBatchByOperationRequestAsync(long operationRequestId, CancellationToken cancellationToken)
+        => FindMaintenanceBatchAsync(row => row.OperationRequestId == operationRequestId, cancellationToken);
+
+    private async Task<MaintenanceBatch?> FindMaintenanceBatchAsync(Expression<Func<MaintenanceBatchRow, bool>> predicate, CancellationToken cancellationToken)
     {
         var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
         await using var scope = context.ConfigureAwait(false);
         var transaction = await BeginReadSnapshotAsync(context, cancellationToken).ConfigureAwait(false);
         await using var transactionScope = transaction.ConfigureAwait(false);
-        MaintenanceBatchRow? row = await context.Set<MaintenanceBatchRow>().SingleOrDefaultAsync(row => row.OperationRequestId == operationRequestId, cancellationToken).ConfigureAwait(false);
-        return row is null ? null : (await LoadMaintenanceRecordsAsync(context, [row], cancellationToken).ConfigureAwait(false))[0];
-    }
-
-    /// <summary>Loads one deterministic administrator page of durable maintenance batches.</summary>
-    /// <param name="offset">The zero-based row offset.</param>
-    /// <param name="pageSize">The bounded number of batches to load.</param>
-    /// <param name="kinds">The optional fixed set of persisted operation kinds to include.</param>
-    /// <param name="cancellationToken">A token that cancels the query.</param>
-    /// <returns>The page and exact total matching batch count.</returns>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="offset"/> is negative or <paramref name="pageSize"/> is outside 1 through <see cref="FontPageLimits.MaximumPageSize"/>.</exception>
-    public async Task<FontRepositoryPage<MaintenanceBatch>> LoadMaintenanceBatchPageAsync(long offset, int pageSize, IReadOnlySet<FontOperationKind>? kinds, CancellationToken cancellationToken)
-    {
-        ValidatePage(offset, pageSize);
-        if (kinds is { Count: 0 })
-        {
-            return new FontRepositoryPage<MaintenanceBatch>([], 0);
-        }
-
-        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
-        await using var scope = context.ConfigureAwait(false);
-        var transaction = await BeginReadSnapshotAsync(context, cancellationToken).ConfigureAwait(false);
-        await using var transactionScope = transaction.ConfigureAwait(false);
-        var kindValues = kinds?.Select(kind => (int)kind).ToArray();
-        var count = await CountMaintenanceBatchesAsync(context, kindValues, cancellationToken).ConfigureAwait(false);
-        var rows = await SelectMaintenanceBatchPage(context, offset, pageSize, kindValues).ToListAsync(cancellationToken).ConfigureAwait(false);
-        return new FontRepositoryPage<MaintenanceBatch>(await LoadMaintenanceRecordsAsync(context, rows, cancellationToken).ConfigureAwait(false), count);
-    }
-
-    private static Task<long> CountMaintenanceBatchesAsync(FontDbContext context, int[]? kindValues, CancellationToken cancellationToken)
-    {
-        IQueryable<MaintenanceBatchRow> rows = context.Set<MaintenanceBatchRow>();
-        return kindValues is null
-            ? rows.LongCountAsync(cancellationToken)
-            : rows.LongCountAsync(row => kindValues.Contains(row.OperationKind), cancellationToken);
-    }
-
-    private static IQueryable<MaintenanceBatchRow> SelectMaintenanceBatchPage(FontDbContext context, long offset, int pageSize, int[]? kindValues)
-    {
-        var kindsJson = JsonSerializer.Serialize(kindValues ?? []);
-        var filter = kindValues is null ? 0 : 1;
-        var ids = context.Database.SqlQuery<long>($"""
-            SELECT id AS Value FROM maintenance_batch
-            WHERE ({filter} = 0 OR operation_kind IN (SELECT value FROM json_each({kindsJson})))
-            ORDER BY COALESCE(completed_utc, started_utc) DESC, id DESC
-            LIMIT {pageSize} OFFSET {offset}
-            """);
-        return context.Set<MaintenanceBatchRow>().Where(batch => ids.Contains(batch.Id))
-            .OrderByDescending(batch => batch.CompletedUtc ?? batch.StartedUtc).ThenByDescending(batch => batch.Id);
+        var row = await context.Set<MaintenanceBatchRow>().SingleOrDefaultAsync(predicate, cancellationToken).ConfigureAwait(false);
+        return row is null ? null : await LoadMaintenanceRecordAsync(context, row, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Loads the latest quarantine state per source path across operation batches.</summary>
@@ -144,7 +94,7 @@ public sealed partial class SqliteFontRepository
         // that only an older row can restore. A request decides whether its batch is still active; only a batch whose
         // request row is gone falls back to its own status. The total rides along on every row, so one query reads the page
         // and count.
-        var rows = await context.Database.SqlQuery<QuarantineItemPageRow>($"""
+        Task<List<QuarantineItemPageRow>> ReadPageAsync(long first, int count) => context.Database.SqlQuery<QuarantineItemPageRow>($"""
             WITH ranked AS (
                 SELECT qi.*, ROW_NUMBER() OVER (PARTITION BY qi.source_path ORDER BY qi.id DESC) AS source_rank,
                     CASE WHEN r.id IS NULL THEN b.status = {batchRunning} ELSE r.status IN ({pending}, {running}) END AS request_active
@@ -165,37 +115,17 @@ public sealed partial class SqliteFontRepository
                 staging_path AS StagingPath, quarantine_path AS QuarantinePath, sha256 AS Sha256, size AS Size, status AS Status,
                 quarantined_utc AS QuarantinedUtc, expires_utc AS ExpiresUtc, restored_utc AS RestoredUtc, error AS Error,
                 COUNT(*) OVER () AS TotalCount
-            FROM visible ORDER BY id DESC LIMIT {pageSize} OFFSET {offset}
-            """).ToListAsync(cancellationToken).ConfigureAwait(false);
+            FROM visible ORDER BY id DESC LIMIT {count} OFFSET {first}
+            """).ToListAsync(cancellationToken);
+        var rows = await ReadPageAsync(offset, pageSize).ConfigureAwait(false);
         if (rows.Count > 0)
         {
             return new FontRepositoryPage<QuarantineItemRecord>([.. rows.Select(ToQuarantineItem)], rows[0].TotalCount);
         }
 
-        // A page past the end carries no row to read the total from.
-        if (offset == 0)
-        {
-            return new FontRepositoryPage<QuarantineItemRecord>([], 0);
-        }
-
-        var counts = await context.Database.SqlQuery<long>($"""
-            WITH ranked AS (
-                SELECT qi.status, qi.quarantined_utc, ROW_NUMBER() OVER (PARTITION BY qi.source_path ORDER BY qi.id DESC) AS source_rank,
-                    CASE WHEN r.id IS NULL THEN b.status = {batchRunning} ELSE r.status IN ({pending}, {running}) END AS request_active
-                FROM quarantine_item qi JOIN maintenance_batch b ON b.id = qi.maintenance_batch_id
-                LEFT JOIN operation_request r ON r.id = b.operation_request_id
-                WHERE b.operation_kind = {kind}
-            ), classified AS (
-                SELECT *, status IN (SELECT value FROM json_each({inFlight})) AND NOT request_active AS stopped FROM ranked
-            )
-            SELECT COUNT(*) AS Value FROM classified
-            WHERE (CASE WHEN stopped THEN {stopped} = 1 ELSE status IN (SELECT value FROM json_each({json})) END)
-              AND (source_rank = 1
-                  OR status IN (SELECT value FROM json_each({held}))
-                  OR (status IN (SELECT value FROM json_each({inFlight})) AND request_active)
-                  OR (quarantined_utc IS NOT NULL AND status NOT IN (SELECT value FROM json_each({settled}))))
-            """).ToListAsync(cancellationToken).ConfigureAwait(false);
-        return new FontRepositoryPage<QuarantineItemRecord>([], counts.Single());
+        // A page past the end carries no row to read the total from, so the first row supplies it.
+        var first = offset == 0 ? [] : await ReadPageAsync(0, 1).ConfigureAwait(false);
+        return new FontRepositoryPage<QuarantineItemRecord>([], first.Count == 0 ? 0 : first[0].TotalCount);
     }
 
     /// <summary>Finds the files that a new quarantine request must not select again.</summary>
@@ -224,7 +154,8 @@ public sealed partial class SqliteFontRepository
     // or is restoring a copy, or that once reached quarantine and was not since restored or purged; or with an item still in
     // progress under a pending or running request. An item left in progress by a request that ended (cancelled, failed, or
     // interrupted and closed at startup) does not count: its request will not resume it, and an unchanged rescan keeps the
-    // file's identifier, so counting it would refuse every new request for the file.
+    // file's identifier, so counting it would refuse every new request for the file. Items imported from a manifest into a
+    // rebuilt catalog keep the identifier the old catalog gave them, which may now belong to another file.
     private static async Task<HashSet<long>> LoadBusyQuarantineFileIdsAsync(FontDbContext context, CancellationToken cancellationToken)
     {
         var held = JsonSerializer.Serialize(_heldQuarantineStatuses);
@@ -238,6 +169,7 @@ public sealed partial class SqliteFontRepository
             SELECT qi.file_id AS Value FROM quarantine_item qi JOIN maintenance_batch b ON b.id = qi.maintenance_batch_id
             LEFT JOIN operation_request r ON r.id = b.operation_request_id
             WHERE b.operation_kind = {kind}
+              AND NOT EXISTS (SELECT 1 FROM font_file f WHERE f.id = qi.file_id AND f.path <> qi.source_path)
               AND (qi.status IN (SELECT value FROM json_each({held}))
                   OR (qi.status IN (SELECT value FROM json_each({inFlight}))
                       AND CASE WHEN r.id IS NULL THEN b.status = {batchRunning} ELSE r.status IN ({pending}, {running}) END)
@@ -250,60 +182,25 @@ public sealed partial class SqliteFontRepository
         return [.. ids];
     }
 
-    /// <summary>Loads all durable filename item outcomes with their owning identities.</summary>
-    /// <param name="cancellationToken">Cancels the query.</param>
-    /// <returns>Execution outcomes.</returns>
-    public async Task<IReadOnlyList<RenameItemRecord>> LoadRenameStateItemsAsync(CancellationToken cancellationToken)
+    private static async Task<MaintenanceBatch> LoadMaintenanceRecordAsync(FontDbContext context, MaintenanceBatchRow row, CancellationToken cancellationToken)
     {
-        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
-        await using var scope = context.ConfigureAwait(false);
-        var rows = await (
-            from item in context.Set<RenameItemRow>()
-            join batch in context.Set<MaintenanceBatchRow>() on item.MaintenanceBatchId equals batch.Id
-            orderby batch.Id, item.FileId
-            select new { item.ItemJson, BatchId = batch.Id, batch.OperationRequestId }).ToListAsync(cancellationToken).ConfigureAwait(false);
-        return [.. rows.Select(row => JsonSerializer.Deserialize<RenameItemRecord>(row.ItemJson)! with { MaintenanceBatchId = row.BatchId, OperationRequestId = row.OperationRequestId })];
-    }
-
-    private static async Task<IReadOnlyList<MaintenanceBatch>> LoadMaintenanceRecordsAsync(FontDbContext context, List<MaintenanceBatchRow> rows, CancellationToken cancellationToken)
-    {
-        if (rows.Count == 0)
+        var items = await context.Set<QuarantineItemRow>().Where(item => item.MaintenanceBatchId == row.Id)
+            .OrderBy(item => item.FileId).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var renames = await context.Set<RenameItemRow>().Where(item => item.MaintenanceBatchId == row.Id).OrderBy(item => item.FileId)
+            .Select(item => item.ItemJson).ToListAsync(cancellationToken).ConfigureAwait(false);
+        return new MaintenanceBatch
         {
-            return [];
-        }
-
-        long[] ids = [.. rows.Select(row => row.Id)];
-        var items = await context.Set<QuarantineItemRow>().Where(row => ids.Contains(row.MaintenanceBatchId))
-            .OrderBy(row => row.FileId).ToListAsync(cancellationToken).ConfigureAwait(false);
-        var renames = await context.Set<RenameItemRow>().Where(row => ids.Contains(row.MaintenanceBatchId)).OrderBy(row => row.FileId)
-            .Select(row => new { row.MaintenanceBatchId, row.ItemJson }).ToListAsync(cancellationToken).ConfigureAwait(false);
-        var itemsByBatch = items.ToLookup(row => row.MaintenanceBatchId);
-        var renamesByBatch = renames.ToLookup(row => row.MaintenanceBatchId);
-        return
-        [
-            .. rows.Select(row => new MaintenanceBatch
-            {
-                Id = row.Id,
-                OperationRequestId = row.OperationRequestId,
-                Kind = (FontOperationKind)row.OperationKind,
-                Status = (MaintenanceBatchStatus)row.Status,
-                StartedUtc = ParseDate(row.StartedUtc),
-                CompletedUtc = ParseNullableDate(row.CompletedUtc),
-                SummaryJson = row.SummaryJson,
-                Items = [.. itemsByBatch[row.Id].Select(ToQuarantineItem)],
-                RenameItems = [.. renamesByBatch[row.Id].Select(item => JsonSerializer.Deserialize<RenameItemRecord>(item.ItemJson)!)]
-            })
-        ];
+            Id = row.Id,
+            OperationRequestId = row.OperationRequestId,
+            Kind = (FontOperationKind)row.OperationKind,
+            Status = (MaintenanceBatchStatus)row.Status,
+            StartedUtc = ParseDate(row.StartedUtc),
+            CompletedUtc = ParseNullableDate(row.CompletedUtc),
+            SummaryJson = row.SummaryJson,
+            Items = [.. items.Select(ToQuarantineItem)],
+            RenameItems = [.. renames.Select(json => JsonSerializer.Deserialize<RenameItemRecord>(json)!)]
+        };
     }
-
-    private static QuarantineItemRecord ToQuarantineItem(QuarantineItemPageRow row) => new()
-    {
-        Id = row.Id, MaintenanceBatchId = row.MaintenanceBatchId, FileId = row.FileId,
-        SourcePath = row.SourcePath, StagingPath = row.StagingPath, QuarantinePath = row.QuarantinePath,
-        Sha256 = row.Sha256, Size = row.Size, Status = (QuarantineItemStatus)row.Status,
-        QuarantinedUtc = ParseNullableDate(row.QuarantinedUtc), ExpiresUtc = ParseNullableDate(row.ExpiresUtc),
-        RestoredUtc = ParseNullableDate(row.RestoredUtc), Error = row.Error
-    };
 
     private static QuarantineItemRecord ToQuarantineItem(QuarantineItemRow row) => new()
     {
@@ -315,34 +212,8 @@ public sealed partial class SqliteFontRepository
     };
 
     // One page row of the quarantine view, read by column alias, with the view's total on every row.
-    private sealed class QuarantineItemPageRow
+    private sealed class QuarantineItemPageRow : QuarantineItemRow
     {
-        public long Id { get; set; }
-
-        public long MaintenanceBatchId { get; set; }
-
-        public long FileId { get; set; }
-
-        public string SourcePath { get; set; } = null!;
-
-        public string StagingPath { get; set; } = null!;
-
-        public string QuarantinePath { get; set; } = null!;
-
-        public byte[] Sha256 { get; set; } = [];
-
-        public long Size { get; set; }
-
-        public int Status { get; set; }
-
-        public string? QuarantinedUtc { get; set; }
-
-        public string? ExpiresUtc { get; set; }
-
-        public string? RestoredUtc { get; set; }
-
-        public string? Error { get; set; }
-
         public long TotalCount { get; set; }
     }
 }

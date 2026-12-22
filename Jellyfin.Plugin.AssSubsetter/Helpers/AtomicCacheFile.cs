@@ -61,12 +61,9 @@ internal static class AtomicCacheFile
             {
                 File.Delete(partialPath);
             }
-            catch (IOException ex)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                logger.LogWarning(ex, "[AssSubsetter] Failed to remove partial cache file {PartialPath}.", partialPath);
-            }
-            catch (UnauthorizedAccessException ex)
-            {
+                // The cache quota does not count it, so say so; the next server start removes it.
                 logger.LogWarning(ex, "[AssSubsetter] Failed to remove partial cache file {PartialPath}.", partialPath);
             }
         }

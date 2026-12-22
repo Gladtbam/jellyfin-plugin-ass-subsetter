@@ -56,7 +56,7 @@ public sealed class FontManagementQuery
         var health = await _repository.GetDatabaseHealthAsync(cancellationToken).ConfigureAwait(false);
         var samples = await _repository.LoadRecentPerformanceSamplesAsync(50, cancellationToken).ConfigureAwait(false);
         var latestState = latest is { } report
-            ? await GetAnalysisStateAsync(ToDto(report.Summary), report.Summary.EvidenceVersion, cancellationToken).ConfigureAwait(false)
+            ? await GetAnalysisStateAsync(report.Summary, cancellationToken).ConfigureAwait(false)
             : null;
         var currentAnalysis = latestState?.IsCurrent == true ? latest : null;
         return new FontOverviewDto(
@@ -90,7 +90,7 @@ public sealed class FontManagementQuery
 
         var published = await _repository.GetPublishedAnalysisStateAsync(_policy is not null, cancellationToken).ConfigureAwait(false);
         var configured = CaptureConfiguredAnalysisInput();
-        AnalysisBatchDto[] items = [.. result.Items.Select(batch => ToAnalysisState(ToDto(batch), batch.EvidenceVersion, published, configured))];
+        AnalysisBatchDto[] items = [.. result.Items.Select(batch => ToAnalysisState(batch, published, configured))];
         return new PagedResult<AnalysisBatchDto>(items, normalizedPage, normalizedSize, result.TotalCount);
     }
 
@@ -356,34 +356,18 @@ public sealed class FontManagementQuery
     /// <param name="batch">Saved report summary.</param>
     /// <param name="cancellationToken">Cancels current input reads.</param>
     /// <returns>The report with explicit stale reasons.</returns>
-    public Task<AnalysisBatchDto> GetAnalysisStateAsync(AnalysisBatchSummary batch, CancellationToken cancellationToken)
+    public async Task<AnalysisBatchDto> GetAnalysisStateAsync(AnalysisBatchSummary batch, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(batch);
-        return GetAnalysisStateAsync(ToDto(batch), batch.EvidenceVersion, cancellationToken);
-    }
-
-    /// <summary>Explains why a saved analysis can or cannot authorize current work.</summary>
-    /// <param name="batch">Saved report.</param>
-    /// <param name="cancellationToken">Cancels current input reads.</param>
-    /// <returns>The report with explicit stale reasons.</returns>
-    public Task<AnalysisBatchDto> GetAnalysisStateAsync(AnalysisBatch batch, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(batch);
-        return GetAnalysisStateAsync(ToDto(batch), batch.EvidenceVersion, cancellationToken);
-    }
-
-    private async Task<AnalysisBatchDto> GetAnalysisStateAsync(AnalysisBatchDto batch, int evidenceVersion, CancellationToken cancellationToken)
-    {
         var published = await _repository.GetPublishedAnalysisStateAsync(_policy is not null, cancellationToken).ConfigureAwait(false);
-        return ToAnalysisState(batch, evidenceVersion, published, CaptureConfiguredAnalysisInput());
+        return ToAnalysisState(batch, published, CaptureConfiguredAnalysisInput());
     }
 
     private FontAnalysisInputSnapshot? CaptureConfiguredAnalysisInput()
         => _policy is null ? null : FontInventoryInputComparer.Capture([], _policy(), PhysicalFontAnalysisEvidenceSource.AnalysisCompatibilityKey);
 
     private static AnalysisBatchDto ToAnalysisState(
-        AnalysisBatchDto batch,
-        int evidenceVersion,
+        AnalysisBatchSummary batch,
         (long? GenerationId, long? LatestAnalysisId, FontAnalysisInputSnapshot? Input) published,
         FontAnalysisInputSnapshot? configured)
     {
@@ -410,13 +394,13 @@ public sealed class FontManagementQuery
                 reasons.Add("directory-policy-changed");
             }
 
-            if (published.Input?.EvidenceFingerprint != configured.EvidenceFingerprint || evidenceVersion != FontDuplicateAnalyzer.CurrentEvidenceVersion)
+            if (published.Input?.EvidenceFingerprint != configured.EvidenceFingerprint || batch.EvidenceVersion != FontDuplicateAnalyzer.CurrentEvidenceVersion)
             {
                 reasons.Add("evidence-version-changed");
             }
         }
 
-        return batch with { IsCurrent = reasons.Count == 0, StaleReasons = reasons };
+        return ToDto(batch) with { IsCurrent = reasons.Count == 0, StaleReasons = reasons };
     }
 
     internal static QuarantineItemDto ToDto(QuarantineItemRecord item) => new(item.Id, item.MaintenanceBatchId, item.FileId, item.Status, item.SourcePath, item.QuarantinePath, item.QuarantinedUtc, item.ExpiresUtc, item.RestoredUtc, item.Error)
@@ -425,7 +409,7 @@ public sealed class FontManagementQuery
     };
 
     private static FontScanOutcomeDto? ReadScanResult(OperationRequest? request)
-        {
+    {
         var result = request?.ResultJson is string json
             ? JsonSerializer.Deserialize<FontScanOutcome>(json, JsonSerializerOptions.Web)
             : null;
@@ -433,8 +417,6 @@ public sealed class FontManagementQuery
     }
 
     internal static OperationRequestDto ToDto(OperationRequest request) => new(request.Id, request.Kind, request.Status, request.AnalysisBatchId, request.CreatedUtc, request.ClaimedUtc, request.CompletedUtc, request.Error) { ScanResult = ReadScanResult(request) };
-
-    internal static AnalysisBatchDto ToDto(AnalysisBatch batch) => new(batch.Id, batch.GenerationId, batch.Status, batch.StartedUtc, batch.CompletedUtc, batch.CandidateCount, batch.ComparisonCount, batch.ReclaimableBytes, batch.Groups.Count);
 
     private static AnalysisBatchDto ToDto(AnalysisBatchSummary batch) => new(batch.Id, batch.GenerationId, batch.Status, batch.StartedUtc, batch.CompletedUtc, batch.CandidateCount, batch.ComparisonCount, batch.ReclaimableBytes, batch.GroupCount);
 

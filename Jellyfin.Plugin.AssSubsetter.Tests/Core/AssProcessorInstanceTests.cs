@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using Jellyfin.Plugin.AssSubsetter.Configuration;
 using Jellyfin.Plugin.AssSubsetter.Core;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
@@ -55,7 +54,6 @@ public sealed class AssProcessorInstanceTests : IDisposable
         await File.WriteAllTextAsync(input, Content, token);
         var prefixes = 0;
         var processor = new AssProcessor(
-            () => new PluginConfiguration(),
             (requests, _) => Task.FromResult(new FontAcquisition(
                 [.. requests.Select(request => index.Resolve(request.Descriptor, requiredCharacters: request.Characters))],
                 [new FontFileLease(fontPath, 0, () => ValueTask.CompletedTask)])),

@@ -10,12 +10,15 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 /// <summary>Reads inventory evidence and caches reusable deep analysis results.</summary>
 public interface IFontAnalysisEvidenceRepository : IFontInventoryReader
 {
-    /// <summary>Loads reusable validated evidence for an unchanged physical file.</summary>
-    /// <param name="file">The current generation's file identity and inventory fingerprint.</param>
+    /// <summary>Loads reusable validated evidence for every unchanged physical file that has it.</summary>
+    /// <param name="files">The current generation's file identities and inventory fingerprints.</param>
     /// <param name="evidenceKey">The parser and native-environment compatibility key.</param>
     /// <param name="cancellationToken">Cancels the query.</param>
-    /// <returns>The stored payload, or <see langword="null"/> when no compatible evidence exists.</returns>
-    Task<string?> LoadReusableDeepEvidenceAsync(FontFileRecord file, string evidenceKey, CancellationToken cancellationToken);
+    /// <returns>The stored payload of each file that has compatible evidence, keyed by file identifier.</returns>
+    Task<IReadOnlyDictionary<long, string>> LoadReusableDeepEvidenceAsync(
+        IReadOnlyList<FontFileRecord> files,
+        string evidenceKey,
+        CancellationToken cancellationToken);
 
     /// <summary>Persists validated evidence for the content of one physical file, beyond the lifetime of its generation.</summary>
     /// <param name="fileId">The current persisted file identifier; nothing is stored when it no longer exists.</param>

@@ -204,7 +204,7 @@ public sealed class FontRenameCandidateServiceTests : IDisposable
         Assert.Equal(first.GenerationId, second.GenerationId);
         Assert.Single(first.Items);
         Assert.Empty(_repository.OperationRequests);
-        Assert.Empty((await _repository.LoadMaintenanceBatchPageAsync(0, 10, null, CancellationToken.None)).Items);
+        Assert.Empty(_repository.MaintenanceBatches);
     }
 
     [Fact]

@@ -96,13 +96,16 @@ internal sealed unsafe class SupFrameComposer
                     continue;
                 }
 
-                // Porter-Duff "over" in straight alpha, rounded.
-                var outA = alpha + (((dstA * (255 - alpha)) + 127) / 255);
+                // Porter-Duff "over" in straight alpha, rounded. The colors are divided by the exact alpha, not the
+                // rounded one: a weighted mean of bytes stays a byte, while the rounded alpha can be smaller than its
+                // parts and would push a bright channel past 255, which wraps to black.
+                var above = alpha * 255;
                 var below = dstA * (255 - alpha);
-                pixel[0] = (byte)(((r * alpha) + (pixel[0] * below / 255) + (outA / 2)) / outA);
-                pixel[1] = (byte)(((g * alpha) + (pixel[1] * below / 255) + (outA / 2)) / outA);
-                pixel[2] = (byte)(((b * alpha) + (pixel[2] * below / 255) + (outA / 2)) / outA);
-                pixel[3] = (byte)outA;
+                var total = above + below;
+                pixel[0] = (byte)(((r * above) + (pixel[0] * below) + (total / 2)) / total);
+                pixel[1] = (byte)(((g * above) + (pixel[1] * below) + (total / 2)) / total);
+                pixel[2] = (byte)(((b * above) + (pixel[2] * below) + (total / 2)) / total);
+                pixel[3] = (byte)((total + 127) / 255);
             }
         }
     }

@@ -42,7 +42,7 @@ public sealed class FileRenameManifestStore
         var directory = BatchDirectory(manifest.Batch.Id);
         var journalPath = Path.Join(directory, JournalFileName);
         var written = _written?.BatchId == manifest.Batch.Id ? _written : null;
-        if (written is null || !File.Exists(Path.Join(directory, IntentFileName)) || JournalLength(journalPath) != written.JournalLength)
+        if (written is null || !File.Exists(Path.Join(directory, IntentFileName)) || ManifestFiles.Length(journalPath) != written.JournalLength)
         {
             // Another store instance or an interrupted append changed the files after this store last wrote them.
             var stored = await LoadBatchAsync(directory, cancellationToken).ConfigureAwait(false);
@@ -53,7 +53,7 @@ public sealed class FileRenameManifestStore
         {
             Validate(manifest);
             Directory.CreateDirectory(directory);
-            await WriteNewAsync(Path.Join(directory, IntentFileName), manifest, cancellationToken).ConfigureAwait(false);
+            await ManifestFiles.WriteAsync(Path.Join(directory, IntentFileName), JsonSerializer.SerializeToUtf8Bytes(manifest), overwrite: false, cancellationToken).ConfigureAwait(false);
             _written = new(manifest.Batch.Id, manifest, 0);
             return;
         }
@@ -68,14 +68,27 @@ public sealed class FileRenameManifestStore
 
         cancellationToken.ThrowIfCancellationRequested();
         _written = null;
-        var length = await AppendAsync(journalPath, written.JournalLength, entry).ConfigureAwait(false);
+        var length = await ManifestFiles.AppendAsync(journalPath, written.JournalLength, Line(entry)).ConfigureAwait(false);
         _written = new(manifest.Batch.Id, manifest, length);
     }
 
     /// <summary>Loads the latest validated state of every durable rename intent.</summary>
     /// <param name="cancellationToken">Cancels file reads.</param>
     /// <returns>Validated batch manifests in original execution order.</returns>
-    public async Task<IReadOnlyList<RenameManifest>> LoadAllAsync(CancellationToken cancellationToken)
+    /// <exception cref="InvalidDataException">A stored intent, snapshot or journal is damaged or unsupported.</exception>
+    public Task<IReadOnlyList<RenameManifest>> LoadAllAsync(CancellationToken cancellationToken) => LoadCoreAsync(null, cancellationToken);
+
+    /// <summary>Loads every batch that can be read and validated, reporting each damaged or unsupported one instead of failing.</summary>
+    /// <param name="onUnreadable">Receives the batch directory and the error of each batch that was left out.</param>
+    /// <param name="cancellationToken">Cancels file reads.</param>
+    /// <returns>The readable batch manifests in original execution order.</returns>
+    public Task<IReadOnlyList<RenameManifest>> LoadReadableAsync(Action<string, Exception> onUnreadable, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(onUnreadable);
+        return LoadCoreAsync(onUnreadable, cancellationToken);
+    }
+
+    private async Task<IReadOnlyList<RenameManifest>> LoadCoreAsync(Action<string, Exception>? onUnreadable, CancellationToken cancellationToken)
     {
         if (!Directory.Exists(_root))
         {
@@ -85,10 +98,16 @@ public sealed class FileRenameManifestStore
         var manifests = new List<RenameManifest>();
         foreach (var directory in Directory.EnumerateDirectories(_root).Order(StringComparer.Ordinal))
         {
-            var stored = await LoadBatchAsync(directory, cancellationToken).ConfigureAwait(false);
-            if (stored is not null)
+            try
             {
-                manifests.Add(stored.Latest.WithSummary());
+                if (await LoadBatchAsync(directory, cancellationToken).ConfigureAwait(false) is { } stored)
+                {
+                    manifests.Add(stored.Latest.WithSummary());
+                }
+            }
+            catch (Exception exception) when (onUnreadable is not null && exception is not OperationCanceledException)
+            {
+                onUnreadable(directory, exception);
             }
         }
 
@@ -118,9 +137,9 @@ public sealed class FileRenameManifestStore
             {
                 await CompactAsync(directory, snapshots, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
             {
-                // The snapshots still load, and the next reconcile tries again.
+                // The snapshots stay for the next reconcile to try again; loading reports the ones that cannot be read.
             }
         }
     }
@@ -137,27 +156,7 @@ public sealed class FileRenameManifestStore
         {
             // The checkpoint stands in for every snapshot, so entries appended after the snapshots still apply on top of it.
             var checkpoint = Transition(stored.Intent, stored.Snapshot, checkpoint: true) ?? Entry(stored.Snapshot, true, [], []);
-            var journalPath = Path.Join(directory, JournalFileName);
-            var temporaryPath = journalPath + ".tmp";
-            try
-            {
-                var stream = new FileStream(temporaryPath, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024, FileOptions.Asynchronous);
-                await using (stream.ConfigureAwait(false))
-                {
-                    await stream.WriteAsync(Line(checkpoint), cancellationToken).ConfigureAwait(false);
-                    await stream.WriteAsync(stored.Journal, cancellationToken).ConfigureAwait(false);
-                    await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-                    RandomAccess.FlushToDisk(stream.SafeFileHandle);
-                }
-
-                cancellationToken.ThrowIfCancellationRequested();
-                File.Move(temporaryPath, journalPath, true);
-            }
-            finally
-            {
-                File.Delete(temporaryPath);
-            }
-
+            await ManifestFiles.WriteAsync(Path.Join(directory, JournalFileName), [.. Line(checkpoint), .. stored.Journal.Span], overwrite: true, cancellationToken).ConfigureAwait(false);
             _written = null;
         }
 
@@ -197,8 +196,8 @@ public sealed class FileRenameManifestStore
             foreach (var statePath in Directory.EnumerateFiles(directory, LegacySnapshotPattern).Order(StringComparer.Ordinal))
             {
                 var next = Read(await File.ReadAllBytesAsync(statePath, cancellationToken).ConfigureAwait(false));
-                ValidateIdentity(intent, next);
-                ValidateSnapshotProgress(snapshot, next);
+                Validate(next);
+                Transition(snapshot, next, checkpoint: false);
                 snapshot = next;
             }
         }
@@ -214,102 +213,27 @@ public sealed class FileRenameManifestStore
 
     private static async Task<(List<JournalEntry> Entries, ReadOnlyMemory<byte> Journal)> ReadJournalAsync(string path, CancellationToken cancellationToken)
     {
-        byte[] bytes;
-        try
-        {
-            // Loads may run while a save appends, so the file stays open for writing and the unfinished line is skipped.
-            var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
-            await using (stream.ConfigureAwait(false))
-            {
-                using var buffer = new MemoryStream();
-                await stream.CopyToAsync(buffer, cancellationToken).ConfigureAwait(false);
-                bytes = buffer.ToArray();
-            }
-        }
-        catch (FileNotFoundException)
-        {
-            return ([], ReadOnlyMemory<byte>.Empty);
-        }
-
+        var bytes = await ManifestFiles.ReadAsync(path, cancellationToken).ConfigureAwait(false);
         var entries = new List<JournalEntry>();
         var complete = 0;
-        while (true)
+        foreach (var (entry, end) in ManifestFiles.ReadLines<JournalEntry>(bytes ?? [], JsonSerializerOptions.Default))
         {
-            var end = Array.IndexOf(bytes, (byte)'\n', complete);
-            if (end < 0)
-            {
-                break;
-            }
-
-            JournalEntry? entry;
-            try
-            {
-                entry = JsonSerializer.Deserialize<JournalEntry>(bytes.AsSpan(complete, end - complete));
-            }
-            catch (JsonException) when (Array.IndexOf(bytes, (byte)'\n', end + 1) < 0)
-            {
-                // Only the last line can be an append a crash cut short, and the save that wrote it never returned.
-                break;
-            }
-            catch (JsonException exception)
-            {
-                throw new InvalidDataException("A rename journal entry is unreadable.", exception);
-            }
-
             if (entry?.Items is null || entry.Directories is null)
             {
                 throw new InvalidDataException("A rename journal entry is incomplete.");
             }
 
             entries.Add(entry);
-            complete = end + 1;
+            complete = end;
         }
 
         return (entries, bytes.AsMemory(0, complete));
     }
 
-    private static async Task<long> AppendAsync(string path, long length, JournalEntry entry)
-    {
-        var line = Line(entry);
-        var stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read | FileShare.Delete, 4096, FileOptions.Asynchronous);
-        await using (stream.ConfigureAwait(false))
-        {
-            // Drops an unfinished line that an interrupted append left after the last complete entry.
-            stream.SetLength(length);
-            stream.Position = length;
-            await stream.WriteAsync(line, CancellationToken.None).ConfigureAwait(false);
-            await stream.FlushAsync(CancellationToken.None).ConfigureAwait(false);
-            RandomAccess.FlushToDisk(stream.SafeFileHandle);
-        }
-
-        return length + line.Length;
-    }
-
-    private static byte[] Line(JournalEntry entry) => [.. JsonSerializer.SerializeToUtf8Bytes(entry), (byte)'\n'];
-
-    private static long JournalLength(string path)
-    {
-        var info = new FileInfo(path);
-        return info.Exists ? info.Length : 0;
-    }
+    private static byte[] Line(JournalEntry entry) => ManifestFiles.EncodeLine(entry, JsonSerializerOptions.Default);
 
     private static RenameManifest Read(byte[] json)
         => JsonSerializer.Deserialize<RenameManifest>(json) ?? throw new InvalidDataException("A rename manifest is empty.");
-
-    private static async Task WriteNewAsync(string path, RenameManifest manifest, CancellationToken cancellationToken)
-    {
-        var temporary = path + ".tmp";
-        var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None, 4096, FileOptions.Asynchronous | FileOptions.WriteThrough);
-        await using (stream.ConfigureAwait(false))
-        {
-            await JsonSerializer.SerializeAsync(stream, manifest, cancellationToken: cancellationToken).ConfigureAwait(false);
-            await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-            RandomAccess.FlushToDisk(stream.SafeFileHandle);
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
-        File.Move(temporary, path, false);
-    }
 
     // Validates a state against the one before it as a full check of both would, and returns what changed. Unchanged items
     // and directory lists are shared with the state before, so the check costs in proportion to the change.
@@ -436,15 +360,7 @@ public sealed class FileRenameManifestStore
             var changed = directories.ToList();
             foreach (var record in entry.Directories)
             {
-                var index = changed.FindIndex(existing => existing.Action == record.Action && FontPathComparison.Comparer.Equals(existing.Path, record.Path));
-                if (index < 0)
-                {
-                    changed.Add(record);
-                }
-                else
-                {
-                    changed[index] = record;
-                }
+                FontRenameDirectoryJournal.Put(changed, record);
             }
 
             directories = changed;
@@ -473,47 +389,10 @@ public sealed class FileRenameManifestStore
         Directories = directories
     };
 
-    private static void ValidateIdentity(RenameManifest original, RenameManifest current)
-    {
-        Validate(current);
-        if (original.Request != current.Request
-            || original.Batch.Id != current.Batch.Id || original.Batch.Kind != current.Batch.Kind
-            || original.Batch.RenameItems.Count != current.Batch.RenameItems.Count
-            || original.Rules != current.Rules || original.RuleFingerprint != current.RuleFingerprint)
-        {
-            throw new InvalidDataException("A rename snapshot changed its immutable authorization.");
-        }
-
-        for (var index = 0; index < original.Batch.RenameItems.Count; index++)
-        {
-            var before = original.Batch.RenameItems[index];
-            var after = current.Batch.RenameItems[index];
-            if (JsonSerializer.Serialize(before with { Status = after.Status, Error = after.Error }) != JsonSerializer.Serialize(after))
-            {
-                throw new InvalidDataException("A rename snapshot changed its immutable file evidence.");
-            }
-        }
-    }
-
-    private static void ValidateSnapshotProgress(RenameManifest previous, RenameManifest current)
-    {
-        foreach (var before in previous.Directories)
-        {
-            var after = current.Directories.SingleOrDefault(record => record.Action == before.Action && FontPathComparison.Comparer.Equals(record.Path, before.Path))
-                ?? throw ConfirmedDirectoryChanged();
-            ValidateDirectoryProgress(before, after);
-        }
-
-        if (current.Directories.Skip(previous.Directories.Count).Any(record => record.Status != RenameDirectoryStatus.Planned))
-        {
-            throw new InvalidDataException("Directory intent must be persisted before its result.");
-        }
-    }
-
     private static void ValidateDirectoryProgress(RenameDirectoryRecord before, RenameDirectoryRecord after)
     {
         if (before.Path != after.Path || before.SourceRoot != after.SourceRoot
-            || (before.Status != RenameDirectoryStatus.Planned && before.CreatedByBatch != after.CreatedByBatch)
+            || (before.CreatedByBatch is not null && before.CreatedByBatch != after.CreatedByBatch)
             || (before.Status is RenameDirectoryStatus.Completed or RenameDirectoryStatus.Retained && before != after)
             || (before.Status != RenameDirectoryStatus.Planned && after.Status == RenameDirectoryStatus.Planned))
         {

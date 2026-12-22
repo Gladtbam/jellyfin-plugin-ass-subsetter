@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -26,7 +25,7 @@ public sealed class SubtitleStreamResolverTests : IDisposable
     }
 
     [Fact]
-    public async Task ResolveExternalAssPathAsync_ShouldReturnRequestedExternalAssPath()
+    public async Task ResolveExternalAssAsync_ShouldReturnRequestedExternalAssPath()
     {
         var mediaSourceManager = new Mock<IMediaSourceManager>();
         var resolver = new SubtitleStreamResolver(mediaSourceManager.Object);
@@ -41,10 +40,10 @@ public sealed class SubtitleStreamResolverTests : IDisposable
                 new MediaStream { Type = MediaStreamType.Subtitle, Index = 1, IsExternal = true, Path = otherPath },
                 new MediaStream { Type = MediaStreamType.Subtitle, Index = RequestedIndex, IsExternal = true, Path = requestedPath }));
 
-        var result = await resolver.ResolveExternalAssPathAsync(
+        var result = await resolver.ResolveExternalAssAsync(
             video, MediaSourceId, RequestedIndex, TestContext.Current.CancellationToken);
 
-        Assert.Equal(requestedPath, result);
+        Assert.Equal(requestedPath, result?.Path);
         mediaSourceManager.Verify(
             manager => manager.GetMediaSource(video, MediaSourceId, null, false, TestContext.Current.CancellationToken),
             Times.Once);
@@ -53,7 +52,7 @@ public sealed class SubtitleStreamResolverTests : IDisposable
     [Theory]
     [InlineData("N")]
     [InlineData("D")]
-    public async Task ResolveExternalAssPathAsync_ShouldReadOnlyTheRequestedStream_ForTheVideosOwnSource(string format)
+    public async Task ResolveExternalAssAsync_ShouldReadOnlyTheRequestedStream_ForTheVideosOwnSource(string format)
     {
         var mediaSourceManager = new Mock<IMediaSourceManager>(MockBehavior.Strict);
         var resolver = new SubtitleStreamResolver(mediaSourceManager.Object);
@@ -61,7 +60,10 @@ public sealed class SubtitleStreamResolverTests : IDisposable
         var requestedPath = await CreateFileAsync("requested.ass");
         MediaStreamQuery? query = null;
         mediaSourceManager
-            .Setup(manager => manager.GetMediaStreams(It.IsAny<MediaStreamQuery>()))
+            .Setup(manager => manager.GetMediaStreams(It.Is<MediaStreamQuery>(value => value.Type == MediaStreamType.Video)))
+            .Returns([]);
+        mediaSourceManager
+            .Setup(manager => manager.GetMediaStreams(It.Is<MediaStreamQuery>(value => value.Type == MediaStreamType.Subtitle)))
             .Callback((MediaStreamQuery value) => query = value)
             .Returns([new MediaStream { Type = MediaStreamType.Subtitle, Index = 3, IsExternal = true, Path = requestedPath }]);
         mediaSourceManager
@@ -70,10 +72,10 @@ public sealed class SubtitleStreamResolverTests : IDisposable
 
         // Jellyfin names a local video's own media source by the item id in "N" form; any other spelling is not
         // that id as Jellyfin compares it, so it takes the full lookup.
-        var result = await resolver.ResolveExternalAssPathAsync(
+        var result = await resolver.ResolveExternalAssAsync(
             video, video.Id.ToString(format), 3, TestContext.Current.CancellationToken);
 
-        Assert.Equal(requestedPath, result);
+        Assert.Equal(requestedPath, result?.Path);
         if (format == "N")
         {
             Assert.NotNull(query);
@@ -87,26 +89,32 @@ public sealed class SubtitleStreamResolverTests : IDisposable
     }
 
     [Fact]
-    public async Task ResolveExternalAssPathAsync_ShouldLookUpAnotherVersionThroughTheVideosSources()
+    public async Task ResolveExternalAssAsync_ShouldLookUpAnotherVersionThroughTheVideosSources()
     {
         var mediaSourceManager = new Mock<IMediaSourceManager>(MockBehavior.Strict);
         var resolver = new SubtitleStreamResolver(mediaSourceManager.Object);
         var video = new Video { Id = Guid.NewGuid() };
         var otherVersion = Guid.NewGuid().ToString("N");
         var requestedPath = await CreateFileAsync("version.ass");
+        var source = CreateMediaSource(
+            new MediaStream { Type = MediaStreamType.Video, Index = 0, Width = 720, Height = 480, AspectRatio = "16:9", IsAnamorphic = true },
+            new MediaStream { Type = MediaStreamType.Subtitle, Index = 3, IsExternal = true, Path = requestedPath });
+        source.Id = otherVersion;
         mediaSourceManager
             .Setup(manager => manager.GetMediaSource(video, otherVersion, null, false, TestContext.Current.CancellationToken))
-            .ReturnsAsync(CreateMediaSource(new MediaStream { Type = MediaStreamType.Subtitle, Index = 3, IsExternal = true, Path = requestedPath }));
+            .ReturnsAsync(source);
 
         // Another item's id is answered only by the full lookup, which finds only sources that belong to the video;
         // reading that item's streams directly would serve a subtitle of an unrelated item.
-        var result = await resolver.ResolveExternalAssPathAsync(video, otherVersion, 3, TestContext.Current.CancellationToken);
+        var result = await resolver.ResolveExternalAssAsync(video, otherVersion, 3, TestContext.Current.CancellationToken);
 
-        Assert.Equal(requestedPath, result);
+        Assert.Equal(requestedPath, result?.Path);
+        // A SUP is drawn for the version it is shown over, not for the item in the route.
+        Assert.Equal(VideoGeometry.FromDisplayAspectRatio(720, 480, "16:9", true), result?.Geometry);
     }
 
     [Fact]
-    public async Task ResolveExternalAssPathAsync_ShouldReturnNull_WhenTheSourceIsNotTheVideos()
+    public async Task ResolveExternalAssAsync_ShouldReturnNull_WhenTheSourceIsNotTheVideos()
     {
         var mediaSourceManager = new Mock<IMediaSourceManager>();
         var resolver = new SubtitleStreamResolver(mediaSourceManager.Object);
@@ -115,7 +123,7 @@ public sealed class SubtitleStreamResolverTests : IDisposable
             .Setup(manager => manager.GetMediaSource(video, "foreign", null, false, TestContext.Current.CancellationToken))
             .ReturnsAsync(default(MediaSourceInfo)!);
 
-        var result = await resolver.ResolveExternalAssPathAsync(video, "foreign", 3, TestContext.Current.CancellationToken);
+        var result = await resolver.ResolveExternalAssAsync(video, "foreign", 3, TestContext.Current.CancellationToken);
 
         Assert.Null(result);
     }
@@ -158,7 +166,7 @@ public sealed class SubtitleStreamResolverTests : IDisposable
     [InlineData(MediaStreamType.Subtitle, true, ".srt", 3, true)]
     [InlineData(MediaStreamType.Subtitle, true, ".ass", 2, true)]
     [InlineData(MediaStreamType.Subtitle, true, ".ass", 3, false)]
-    public async Task ResolveExternalAssPathAsync_ShouldReturnNull_WhenRequestedStreamIsNotUsable(
+    public async Task ResolveExternalAssAsync_ShouldReturnNull_WhenRequestedStreamIsNotUsable(
         MediaStreamType streamType,
         bool isExternal,
         string extension,
@@ -180,18 +188,18 @@ public sealed class SubtitleStreamResolverTests : IDisposable
             .ReturnsAsync(CreateMediaSource(
                 new MediaStream { Type = streamType, Index = streamIndex, IsExternal = isExternal, Path = path }));
 
-        var result = await resolver.ResolveExternalAssPathAsync(
+        var result = await resolver.ResolveExternalAssAsync(
             video, MediaSourceId, 3, TestContext.Current.CancellationToken);
 
         Assert.Null(result);
     }
 
     [Fact]
-    public async Task GetExternalAssPaths_ShouldListTheExternalAssFilesJellyfinRecordedInEverySource()
+    public async Task GetExternalAssSubtitles_ShouldListTheExternalAssFilesJellyfinRecordedInEverySource()
     {
         var mediaSourceManager = new Mock<IMediaSourceManager>();
         var resolver = new SubtitleStreamResolver(mediaSourceManager.Object);
-        var video = new Video { Id = Guid.NewGuid(), Path = Path.Join(_tempPath, "Ep1.mkv") };
+        var video = new Video { Id = Guid.NewGuid(), Path = Path.Join(_tempPath, "Ep1.mkv"), Width = 1920, Height = 1080 };
         // Jellyfin finds these regardless of extension case or folder; none matches the "Ep1*.ass" file name pattern.
         var upperCase = await CreateFileAsync("Ep1.zh.ASS");
         var inFolder = await CreateFileAsync(Path.Join("Subs", "Episode One.en.ass"));
@@ -211,14 +219,16 @@ public sealed class SubtitleStreamResolverTests : IDisposable
                     new MediaStream { Type = MediaStreamType.Subtitle, Index = 3, IsExternal = true, Path = legacyOutput },
                     new MediaStream { Type = MediaStreamType.Subtitle, Index = 4, IsExternal = true, Path = srt },
                     new MediaStream { Type = MediaStreamType.Subtitle, Index = 5, IsExternal = true, Path = Path.Join(_tempPath, "missing.ass") }),
+                CreateMediaSource(new MediaStream { Type = MediaStreamType.Subtitle, Index = 1, IsExternal = true, Path = upperCase }),
                 CreateMediaSource(
-                    new MediaStream { Type = MediaStreamType.Subtitle, Index = 1, IsExternal = true, Path = upperCase },
+                    new MediaStream { Type = MediaStreamType.Video, Index = 0, Width = 3840, Height = 1600 },
                     new MediaStream { Type = MediaStreamType.Subtitle, Index = 2, IsExternal = true, Path = otherVersion })
             ]);
 
-        var result = resolver.GetExternalAssPaths(video);
+        var result = resolver.GetExternalAssSubtitles(video);
 
-        Assert.Equal([upperCase, inFolder, otherVersion], result);
+        var own = new VideoGeometry(1920, 1080);
+        Assert.Equal([(upperCase, own), (inFolder, own), (otherVersion, new VideoGeometry(3840, 1600))], result);
     }
 
     public void Dispose()

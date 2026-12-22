@@ -45,8 +45,7 @@ public static class OpenTypeFontReader
         }
 
         var faceCount = checked((int)rawFaceCount);
-        var offsetsLength = CheckedMultiply(faceCount, 4, "collection Face offsets");
-        EnsureRange(data.Length, 12, offsetsLength, "collection Face offsets");
+        EnsureRange(data.Length, 12, faceCount * 4, "collection Face offsets");
         var faces = new List<OpenTypeFace>(faceCount);
         for (var faceIndex = 0; faceIndex < faceCount; faceIndex++)
         {
@@ -99,14 +98,12 @@ public static class OpenTypeFontReader
             throw new InvalidDataException("The SFNT table count is outside the supported range.");
         }
 
-        var tableDirectoryOffset = CheckedAdd(directoryOffset, 12, "SFNT table directory");
-        var tableDirectoryLength = CheckedMultiply(tableCount, 16, "SFNT table directory");
-        EnsureRange(data.Length, tableDirectoryOffset, tableDirectoryLength, "SFNT table directory");
+        var tableDirectoryOffset = directoryOffset + 12;
+        EnsureRange(data.Length, tableDirectoryOffset, tableCount * 16, "SFNT table directory");
         var tables = new Dictionary<uint, OpenTypeTable>(tableCount);
         for (var tableIndex = 0; tableIndex < tableCount; tableIndex++)
         {
-            var recordOffset = CheckedAdd(tableDirectoryOffset, CheckedMultiply(tableIndex, 16, "SFNT table record"), "SFNT table record");
-            var record = data.Span.Slice(recordOffset, 16);
+            var record = data.Span.Slice(tableDirectoryOffset + (tableIndex * 16), 16);
             var tag = BinaryPrimitives.ReadUInt32BigEndian(record[..4]);
             var checksum = BinaryPrimitives.ReadUInt32BigEndian(record.Slice(4, 4));
             var tableOffset = CheckedUInt32ToInt(BinaryPrimitives.ReadUInt32BigEndian(record.Slice(8, 4)), "table offset");
@@ -130,31 +127,12 @@ public static class OpenTypeFontReader
         }
     }
 
-    private static int CheckedAdd(int left, int right, string field)
-    {
-        try
-        {
-            return checked(left + right);
-        }
-        catch (OverflowException exception)
-        {
-            throw new InvalidDataException($"The {field} range overflows the supported address space.", exception);
-        }
-    }
-
-    private static int CheckedMultiply(int left, int right, string field)
-    {
-        try
-        {
-            return checked(left * right);
-        }
-        catch (OverflowException exception)
-        {
-            throw new InvalidDataException($"The {field} length overflows the supported address space.", exception);
-        }
-    }
-
-    private static int CheckedUInt32ToInt(uint value, string field)
+    /// <summary>Reads an offset, length or count that must fit the supported address space.</summary>
+    /// <param name="value">The unsigned value.</param>
+    /// <param name="field">What the value is, for the error.</param>
+    /// <returns>The value.</returns>
+    /// <exception cref="InvalidDataException">The value is too large.</exception>
+    internal static int CheckedUInt32ToInt(uint value, string field)
     {
         if (value > int.MaxValue)
         {

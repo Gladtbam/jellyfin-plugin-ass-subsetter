@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text;
-using Jellyfin.Plugin.AssSubsetter.Configuration;
 using Jellyfin.Plugin.AssSubsetter.Core;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -56,7 +55,6 @@ public sealed class AssFontEncodingTests
             // Each generation names the two families in the same order, so both generations below use the same names.
             var family = 0;
             var processor = new AssProcessor(
-                () => new PluginConfiguration(),
                 (_, _, _) => Task.FromResult<FontFileLease?>(new FontFileLease(fontPath, 0, () => ValueTask.CompletedTask)),
                 () => "FAMILY" + (family++ % 2).ToString(CultureInfo.InvariantCulture),
                 new AssDocumentParser(),

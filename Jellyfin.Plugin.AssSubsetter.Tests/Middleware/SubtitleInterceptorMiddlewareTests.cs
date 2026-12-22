@@ -18,7 +18,6 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Authorization.Policy;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -421,7 +420,6 @@ public sealed class SubtitleInterceptorMiddlewareTests : IDisposable
             _mockCacheService.Object,
             _mockLibraryManager.Object,
             new SubtitleStreamResolver(_mockMediaSourceManager.Object),
-            new Mock<IHostApplicationLifetime>().Object,
             logger ?? new NullLogger<SubtitleInterceptorMiddleware>());
     }
 

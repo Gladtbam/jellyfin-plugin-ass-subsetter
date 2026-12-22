@@ -13,10 +13,10 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 public sealed class PhysicalFontRenameDirectoryOperations : IFontRenameDirectoryOperations
 {
     private readonly Func<string, string?> _fileSystemIdentity;
-    private readonly Dictionary<string, bool>? _previewComponents;
-    private readonly Dictionary<string, string?>? _previewTargetFileSystems;
     private readonly PhysicalQuarantineFileSystem _files = new();
     private readonly PlatformPhysicalFileIdentityProvider _identity = new();
+    private Dictionary<string, bool>? _previewComponents;
+    private Dictionary<string, string?>? _previewTargetFileSystems;
 
     /// <summary>Initializes a new instance of the <see cref="PhysicalFontRenameDirectoryOperations"/> class.</summary>
     /// <param name="fileSystemIdentity">An optional platform filesystem capability provider.</param>
@@ -25,19 +25,13 @@ public sealed class PhysicalFontRenameDirectoryOperations : IFontRenameDirectory
         _fileSystemIdentity = fileSystemIdentity ?? NativeFontFileSystem.GetFileSystemIdentity;
     }
 
-    private PhysicalFontRenameDirectoryOperations(Func<string, string?> fileSystemIdentity, bool preview)
-        : this(fileSystemIdentity)
-    {
-        if (preview)
-        {
-            _previewComponents = new(FontPathComparison.Comparer);
-            _previewTargetFileSystems = new(FontPathComparison.Comparer);
-        }
-    }
-
     /// <summary>Creates a read-only scope whose evidence may be reused for one preview calculation.</summary>
     /// <returns>A fresh preview scope. Execution must use the original uncached operations.</returns>
-    public IFontRenameDirectoryOperations CreatePreviewScope() => new PhysicalFontRenameDirectoryOperations(_fileSystemIdentity, preview: true);
+    public IFontRenameDirectoryOperations CreatePreviewScope() => new PhysicalFontRenameDirectoryOperations(_fileSystemIdentity)
+    {
+        _previewComponents = new(FontPathComparison.Comparer),
+        _previewTargetFileSystems = new(FontPathComparison.Comparer)
+    };
 
     /// <summary>Checks actual filesystem capabilities without creating directories.</summary>
     /// <param name="sourceFile">The existing source font.</param>

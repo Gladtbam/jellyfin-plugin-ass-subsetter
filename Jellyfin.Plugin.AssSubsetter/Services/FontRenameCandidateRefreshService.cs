@@ -14,7 +14,6 @@ public sealed class FontRenameCandidateRefreshService : BackgroundService
     private readonly FontRenameCandidateRefreshQueue _queue;
     private readonly IFontOperationRequestDispatcher _dispatcher;
     private readonly Func<Action, IDisposable> _subscribe;
-    private readonly Func<FontNamingRules> _rules;
     private readonly ILogger<FontRenameCandidateRefreshService> _logger;
     private readonly FontCatalogReadiness? _readiness;
     private readonly SemaphoreSlim _signal = new(1, 1);
@@ -24,15 +23,13 @@ public sealed class FontRenameCandidateRefreshService : BackgroundService
     /// <param name="queue">Durable candidate work queue.</param>
     /// <param name="dispatcher">Existing shared font task dispatcher.</param>
     /// <param name="subscribe">Configuration signal subscription.</param>
-    /// <param name="rules">Current exact naming rules.</param>
     /// <param name="logger">Observable scheduling failures.</param>
     /// <param name="readiness">The shared startup recovery result.</param>
-    public FontRenameCandidateRefreshService(FontRenameCandidateRefreshQueue queue, IFontOperationRequestDispatcher dispatcher, Func<Action, IDisposable> subscribe, Func<FontNamingRules> rules, ILogger<FontRenameCandidateRefreshService> logger, FontCatalogReadiness? readiness = null)
+    public FontRenameCandidateRefreshService(FontRenameCandidateRefreshQueue queue, IFontOperationRequestDispatcher dispatcher, Func<Action, IDisposable> subscribe, ILogger<FontRenameCandidateRefreshService> logger, FontCatalogReadiness? readiness = null)
     {
         _queue = queue;
         _dispatcher = dispatcher;
         _subscribe = subscribe;
-        _rules = rules;
         _logger = logger;
         _readiness = readiness;
     }
@@ -88,39 +85,39 @@ public sealed class FontRenameCandidateRefreshService : BackgroundService
             return;
         }
 
-        var retry = false;
+        var failures = 0;
         var recovered = false;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                if (retry)
+                if (failures > 0)
                 {
-                    await _signal.WaitAsync(TimeSpan.FromSeconds(5), stoppingToken).ConfigureAwait(false);
+                    await _signal.WaitAsync(FontOperationRequestScheduler.FailureDelay(TimeSpan.FromSeconds(5), failures), stoppingToken).ConfigureAwait(false);
                 }
                 else
                 {
                     await _signal.WaitAsync(stoppingToken).ConfigureAwait(false);
                 }
 
-                retry = false;
                 if (!recovered)
                 {
                     await _queue.RecoverInterruptedAsync(stoppingToken).ConfigureAwait(false);
                     recovered = true;
                 }
 
-                var fingerprint = _rules().GetFingerprint();
                 var request = await _queue.EnsureCurrentAsync(stoppingToken).ConfigureAwait(false);
                 if (request is not null)
                 {
                     if (_logger.IsEnabled(LogLevel.Debug))
                     {
-                        _logger.LogDebug("Accepted rename candidate refresh {RequestId} for naming rules {Fingerprint}.", request.Id, fingerprint);
+                        _logger.LogDebug("[AssSubsetter] Accepted rename candidate refresh {RequestId}.", request.Id);
                     }
 
                     _dispatcher.Signal();
                 }
+
+                failures = 0;
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -128,8 +125,8 @@ public sealed class FontRenameCandidateRefreshService : BackgroundService
             }
             catch (Exception exception)
             {
-                retry = true;
-                _logger.LogError(exception, "Failed to schedule rename candidate refresh.");
+                failures++;
+                _logger.LogError(exception, "[AssSubsetter] Failed to schedule rename candidate refresh.");
             }
         }
     }

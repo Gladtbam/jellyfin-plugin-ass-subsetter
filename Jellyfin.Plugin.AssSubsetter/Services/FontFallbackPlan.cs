@@ -32,12 +32,6 @@ internal sealed class FontFallbackPlan
     /// <summary>Gets a value indicating whether no fallback Face is needed.</summary>
     public bool IsEmpty => Parts.Count == 0;
 
-    /// <summary>Determines whether a fallback Face lives in the file at a lease path.</summary>
-    /// <param name="pathKey">A path normalized by <see cref="FontAcquisition.PathKey"/>.</param>
-    /// <returns><see langword="true"/> when the plan reads that file.</returns>
-    public bool Uses(string pathKey)
-        => Parts.Any(part => FontPathComparison.Comparer.Equals(FontAcquisition.PathKey(part.Face.Path), pathKey));
-
     /// <summary>
     /// Describes exactly what the plan embeds: each Face's content and index and the characters it draws, because
     /// which Face draws a character depends on the rest of the library, not only on the subtitle.

@@ -102,6 +102,19 @@ public sealed class FontIdentityResolverTests
         Assert.Contains("vendor", version.Sources);
     }
 
+    [Theory]
+    [InlineData("Version 1.10", "1.10")] // head.fontRevision stores 1.10 and 1.1 alike; only the name tells them apart.
+    [InlineData("Version 1.1", "1.1")]
+    [InlineData("Version 1.10.0", null)]
+    [InlineData("Release", null)]
+    public void Resolve_ShouldTakeTheVersionDigitsFromTheVersionName(string name, string? expected)
+    {
+        var version = FontIdentityResolver.Resolve(Face(Name(5, name)) with { HeadRevision = "1.1" }).Version;
+
+        Assert.Equal(expected, version.Value?.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(expected is not null, version.IsReliable);
+    }
+
     [Fact]
     public void Resolve_ShouldRejectContradictoryVersionEvidence()
     {

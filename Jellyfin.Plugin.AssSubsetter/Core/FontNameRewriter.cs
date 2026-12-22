@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 
 namespace Jellyfin.Plugin.AssSubsetter.Core;
 
@@ -14,9 +15,7 @@ namespace Jellyfin.Plugin.AssSubsetter.Core;
 public static class FontNameRewriter
 {
     private const uint NameTag = 0x6E616D65; // 'name' in big-endian
-    private const uint HeadTag = 0x68656164; // 'head' in big-endian
     private const uint OpenTypeCffVersion = 0x4F54544F; // 'OTTO'
-    private const uint ChecksumMagic = 0xB1B0AFBA;
 
     private const ushort WindowsPlatformId = 3;
     private const ushort UnicodeBmpEncodingId = 1;
@@ -333,52 +332,8 @@ public static class FontNameRewriter
             }
         }
 
-        UpdateChecksums(newFont, numTables);
+        SfntChecksum.Update(newFont);
         return newFont;
-    }
-
-    /// <summary>
-    ///     Recomputes every table checksum and head.checksumAdjustment, which the OpenType specification requires after
-    ///     any table changes and which Windows' font loader checks for some fonts.
-    /// </summary>
-    /// <param name="font">A single-face SFNT font, changed in place.</param>
-    /// <param name="numTables">The number of tables in its directory.</param>
-    internal static void UpdateChecksums(byte[] font, ushort numTables)
-    {
-        var headOffset = -1;
-        for (var i = 0; i < numTables; i++)
-        {
-            var dirOffset = 12 + (i * 16);
-            if (BinaryPrimitives.ReadUInt32BigEndian(font.AsSpan(dirOffset, 4)) == HeadTag)
-            {
-                var offset = BinaryPrimitives.ReadUInt32BigEndian(font.AsSpan(dirOffset + 8, 4));
-                if (offset + 12L <= font.Length)
-                {
-                    headOffset = (int)offset;
-
-                    // The head checksum and the font checksum are both defined with the adjustment set to zero.
-                    BinaryPrimitives.WriteUInt32BigEndian(font.AsSpan(headOffset + 8, 4), 0);
-                }
-            }
-        }
-
-        for (var i = 0; i < numTables; i++)
-        {
-            var dirOffset = 12 + (i * 16);
-            var tableOffset = BinaryPrimitives.ReadUInt32BigEndian(font.AsSpan(dirOffset + 8, 4));
-            var tableLength = BinaryPrimitives.ReadUInt32BigEndian(font.AsSpan(dirOffset + 12, 4));
-            if ((ulong)tableOffset + tableLength <= (ulong)font.Length)
-            {
-                var checksum = CalcTableChecksum(font, (int)tableOffset, (int)((tableLength + 3) & ~3));
-                BinaryPrimitives.WriteUInt32BigEndian(font.AsSpan(dirOffset + 4, 4), checksum);
-            }
-        }
-
-        if (headOffset >= 0)
-        {
-            var adjustment = unchecked(ChecksumMagic - CalcTableChecksum(font, 0, font.Length));
-            BinaryPrimitives.WriteUInt32BigEndian(font.AsSpan(headOffset + 8, 4), adjustment);
-        }
     }
 
     /// <summary>Chooses the attachment file extension and MIME type from the outline format of an SFNT font.</summary>
@@ -388,32 +343,6 @@ public static class FontNameRewriter
         => fontData.Length >= 4 && BinaryPrimitives.ReadUInt32BigEndian(fontData) == OpenTypeCffVersion
             ? (".otf", "font/otf")
             : (".ttf", "font/ttf");
-
-    private static uint CalcTableChecksum(byte[] data, int offset, int length)
-    {
-        uint sum = 0;
-        var end = Math.Min(offset + length, data.Length);
-        for (var i = offset; i + 3 < end; i += 4)
-        {
-            sum += BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(i, 4));
-        }
-
-        // Handle remaining bytes (if length not multiple of 4)
-        var remaining = end - (((end - offset) / 4 * 4) + offset);
-        if (remaining > 0)
-        {
-            var lastStart = end - remaining;
-            uint val = 0;
-            for (var i = 0; i < remaining; i++)
-            {
-                val |= (uint)data[lastStart + i] << (24 - (i * 8));
-            }
-
-            sum += val;
-        }
-
-        return sum;
-    }
 
     private struct NameRecord
     {

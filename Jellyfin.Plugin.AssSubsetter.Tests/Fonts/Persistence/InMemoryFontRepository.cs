@@ -79,7 +79,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
             {
                 foreach (var candidate in _renameCandidates)
                 {
-                    var item = FontRenameCandidateService.ToItem(candidate);
+                    var item = candidate.ToRenameItem();
                     var key = Key(item);
                     if (FontRenameStateIdentity.Category(item.Status, item.Error) != status
                         || (latest.TryGetValue(key, out var saved) && (FontRenameStateIdentity.Category(saved.Status, saved.Error) == "pending" || FontRenameStateIdentity.Category(saved.Status, saved.Error) == status))
@@ -193,16 +193,6 @@ internal sealed class InMemoryFontRepository : IFontRepository
         }
     }
 
-    public Task<IReadOnlyList<RenameItemRecord>> LoadRenameStateItemsAsync(CancellationToken cancellationToken)
-    {
-        if (ThrowOnFullRenameReads) throw new InvalidOperationException("GET must not load all execution evidence");
-        cancellationToken.ThrowIfCancellationRequested();
-        lock (_sync)
-        {
-            return Task.FromResult<IReadOnlyList<RenameItemRecord>>([.. _maintenanceBatches.SelectMany(batch => batch.RenameItems.Select(item => item with { MaintenanceBatchId = batch.Id, OperationRequestId = batch.OperationRequestId }))]);
-        }
-    }
-
     public Task<IReadOnlyList<OperationRequest>> LoadRenameStateRequestsAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -234,6 +224,20 @@ internal sealed class InMemoryFontRepository : IFontRepository
         }
     }
 
+    public IReadOnlyList<MaintenanceBatch> MaintenanceBatches
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return [.. _maintenanceBatches];
+            }
+        }
+    }
+
+    /// <summary>Makes the next initialization replace the catalog, which drops the queued requests.</summary>
+    public bool CatalogIsDamaged { get; set; }
+
     public IReadOnlyList<PerformanceSample> PerformanceSamples
     {
         get
@@ -254,11 +258,22 @@ internal sealed class InMemoryFontRepository : IFontRepository
         }
     }
 
-    public Task InitializeAsync(CancellationToken cancellationToken)
+    public async Task<bool> InitializeAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         InitializeCallCount++;
-        return InitializationDelay?.Invoke(cancellationToken) ?? Task.CompletedTask;
+        await (InitializationDelay?.Invoke(cancellationToken) ?? Task.CompletedTask);
+        if (!CatalogIsDamaged)
+        {
+            return false;
+        }
+
+        lock (_sync)
+        {
+            CatalogIsDamaged = false;
+            _operationRequests.Clear();
+            return true;
+        }
     }
 
     public Task<long> BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot input, IReadOnlyList<string> changeReasons, CancellationToken cancellationToken)
@@ -272,15 +287,6 @@ internal sealed class InMemoryFontRepository : IFontRepository
             _generationCreatedUtc.Add(generationId, DateTimeOffset.UtcNow);
             _generations.Add(generationId, []);
             return Task.FromResult(generationId);
-        }
-    }
-
-    public Task<Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot?> GetPublishedAnalysisInputAsync(CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        lock (_sync)
-        {
-            return Task.FromResult(_publishedGenerationId is long id ? _inputs[id] : null);
         }
     }
 
@@ -452,24 +458,17 @@ internal sealed class InMemoryFontRepository : IFontRepository
         }
     }
 
-    public Task<bool> HasCompleteAnalysisAsync(long generationId, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        lock (_sync)
-        {
-            return Task.FromResult(_analysisBatches.Any(batch => batch.GenerationId == generationId && batch.Status == AnalysisBatchStatus.Complete));
-        }
-    }
-
     private static (string PhysicalIdentity, long Size, DateTimeOffset ModifiedUtc, string Sha256) ContentKey(FontFileRecord file)
         => (file.PhysicalIdentity, file.Size, file.ModifiedUtc, Convert.ToHexString(file.Sha256.Span));
 
-    public Task<string?> LoadReusableDeepEvidenceAsync(FontFileRecord file, string evidenceKey, CancellationToken cancellationToken)
+    public Task<IReadOnlyDictionary<long, string>> LoadReusableDeepEvidenceAsync(IReadOnlyList<FontFileRecord> files, string evidenceKey, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
-            return Task.FromResult(_deepEvidence.TryGetValue(ContentKey(file), out var cached) && cached.EvidenceKey == evidenceKey ? cached.Payload : null);
+            return Task.FromResult<IReadOnlyDictionary<long, string>>(files
+                .Where(file => _deepEvidence.TryGetValue(ContentKey(file), out var cached) && cached.EvidenceKey == evidenceKey)
+                .ToDictionary(file => file.Id, file => _deepEvidence[ContentKey(file)].Payload));
         }
     }
 
@@ -573,7 +572,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
     private static DuplicateGroupSummary SummarizeGroup(long batchId, DuplicateGroupRecord group)
         => new(batchId, group.Id, group.RetainedFaceId, group.ReclaimableBytes, group.Members);
 
-    public Task<FontRepositoryPage<AnalysisBatch>> LoadAnalysisBatchPageAsync(long offset, int pageSize, CancellationToken cancellationToken)
+    public Task<FontRepositoryPage<AnalysisBatchSummary>> LoadAnalysisSummaryPageAsync(long offset, int pageSize, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
         ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
@@ -581,24 +580,16 @@ internal sealed class InMemoryFontRepository : IFontRepository
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
-            AnalysisBatch[] ordered =
+            AnalysisBatchSummary[] ordered =
             [
                 .. _analysisBatches
                     .Where(batch => !_buildingGenerations.Contains(batch.GenerationId))
                     .OrderByDescending(batch => batch.CompletedUtc ?? batch.StartedUtc)
                     .ThenByDescending(batch => batch.Id)
+                    .Select(Summarize)
             ];
-            IReadOnlyList<AnalysisBatch> page = offset >= ordered.Length
-                ? []
-                : ordered.Skip((int)offset).Take(pageSize).ToArray();
-            return Task.FromResult(new FontRepositoryPage<AnalysisBatch>(page, ordered.Length));
+            return Task.FromResult(new FontRepositoryPage<AnalysisBatchSummary>(offset >= ordered.Length ? [] : [.. ordered.Skip((int)offset).Take(pageSize)], ordered.Length));
         }
-    }
-
-    public async Task<FontRepositoryPage<AnalysisBatchSummary>> LoadAnalysisSummaryPageAsync(long offset, int pageSize, CancellationToken cancellationToken)
-    {
-        var page = await LoadAnalysisBatchPageAsync(offset, pageSize, cancellationToken);
-        return new FontRepositoryPage<AnalysisBatchSummary>([.. page.Items.Select(Summarize)], page.TotalCount);
     }
 
     private static AnalysisBatchSummary Summarize(AnalysisBatch batch)
@@ -1027,30 +1018,6 @@ internal sealed class InMemoryFontRepository : IFontRepository
         lock (_sync)
         {
             return Task.FromResult(_maintenanceBatches.FirstOrDefault(batch => batch.OperationRequestId == operationRequestId));
-        }
-    }
-
-    public Task<FontRepositoryPage<MaintenanceBatch>> LoadMaintenanceBatchPageAsync(long offset, int pageSize, IReadOnlySet<FontOperationKind>? kinds, CancellationToken cancellationToken)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegative(offset);
-        ArgumentOutOfRangeException.ThrowIfLessThan(pageSize, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(pageSize, FontPageLimits.MaximumPageSize);
-        cancellationToken.ThrowIfCancellationRequested();
-        lock (_sync)
-        {
-            var filtered = kinds is null
-                ? _maintenanceBatches
-                : _maintenanceBatches.Where(batch => kinds.Contains(batch.Kind));
-            MaintenanceBatch[] ordered =
-            [
-                .. filtered
-                    .OrderByDescending(batch => batch.CompletedUtc ?? batch.StartedUtc)
-                    .ThenByDescending(batch => batch.Id)
-            ];
-            IReadOnlyList<MaintenanceBatch> page = offset >= ordered.Length
-                ? []
-                : ordered.Skip((int)offset).Take(pageSize).ToArray();
-            return Task.FromResult(new FontRepositoryPage<MaintenanceBatch>(page, ordered.Length));
         }
     }
 

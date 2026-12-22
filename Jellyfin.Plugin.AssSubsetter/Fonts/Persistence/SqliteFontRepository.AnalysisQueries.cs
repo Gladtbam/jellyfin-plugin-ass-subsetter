@@ -27,7 +27,7 @@ public sealed partial class SqliteFontRepository
         await using var transactionScope = transaction.ConfigureAwait(false);
         var row = await PublishedCompleteAnalysisBatches(context)
             .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
-        return row is null ? null : (await LoadAnalysisRecordsAsync(context, [row], cancellationToken).ConfigureAwait(false))[0];
+        return row is null ? null : await LoadAnalysisRecordAsync(context, row, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Reads the published generation, completed batch metadata, and saved inputs in one query.</summary>
@@ -94,7 +94,7 @@ public sealed partial class SqliteFontRepository
 
         // A file that is already quarantined or queued for quarantine cannot be selected again, so it is not eligible.
         long[] busy = [.. await LoadBusyQuarantineFileIdsAsync(context, cancellationToken).ConfigureAwait(false)];
-        var count = await QuarantineCandidateFiles(context, summary.Id).Where(fileId => !busy.Contains(fileId))
+        var count = await QuarantineCandidateFiles(context, summary.Id).Where(fileId => !EF.Parameter(busy).Contains(fileId))
             .Distinct().LongCountAsync(cancellationToken).ConfigureAwait(false);
         return (summary, count);
     }
@@ -134,7 +134,7 @@ public sealed partial class SqliteFontRepository
         if (fileIds is not null)
         {
             long[] selected = [.. fileIds.Distinct()];
-            candidates = candidates.Where(fileId => selected.Contains(fileId));
+            candidates = candidates.Where(fileId => EF.Parameter(selected).Contains(fileId));
         }
 
         return await candidates.Distinct().OrderBy(fileId => fileId).ToListAsync(cancellationToken).ConfigureAwait(false);
@@ -194,26 +194,7 @@ public sealed partial class SqliteFontRepository
         var transaction = await BeginReadSnapshotAsync(context, cancellationToken).ConfigureAwait(false);
         await using var transactionScope = transaction.ConfigureAwait(false);
         AnalysisBatchRow? row = await context.Set<AnalysisBatchRow>().SingleOrDefaultAsync(row => row.Id == batchId, cancellationToken).ConfigureAwait(false);
-        return row is null ? null : (await LoadAnalysisRecordsAsync(context, [row], cancellationToken).ConfigureAwait(false))[0];
-    }
-
-    /// <summary>Loads one deterministic administrator page of immutable analysis reports.</summary>
-    /// <param name="offset">The zero-based row offset.</param>
-    /// <param name="pageSize">The bounded number of reports to load.</param>
-    /// <param name="cancellationToken">A token that cancels the query.</param>
-    /// <returns>The page and exact total matching report count.</returns>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="offset"/> is negative or <paramref name="pageSize"/> is outside 1 through <see cref="FontPageLimits.MaximumPageSize"/>.</exception>
-    /// <exception cref="InvalidDataException">A selected report contains invalid Face score data.</exception>
-    public async Task<FontRepositoryPage<AnalysisBatch>> LoadAnalysisBatchPageAsync(long offset, int pageSize, CancellationToken cancellationToken)
-    {
-        ValidatePage(offset, pageSize);
-        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
-        await using var scope = context.ConfigureAwait(false);
-        var transaction = await BeginReadSnapshotAsync(context, cancellationToken).ConfigureAwait(false);
-        await using var transactionScope = transaction.ConfigureAwait(false);
-        var count = await CountVisibleAnalysisBatchesAsync(context, cancellationToken).ConfigureAwait(false);
-        var rows = await SelectAnalysisPage(context, offset, pageSize).ToListAsync(cancellationToken).ConfigureAwait(false);
-        return new FontRepositoryPage<AnalysisBatch>(await LoadAnalysisRecordsAsync(context, rows, cancellationToken).ConfigureAwait(false), count);
+        return row is null ? null : await LoadAnalysisRecordAsync(context, row, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Reads a page of analysis summaries and its total count.</summary>
@@ -267,55 +248,43 @@ public sealed partial class SqliteFontRepository
             batch.ReclaimableBytes,
             context.Set<DuplicateGroupRow>().Count(group => group.AnalysisBatchId == batch.Id)));
 
-    private static async Task<IReadOnlyList<AnalysisBatch>> LoadAnalysisRecordsAsync(FontDbContext context, List<AnalysisBatchRow> rows, CancellationToken cancellationToken)
+    private static async Task<AnalysisBatch> LoadAnalysisRecordAsync(FontDbContext context, AnalysisBatchRow row, CancellationToken cancellationToken)
     {
-        if (rows.Count == 0)
-        {
-            return [];
-        }
-
-        long[] ids = [.. rows.Select(row => row.Id)];
-        var relations = await context.Set<FontRelationRow>().Where(row => ids.Contains(row.AnalysisBatchId))
-            .OrderBy(row => row.LeftFaceId).ThenBy(row => row.RightFaceId).ToListAsync(cancellationToken).ConfigureAwait(false);
-        var groupsQuery = context.Set<DuplicateGroupRow>().Where(row => ids.Contains(row.AnalysisBatchId));
-        var groups = await groupsQuery.OrderBy(row => row.Id).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var relations = await context.Set<FontRelationRow>().Where(relation => relation.AnalysisBatchId == row.Id)
+            .OrderBy(relation => relation.LeftFaceId).ThenBy(relation => relation.RightFaceId).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var groupsQuery = context.Set<DuplicateGroupRow>().Where(group => group.AnalysisBatchId == row.Id);
+        var groups = await groupsQuery.OrderBy(group => group.Id).ToListAsync(cancellationToken).ConfigureAwait(false);
         // Start from the selected group IDs so SQLite can seek members instead of scanning the history.
         var groupIds = groupsQuery.Select(group => group.Id);
-        var members = await context.Set<GroupMemberRow>()
-            .Where(row => groupIds.Contains(row.DuplicateGroupId))
-            .OrderBy(row => row.Id).ToListAsync(cancellationToken).ConfigureAwait(false);
-        var relationsByBatch = relations.ToLookup(row => row.AnalysisBatchId);
-        var groupsByBatch = groups.ToLookup(row => row.AnalysisBatchId);
-        var membersByGroup = members.ToLookup(row => row.DuplicateGroupId);
-        return
-        [
-            .. rows.Select(row => new AnalysisBatch
-            {
-                Id = row.Id,
-                GenerationId = row.GenerationId,
-                Status = (AnalysisBatchStatus)row.Status,
-                EvidenceVersion = row.EvidenceVersion,
-                StartedUtc = ParseDate(row.StartedUtc),
-                CompletedUtc = ParseNullableDate(row.CompletedUtc),
-                CandidateCount = row.CandidateCount,
-                ComparisonCount = row.ComparisonCount,
-                ReclaimableBytes = row.ReclaimableBytes,
-                SummaryJson = row.SummaryJson,
-                FaceScores = ReadFaceScores(row.SummaryJson, (AnalysisBatchStatus)row.Status),
-                Relations = [.. relationsByBatch[row.Id].Select(ToRelation)],
-                Groups =
-                [
-                    .. groupsByBatch[row.Id].Select(group => new DuplicateGroupRecord
-                    {
-                        Id = group.Id,
-                        RetainedFaceId = group.RetainedFaceId,
-                        ReclaimableBytes = group.ReclaimableBytes,
-                        EvidenceJson = group.EvidenceJson,
-                        Members = [.. membersByGroup[group.Id].Select(ToGroupMember)]
-                    })
-                ]
-            })
-        ];
+        var members = await context.Set<GroupMemberRow>().Where(member => groupIds.Contains(member.DuplicateGroupId))
+            .OrderBy(member => member.Id).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var membersByGroup = members.ToLookup(member => member.DuplicateGroupId);
+        return new AnalysisBatch
+        {
+            Id = row.Id,
+            GenerationId = row.GenerationId,
+            Status = (AnalysisBatchStatus)row.Status,
+            EvidenceVersion = row.EvidenceVersion,
+            StartedUtc = ParseDate(row.StartedUtc),
+            CompletedUtc = ParseNullableDate(row.CompletedUtc),
+            CandidateCount = row.CandidateCount,
+            ComparisonCount = row.ComparisonCount,
+            ReclaimableBytes = row.ReclaimableBytes,
+            SummaryJson = row.SummaryJson,
+            FaceScores = ReadFaceScores(row.SummaryJson, (AnalysisBatchStatus)row.Status),
+            Relations = [.. relations.Select(ToRelation)],
+            Groups =
+            [
+                .. groups.Select(group => new DuplicateGroupRecord
+                {
+                    Id = group.Id,
+                    RetainedFaceId = group.RetainedFaceId,
+                    ReclaimableBytes = group.ReclaimableBytes,
+                    EvidenceJson = group.EvidenceJson,
+                    Members = [.. membersByGroup[group.Id].Select(ToGroupMember)]
+                })
+            ]
+        };
     }
 
     private static FontRelationRecord ToRelation(FontRelationRow row) => new()

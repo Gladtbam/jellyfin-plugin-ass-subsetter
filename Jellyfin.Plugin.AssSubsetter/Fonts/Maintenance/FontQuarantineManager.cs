@@ -19,7 +19,6 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 /// <summary>Executes recoverable, per-file quarantine lifecycle transitions from immutable requests.</summary>
 public sealed class FontQuarantineManager
 {
-    private static readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web);
     private readonly IFontRepository _repository;
     private readonly ILogger<FontQuarantineManager> _logger;
     private readonly FontMaintenanceCoordinator _coordinator;
@@ -79,8 +78,7 @@ public sealed class FontQuarantineManager
             throw new ArgumentException("A persisted quarantine request with an analysis batch is required.", nameof(request));
         }
 
-        var payload = JsonSerializer.Deserialize<FontOperationRequestPayload>(request.RequestJson, _jsonOptions)
-            ?? throw new InvalidOperationException("The operation request payload is invalid.");
+        var payload = FontOperationRequestPayloadCodec.ParseSelection(request.RequestJson);
         if (payload.BatchId != request.AnalysisBatchId.Value)
         {
             throw new InvalidOperationException("The immutable payload does not match the referenced analysis batch.");
@@ -106,8 +104,8 @@ public sealed class FontQuarantineManager
         }
 
         var files = inventory.ToDictionary(file => file.Id);
-        var existingManifest = (await _manifestStore.LoadAllAsync(cancellationToken).ConfigureAwait(false))
-            .SingleOrDefault(candidate => candidate.OperationRequestId == request.Id);
+        // If this request's own manifest is the unreadable one, saving the new manifest over it fails before any file moves.
+        var (existingManifest, _) = await FindManifestAsync(candidate => candidate.OperationRequestId == request.Id, cancellationToken).ConfigureAwait(false);
         MaintenanceBatch batch;
         QuarantineManifest manifest;
         if (existingManifest is null)
@@ -199,9 +197,11 @@ public sealed class FontQuarantineManager
     public async Task<MaintenanceBatch> RestoreAsync(OperationRequest request, CancellationToken cancellationToken)
     {
         var payload = ReadPayload(request, FontOperationKind.Restore);
-        var manifest = (await _manifestStore.LoadAllAsync(cancellationToken).ConfigureAwait(false))
-            .SingleOrDefault(candidate => candidate.BatchId == payload.BatchId)
-            ?? throw new InvalidOperationException("The referenced quarantine manifest does not exist.");
+        var (found, unreadable) = await FindManifestAsync(candidate => candidate.BatchId == payload.BatchId, cancellationToken).ConfigureAwait(false);
+        var manifest = found
+            ?? throw (unreadable is null
+                ? new InvalidOperationException("The referenced quarantine manifest does not exist.")
+                : new InvalidDataException("The referenced quarantine manifest is not among those that can be read: " + unreadable.Message, unreadable));
         manifest.ValidateCurrentFormat();
         var batch = await _repository.GetMaintenanceBatchAsync(payload.BatchId, cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException("The referenced quarantine batch does not exist.");
@@ -619,6 +619,12 @@ public sealed class FontQuarantineManager
             return item with { Error = "Expiry was blocked because current directory or path safety no longer authorizes deletion." };
         }
 
+        if (!_fileSystem.FileExists(item.QuarantinePath) && _fileSystem.DirectoryExists(Path.GetDirectoryName(item.QuarantinePath)!))
+        {
+            // An earlier expiry deleted the copy but stopped before it could record that.
+            return item with { Status = QuarantineItemStatus.Purged, Error = null };
+        }
+
         if (!FaceProofsValid(item) || !await ReplacementsMatchAsync(item, replacementEvidence, cancellationToken).ConfigureAwait(false))
         {
             // Never delete a copy whose replacement is gone; restore still accepts it.
@@ -851,6 +857,16 @@ public sealed class FontQuarantineManager
             return await PromoteVerifiedStagingAsync(manifest, index, cancellationToken).ConfigureAwait(false);
         }
 
+        if (!replacementsValid && quarantineValid && !_fileSystem.FileExists(item.SourcePath) && !QuarantineManifestItem.CanRequestRestore(item.Status))
+        {
+            // The move finished but was not recorded, and the retained font is gone: this copy may be the only one left, so
+            // it must accept a restore.
+            _coordinator.SetPathAvailable(item.SourcePath, false);
+            return await manifest.SaveIfChangedAsync(
+                index,
+                item with { Status = QuarantineItemStatus.ReplacementMissing, Error = "A retained replacement is missing or changed; the quarantine copy can be restored." }).ConfigureAwait(false);
+        }
+
         return false;
     }
 
@@ -890,6 +906,12 @@ public sealed class FontQuarantineManager
         if (copy is null || copy.Size != item.Size)
         {
             return false;
+        }
+
+        if (!QuarantineManifestItem.CanRequestRestore(item.Status))
+        {
+            // Without its replacements the item still has to become restorable.
+            return true;
         }
 
         foreach (var replacement in item.Replacements)
@@ -1173,13 +1195,9 @@ public sealed class FontQuarantineManager
                     continue;
                 }
 
-                var left = Math.Min(replacement.Id, target.Id);
-                var right = Math.Max(replacement.Id, target.Id);
-                if (!relations.TryGetValue((left, right), out var relation)
+                if (!relations.TryGetValue((Math.Min(replacement.Id, target.Id), Math.Max(replacement.Id, target.Id)), out var relation)
                     || !FontReplacementRules.IsAutomatic(relation.RelationshipKind, relation.ReplacementDirection)
-                    || (relation.ReplacementDirection != FontReplacementDirection.Both
-                        && !(replacement.Id == left && relation.ReplacementDirection == FontReplacementDirection.LeftReplacesRight)
-                        && !(replacement.Id == right && relation.ReplacementDirection == FontReplacementDirection.RightReplacesLeft)))
+                    || !FontReplacementRules.Replaces(relation.ReplacementDirection, replacement.Id, target.Id))
                 {
                     continue;
                 }
@@ -1363,7 +1381,7 @@ public sealed class FontQuarantineManager
     {
         // A locked source may not even be readable; checks that cannot read a file treat it as unproven.
         var sourceValid = await TryMatchesAsync(item.SourcePath, item.Size, item.Sha256, item.ModifiedUtc).ConfigureAwait(false);
-        var sourceInPlace = sourceValid || await SourceStillInPlaceAsync(item).ConfigureAwait(false);
+        var sourceInPlace = sourceValid || await OriginalStillInPlaceAsync(item, CancellationToken.None).ConfigureAwait(false);
         if (!sourceInPlace && !_fileSystem.FileExists(item.SourcePath)
             && await TryMatchesAsync(item.QuarantinePath, item.Size, item.Sha256, null).ConfigureAwait(false))
         {
@@ -1435,23 +1453,6 @@ public sealed class FontQuarantineManager
         }
 
         return "io-failure: " + exception.Message;
-    }
-
-    /// <summary>Checks, without reading content, that the source is still the manifest's file at its original path.</summary>
-    private async Task<bool> SourceStillInPlaceAsync(QuarantineManifestItem item)
-    {
-        try
-        {
-            var current = await _fileSystem.ReadMetadataAsync(item.SourcePath, CancellationToken.None).ConfigureAwait(false);
-            return current is not null
-                && current.Size == item.Size
-                && current.ModifiedUtc == item.ModifiedUtc
-                && string.Equals(current.PhysicalIdentity, item.SourcePhysicalIdentity, StringComparison.Ordinal);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
     }
 
     private async Task<bool> TryMatchesAsync(string path, long size, ReadOnlyMemory<byte> sha256, DateTimeOffset? modifiedUtc)
@@ -1686,17 +1687,10 @@ public sealed class FontQuarantineManager
 
         HashSet<long> replacementFileIds = [.. item.Replacements.Select(replacement => replacement.FileId)];
         return item.FaceReplacementProofs.All(proof =>
-        {
-            var left = Math.Min(proof.ReplacementFaceId, proof.TargetFaceId);
-            var right = Math.Max(proof.ReplacementFaceId, proof.TargetFaceId);
-            var directionValid = proof.ReplacementDirection == FontReplacementDirection.Both
-                || (proof.ReplacementFaceId == left && proof.ReplacementDirection == FontReplacementDirection.LeftReplacesRight)
-                || (proof.ReplacementFaceId == right && proof.ReplacementDirection == FontReplacementDirection.RightReplacesLeft);
-            return replacementFileIds.Contains(proof.ReplacementFileId)
-                && FontReplacementRules.IsAutomatic(proof.RelationshipKind, proof.ReplacementDirection)
-                && directionValid
-                && !string.IsNullOrWhiteSpace(proof.Technology);
-        });
+            replacementFileIds.Contains(proof.ReplacementFileId)
+            && FontReplacementRules.IsAutomatic(proof.RelationshipKind, proof.ReplacementDirection)
+            && FontReplacementRules.Replaces(proof.ReplacementDirection, proof.ReplacementFaceId, proof.TargetFaceId)
+            && !string.IsNullOrWhiteSpace(proof.Technology));
     }
 
     private QuarantineManifestItem Restored(QuarantineManifestItem item)
@@ -1832,8 +1826,25 @@ public sealed class FontQuarantineManager
                 quarantined,
                 failed = manifest.Items.Count - quarantined
             },
-            _jsonOptions);
+            JsonSerializerOptions.Web);
         return batch with { SummaryJson = summary };
+    }
+
+    /// <summary>Finds one batch's manifest without letting another batch's damaged manifest stop the request.</summary>
+    /// <param name="match">Selects the wanted manifest.</param>
+    /// <param name="cancellationToken">Cancels the load.</param>
+    /// <returns>The manifest if it can be read, and the error of the first one that cannot.</returns>
+    private async Task<(QuarantineManifest? Manifest, Exception? Unreadable)> FindManifestAsync(Func<QuarantineManifest, bool> match, CancellationToken cancellationToken)
+    {
+        Exception? unreadable = null;
+        var manifests = await _manifestStore.LoadReadableAsync(
+            (path, exception) =>
+            {
+                unreadable ??= exception;
+                _logger.LogWarning(exception, "[AssSubsetter] A quarantine manifest could not be read. Path: {ManifestPath}.", path);
+            },
+            cancellationToken).ConfigureAwait(false);
+        return (manifests.SingleOrDefault(match), unreadable);
     }
 
     private static QuarantineManifest ReplaceItem(QuarantineManifest manifest, int index, QuarantineManifestItem item)
@@ -1851,8 +1862,7 @@ public sealed class FontQuarantineManager
             throw new ArgumentException($"A persisted {expectedKind} request is required.", nameof(request));
         }
 
-        return JsonSerializer.Deserialize<FontOperationRequestPayload>(request.RequestJson, _jsonOptions)
-            ?? throw new InvalidOperationException("The operation request payload is invalid.");
+        return FontOperationRequestPayloadCodec.ParseSelection(request.RequestJson);
     }
 
     private string BatchDirectory(long batchId)

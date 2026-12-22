@@ -86,8 +86,8 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             ];
             var repository = new Mock<IFontAnalysisEvidenceRepository>();
             repository.Setup(value => value.LoadInventoryAsync(1, It.IsAny<CancellationToken>())).ReturnsAsync(files);
-            repository.Setup(value => value.LoadReusableDeepEvidenceAsync(It.IsAny<FontFileRecord>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-                .ReturnsAsync(default(string));
+            repository.Setup(value => value.LoadReusableDeepEvidenceAsync(It.IsAny<IReadOnlyList<FontFileRecord>>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new Dictionary<long, string>());
             var saved = new List<long>();
             repository.Setup(value => value.SaveDeepEvidenceAsync(It.IsAny<long>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
                 .Callback<long, string, string, CancellationToken>((id, _, _, _) => saved.Add(id))
@@ -596,9 +596,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
                     }]
                 }]
             };
-            var repository = CachedRepository(file, null);
-            repository.Setup(value => value.LoadReusableDeepEvidenceAsync(It.IsAny<FontFileRecord>(), PhysicalFontAnalysisEvidenceSource.DeepEvidenceKey, It.IsAny<CancellationToken>()))
-                .ReturnsAsync(FontDeepEvidenceJson.Serialize(cached));
+            var repository = CachedRepository(file, FontDeepEvidenceJson.Serialize(cached));
             // Every native check passes, so a fresh inspection of this file would be classifiable.
             var source = SourceWithPassingExternalNativeChecks(repository.Object);
 
@@ -688,8 +686,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             repository.Setup(value => value.LoadInventoryAsync(1, It.IsAny<CancellationToken>()))
                 .ReturnsAsync([left with { GenerationId = 1 }, right with { GenerationId = 1 }]);
             var batches = new List<long[]>();
-            repository.As<IFontDeepEvidenceBatchReader>()
-                .Setup(value => value.LoadReusableDeepEvidenceAsync(It.IsAny<IReadOnlyList<FontFileRecord>>(), PhysicalFontAnalysisEvidenceSource.DeepEvidenceKey, It.IsAny<CancellationToken>()))
+            repository.Setup(value => value.LoadReusableDeepEvidenceAsync(It.IsAny<IReadOnlyList<FontFileRecord>>(), PhysicalFontAnalysisEvidenceSource.DeepEvidenceKey, It.IsAny<CancellationToken>()))
                 .Callback<IReadOnlyList<FontFileRecord>, string, CancellationToken>((files, _, _) => batches.Add([.. files.Select(file => file.Id).Order()]))
                 .ReturnsAsync(new Dictionary<long, string> { [left.Id] = cached });
             var reads = new List<string>();
@@ -702,9 +699,6 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             var deep = await source.LoadFilesAsync(1, [left.Id, right.Id], token);
 
             Assert.Equal([1L, 2L], Assert.Single(batches));
-            repository.Verify(
-                value => value.LoadReusableDeepEvidenceAsync(It.IsAny<FontFileRecord>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
-                Times.Never);
             Assert.Equal(["right.ttf"], reads); // The left file's evidence came from the cache.
             Assert.Equal([1L, 2L], deep.Faces.Select(face => face.FileId).Order());
             Assert.All(deep.Faces, face => Assert.True(face.IsClassifiable, face.ClassificationError));
@@ -1177,6 +1171,35 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     }
 
     [Theory]
+    [InlineData(2, false)] // U+0021 maps to glyph 2, and is reported by it.
+    [InlineData(4, true)] // No character maps to glyph 4.
+    public async Task LoadFiles_ShouldTellApartTheGlyphsNoCharacterMapsTo(int changedGlyph, bool unencoded)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.Join(Path.GetTempPath(), "ass-unencoded-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var cmap = CmapTables.Format4(((3, 1), [(0x20, 0x22, 1)]));
+            var left = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create(cmap));
+            var right = await WriteDataAsync(root, "right.ttf", GeneratedAnalysisFont.Create(cmap, tables => BinaryPrimitives.WriteUInt16BigEndian(tables["hmtx"].AsSpan(changedGlyph * 4), 900)));
+            var repository = new InMemoryFontRepository();
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+            await repository.WriteInventoryAsync(generation, [left with { GenerationId = generation }, right with { GenerationId = generation }], token);
+
+            var faces = (await SourceWithPassingExternalNativeChecks(repository).LoadFilesAsync(generation, [left.Id, right.Id], token)).Faces;
+
+            Assert.All(faces, face => Assert.True(face.IsDeepEvidenceComplete, face.ClassificationError));
+            Assert.Equal(unencoded, !faces[0].UnencodedGlyphsFingerprint.Span.SequenceEqual(faces[1].UnencodedGlyphsFingerprint.Span));
+            Assert.Equal(unencoded, faces[0].CharacterFingerprints.All(pair => pair.Value.Span.SequenceEqual(faces[1].CharacterFingerprints[pair.Key].Span)));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
     [InlineData("metadata", FontRelationshipKind.MetadataOnlyDifference)]
     [InlineData("hinting", FontRelationshipKind.HintingOnlyDifference)]
     [InlineData("mapping", FontRelationshipKind.RenderingAndLayoutEquivalent)]
@@ -1366,8 +1389,8 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
         var repository = new Mock<IFontRepository>();
         repository.Setup(value => value.LoadInventoryAsync(1, It.IsAny<CancellationToken>()))
             .ReturnsAsync([file with { GenerationId = 1 }]);
-        repository.Setup(value => value.LoadReusableDeepEvidenceAsync(It.IsAny<FontFileRecord>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(payload);
+        repository.Setup(value => value.LoadReusableDeepEvidenceAsync(It.IsAny<IReadOnlyList<FontFileRecord>>(), PhysicalFontAnalysisEvidenceSource.DeepEvidenceKey, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IReadOnlyList<FontFileRecord> files, string _, CancellationToken _) => files.Where(_ => payload is not null).ToDictionary(found => found.Id, _ => payload!));
         return repository;
     }
 
@@ -1448,4 +1471,11 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
         BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(76), variationGlyph);
         return data;
     }
+}
+
+internal static class PhysicalFontAnalysisEvidenceSourceExtensions
+{
+    // Loads the files with the rendered glyphs of every Face.
+    internal static Task<FontDeepAnalysisEvidence> LoadFilesAsync(this PhysicalFontAnalysisEvidenceSource source, long generationId, IReadOnlyList<long> fileIds, CancellationToken cancellationToken)
+        => source.LoadFilesAsync(generationId, fileIds, null, cancellationToken);
 }

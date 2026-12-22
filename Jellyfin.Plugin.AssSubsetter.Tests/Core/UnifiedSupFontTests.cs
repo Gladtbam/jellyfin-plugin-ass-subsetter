@@ -20,8 +20,8 @@ public sealed class UnifiedSupFontTests
             await File.WriteAllTextAsync(output, "existing", TestContext.Current.CancellationToken);
             // A missing font no longer stops a SUP, which draws it with a fallback; a font whose bytes are lost still does.
             var artifact = missing ? new SubsetArtifact(Ass, [new SubsetFontAttachment("empty.ttf", "font/ttf", [])]) { HasMissingFonts = true } : null;
-            using var converter = new AssToSupConverter(() => new PluginConfiguration(), NullLogger<AssToSupConverter>.Instance, new PreparedProcessor(artifact));
-            Assert.False(await converter.ConvertAsync("not-read.ass", output, 640, 360, TestContext.Current.CancellationToken));
+            var converter = new AssToSupConverter(() => new PluginConfiguration(), NullLogger<AssToSupConverter>.Instance, new PreparedProcessor(artifact));
+            Assert.False(await converter.ConvertAsync("not-read.ass", output, new VideoGeometry(640, 360), TestContext.Current.CancellationToken));
             Assert.Equal("existing", await File.ReadAllTextAsync(output, TestContext.Current.CancellationToken));
         }
         finally { File.Delete(output); }
@@ -48,7 +48,7 @@ public sealed class UnifiedSupFontTests
                     Assert.Equal(missing, selection is null);
                     throw new IOException("Dependency mismatch");
                 });
-                var processor = new AssProcessor(() => new PluginConfiguration(), (_, _, _) => Task.FromResult(lease),
+                var processor = new AssProcessor((_, _, _) => Task.FromResult(lease),
                     () => "test", new AssDocumentParser(), NullLogger<AssProcessor>.Instance, observer);
                 Assert.Null(await processor.GenerateSubsetArtifactAsync(input, TestContext.Current.CancellationToken));
                 Assert.Single(observer.Requests);
@@ -95,7 +95,6 @@ public sealed class UnifiedSupFontTests
             Assert.Equal(font, await File.ReadAllBytesAsync(Path.Join(directory, "one.ttf"), TestContext.Current.CancellationToken));
             Assert.Equal(new byte[] { 1, 2, 3, 4 }, await File.ReadAllBytesAsync(Path.Join(directory, "two.ttf"), TestContext.Current.CancellationToken));
             Assert.Empty(Directory.GetDirectories(directory, ".mks-*"));
-            Assert.Empty(Directory.GetFiles(directory, "*.partial.mks"));
         }
         finally
         {
@@ -115,14 +114,14 @@ public sealed class UnifiedSupFontTests
         var output = Path.Join(Path.GetTempPath(), Guid.NewGuid() + ".sup");
         try
         {
-            using var converter = new AssToSupConverter(() => new PluginConfiguration(), NullLogger<AssToSupConverter>.Instance,
+            var converter = new AssToSupConverter(() => new PluginConfiguration(), NullLogger<AssToSupConverter>.Instance,
                 new PreparedProcessor(new SubsetArtifact(Ass, [new SubsetFontAttachment("font.ttf", "font/ttf", data)])));
-            Assert.True(await converter.ConvertAsync("does-not-exist.ass", output, 640, 360, TestContext.Current.CancellationToken));
+            Assert.True(await converter.ConvertAsync("does-not-exist.ass", output, new VideoGeometry(640, 360), TestContext.Current.CancellationToken));
             Assert.True(new FileInfo(output).Length > 0);
             File.Delete(output);
-            using var empty = new AssToSupConverter(() => new PluginConfiguration(), NullLogger<AssToSupConverter>.Instance,
+            var empty = new AssToSupConverter(() => new PluginConfiguration(), NullLogger<AssToSupConverter>.Instance,
                 new PreparedProcessor(new SubsetArtifact(Ass, [])));
-            Assert.False(await empty.ConvertAsync("does-not-exist.ass", output, 640, 360, TestContext.Current.CancellationToken));
+            Assert.False(await empty.ConvertAsync("does-not-exist.ass", output, new VideoGeometry(640, 360), TestContext.Current.CancellationToken));
             Assert.False(File.Exists(output));
 
             var input = output + ".ass";
@@ -131,12 +130,11 @@ public sealed class UnifiedSupFontTests
                 await File.WriteAllTextAsync(input, Ass, TestContext.Current.CancellationToken);
                 var released = false;
                 var observer = new RecordingFontDependencyObserver((_, selection) => Assert.NotNull(selection));
-                var processor = new AssProcessor(() => new PluginConfiguration(),
-                    (_, _, _) => Task.FromResult<Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.FontFileLease?>(
+                var processor = new AssProcessor((_, _, _) => Task.FromResult<Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.FontFileLease?>(
                         new(Environment.GetEnvironmentVariable("ASS_SUBSETTER_TEST_FONT")!, 0, () => { released = true; return ValueTask.CompletedTask; })),
                     () => "SUPINTEGRATION", new AssDocumentParser(), NullLogger<AssProcessor>.Instance, observer);
-                using var shared = new AssToSupConverter(() => new PluginConfiguration(), NullLogger<AssToSupConverter>.Instance, processor);
-                Assert.True(await shared.ConvertAsync(input, output, 640, 360, TestContext.Current.CancellationToken));
+                var shared = new AssToSupConverter(() => new PluginConfiguration(), NullLogger<AssToSupConverter>.Instance, processor);
+                Assert.True(await shared.ConvertAsync(input, output, new VideoGeometry(640, 360), TestContext.Current.CancellationToken));
                 Assert.Equal(data, Assert.Single(observer.Files).Bytes);
                 Assert.Single(observer.Requests);
                 Assert.True(released);
@@ -151,7 +149,7 @@ public sealed class UnifiedSupFontTests
     }
 
     private sealed class PreparedProcessor(SubsetArtifact? artifact) : AssProcessor(
-        () => new PluginConfiguration(), (_, _, _) => Task.FromResult<Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.FontFileLease?>(null),
+        (_, _, _) => Task.FromResult<Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.FontFileLease?>(null),
         () => "test", new AssDocumentParser(), NullLogger<AssProcessor>.Instance)
     {
         public override Task<SubsetArtifact?> GenerateSupArtifactAsync(string inputAssPath, CancellationToken cancellationToken = default)

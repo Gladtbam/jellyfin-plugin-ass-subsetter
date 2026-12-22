@@ -96,8 +96,8 @@ public sealed class SubtitleCacheFingerprintTests : IDisposable
         var current = SubtitleCacheFingerprint.Create(_subtitlePath, SubtitleProcessingMode.Subsetting, fontDependencies: "fonts");
 
         // The reconstruction matches the current version, so it also reproduces the names the previous version wrote.
-        Assert.Equal(VersionedFingerprint("v3"), current);
-        Assert.NotEqual(VersionedFingerprint("v2"), current);
+        Assert.Equal(VersionedFingerprint("v4"), current);
+        Assert.NotEqual(VersionedFingerprint("v3"), current);
     }
 
     private string VersionedFingerprint(string version)

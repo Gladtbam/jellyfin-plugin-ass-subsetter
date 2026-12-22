@@ -31,7 +31,7 @@ public sealed class FontAnalysisWorkflowTests
         else
         {
             var result = await workflow.RunAsync(7, false, new Progress<double>(), CancellationToken.None);
-            Assert.Equal(3, result.Batch.Id);
+            Assert.Equal(3, result.BatchId);
             Assert.Equal(_stepsThroughPublication, calls);
         }
     }

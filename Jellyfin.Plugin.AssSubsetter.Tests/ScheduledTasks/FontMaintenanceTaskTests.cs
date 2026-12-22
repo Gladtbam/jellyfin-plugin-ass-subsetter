@@ -116,6 +116,20 @@ public sealed partial class FontMaintenanceTaskTests
     }
 
     [Fact]
+    public async Task AnalysisRequest_ShouldRunInTheNewCatalogWhenADamagedOneIsReplaced()
+    {
+        var repository = new InMemoryFontRepository { CatalogIsDamaged = true };
+        await repository.CreateOperationRequestAsync(new OperationRequest { Kind = FontOperationKind.Analyze, Status = OperationRequestStatus.Pending, IdempotencyKey = "button", RequestJson = "{}" }, CancellationToken.None);
+        using var executor = CreateExecutor(repository);
+
+        var result = await executor.ExecutePendingOperationAsync(FontOperationKind.Analyze, new InlineProgress(_ => { }), CancellationToken.None);
+
+        Assert.NotEqual(FontTaskOutcome.RequestMissing, result.Outcome);
+        var request = Assert.Single(repository.OperationRequests);
+        Assert.Equal((result.OperationRequestId, OperationRequestStatus.Complete), (request.Id, request.Status));
+    }
+
+    [Fact]
     public async Task UnchangedAnalysisRequest_ShouldReuseBatchWithoutAnalysisOrPublication()
     {
         var repository = new InMemoryFontRepository { ThrowOnFullAnalysisReads = true };

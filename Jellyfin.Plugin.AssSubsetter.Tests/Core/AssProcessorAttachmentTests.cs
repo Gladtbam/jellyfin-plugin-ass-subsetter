@@ -1,4 +1,3 @@
-using Jellyfin.Plugin.AssSubsetter.Configuration;
 using Jellyfin.Plugin.AssSubsetter.Core;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
@@ -28,7 +27,6 @@ public sealed class AssProcessorAttachmentTests
             const string Content = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, Bold, Italic\nStyle: Regular,Example,20,0,0\nStyle: Bold,Example,20,-1,0\nStyle: Italic,Example,20,0,-1\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Regular,A\nDialogue: 0,0:00:00.00,0:00:01.00,Bold,B\nDialogue: 0,0:00:00.00,0:00:01.00,Italic,C";
             await File.WriteAllTextAsync(input, Content, TestContext.Current.CancellationToken);
             var processor = new AssProcessor(
-                () => new PluginConfiguration(),
                 (_, _, _) => Task.FromResult<FontFileLease?>(new FontFileLease(fontPath, 0, () => ValueTask.CompletedTask)),
                 () => "SHAREDFAMILY",
                 new AssDocumentParser(),
@@ -71,7 +69,6 @@ public sealed class AssProcessorAttachmentTests
             const string Content = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, Bold, Italic\nStyle: Regular,Example,20,0,0\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Regular,A";
             await File.WriteAllTextAsync(input, Content, TestContext.Current.CancellationToken);
             var processor = new AssProcessor(
-                () => new PluginConfiguration(),
                 (_, _, _) => Task.FromResult<FontFileLease?>(new FontFileLease(fontPath, 0, () => ValueTask.CompletedTask)),
                 () => "SHAREDFAMILY",
                 new AssDocumentParser(),
@@ -115,7 +112,6 @@ public sealed class AssProcessorAttachmentTests
             const string Content = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Regular,DFKai-SB,20\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Regular,{\\fnDFKai-SB}!";
             await File.WriteAllTextAsync(input, Content, TestContext.Current.CancellationToken);
             var processor = new AssProcessor(
-                () => new PluginConfiguration(),
                 (_, _, _) => Task.FromResult<FontFileLease?>(new FontFileLease(fontPath, 0, () => ValueTask.CompletedTask)),
                 () => "SHAREDFAMILY",
                 new AssDocumentParser(),
@@ -168,7 +164,6 @@ public sealed class AssProcessorAttachmentTests
             const string Content = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Regular,Deterministic Subset Fixture,20\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Regular,\u4E2D";
             await File.WriteAllTextAsync(input, Content, TestContext.Current.CancellationToken);
             var processor = new AssProcessor(
-                () => new PluginConfiguration(),
                 (_, _, _) => Task.FromResult<FontFileLease?>(new FontFileLease(fontPath, 0, () => ValueTask.CompletedTask)),
                 () => "SHAREDFAMILY",
                 new AssDocumentParser(),
@@ -220,7 +215,6 @@ public sealed class AssProcessorAttachmentTests
             await File.WriteAllTextAsync(input, Content, token);
             var observer = new RecordingFontDependencyObserver();
             var processor = new AssProcessor(
-                () => new PluginConfiguration(),
                 (_, _, _) => Task.FromResult<FontFileLease?>(new FontFileLease(fontPath, 1, () => ValueTask.CompletedTask)),
                 () => "SUITCASE",
                 new AssDocumentParser(),

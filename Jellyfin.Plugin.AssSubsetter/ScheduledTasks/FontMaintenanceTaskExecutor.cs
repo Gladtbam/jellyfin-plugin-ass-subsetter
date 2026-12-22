@@ -20,7 +20,7 @@ namespace Jellyfin.Plugin.AssSubsetter.ScheduledTasks;
 /// <summary>Serializes inventory analysis and file maintenance while preserving durable operation-request lifecycles.</summary>
 public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskExecutor, IDisposable
 {
-    private static readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions _jsonOptions = JsonSerializerOptions.Web;
     private readonly IFontMaintenanceExecutionRepository _repository;
     private readonly FontAnalysisWorkflow _workflow;
     private readonly ILogger<FontMaintenanceTaskExecutor> _logger;
@@ -150,15 +150,19 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
     /// <returns>The consumed operation, or a deferred result while another task is active or its authorization was already claimed.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="kind"/> has no supported scheduled operation.</exception>
     public Task<FontTaskExecutionResult> ExecutePendingOperationAsync(FontOperationKind kind, IProgress<double> progress, CancellationToken cancellationToken)
-        => kind switch
+    {
+        ArgumentNullException.ThrowIfNull(progress);
+        Func<Task<FontTaskExecutionResult>> work = kind switch
         {
-            FontOperationKind.Analyze or FontOperationKind.RebuildDerivedData => RunAnalysisAsync(progress, cancellationToken),
-            FontOperationKind.RefreshRenameCandidates => RunCandidateRefreshAsync(cancellationToken),
-            FontOperationKind.Quarantine => RunQuarantineAsync(progress, cancellationToken),
-            FontOperationKind.Purge => RunPurgeAsync(progress, cancellationToken),
-            FontOperationKind.NormalizeNames or FontOperationKind.RollbackNames => RunFilenameOperationAsync(progress, cancellationToken),
+            FontOperationKind.Analyze or FontOperationKind.RebuildDerivedData => () => RunAnalysisCoreAsync(progress, allowScheduledWork: false, cancellationToken),
+            FontOperationKind.RefreshRenameCandidates => () => RefreshClaimedCandidatesAsync(cancellationToken),
+            FontOperationKind.Quarantine => () => RunQuarantineCoreAsync(progress, allowScheduledWork: false, cancellationToken),
+            FontOperationKind.Purge => () => RunPurgeCoreAsync(progress, allowScheduledWork: false, cancellationToken),
+            FontOperationKind.NormalizeNames or FontOperationKind.RollbackNames => () => RunFilenameOperationCoreAsync(progress, allowScheduledWork: false, cancellationToken),
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "No scheduled font operation handles this request.")
         };
+        return RunExclusiveAsync(work, cancellationToken);
+    }
 
     /// <summary>Rejects new tasks while allowing the current operation to finish.</summary>
     public void Dispose()
@@ -192,15 +196,11 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
         return (batches, generations);
     }
 
-    private async Task<FontTaskExecutionResult> RunAnalysisAsync(IProgress<double> progress, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(progress);
-        progress.Report(0);
-        return await RunExclusiveAsync(() => RunAnalysisCoreAsync(progress, allowScheduledWork: false, cancellationToken), cancellationToken).ConfigureAwait(false);
-    }
-
     private async Task<FontTaskExecutionResult> RunAnalysisCoreAsync(IProgress<double> progress, bool allowScheduledWork, CancellationToken cancellationToken)
     {
+        // A catalog found damaged since startup is replaced before anything reads or writes it: reconciling then imports the
+        // manifests into the new one. The replacement also drops the request that started this run, so one is created again.
+        allowScheduledWork |= await _repository.InitializeAsync(cancellationToken).ConfigureAwait(false);
         await _filenameNormalizer.ReconcileAsync(cancellationToken).ConfigureAwait(false);
         var request = await ClaimAnalysisOrRebuildRequestAsync(allowScheduledWork, cancellationToken).ConfigureAwait(false);
         return request is null
@@ -233,7 +233,7 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
 
     private async Task<FontTaskExecutionResult> AnalyzeAndCompleteAsync(OperationRequest request, IProgress<double> progress, CancellationToken cancellationToken)
     {
-        var (batchId, batchStatus, scan) = await _workflow.RunForMaintenanceAsync(
+        var (batchId, batchStatus, scan) = await _workflow.RunAsync(
             request.Id,
             request.Kind == FontOperationKind.RebuildDerivedData,
             progress,
@@ -256,12 +256,6 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
             batchId,
             status == OperationRequestStatus.Complete ? (scan.HasChanges ? FontTaskOutcome.Analyzed : FontTaskOutcome.NoChanges) : FontTaskExecutionResult.FromBatch(batchStatus),
             request.Id);
-    }
-
-    private async Task<FontTaskExecutionResult> RunQuarantineAsync(IProgress<double> progress, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(progress);
-        return await RunExclusiveAsync(() => RunQuarantineCoreAsync(progress, allowScheduledWork: false, cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<FontTaskExecutionResult> RunQuarantineCoreAsync(IProgress<double> progress, bool allowScheduledWork, CancellationToken cancellationToken)
@@ -439,11 +433,6 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
             cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<FontTaskExecutionResult> RunPurgeAsync(IProgress<double> progress, CancellationToken cancellationToken)
-    {
-        return await RunExclusiveAsync(() => RunPurgeCoreAsync(progress, allowScheduledWork: false, cancellationToken), cancellationToken).ConfigureAwait(false);
-    }
-
     private async Task<FontTaskExecutionResult> RunPurgeCoreAsync(IProgress<double> progress, bool allowScheduledWork, CancellationToken cancellationToken)
     {
         var request = allowScheduledWork
@@ -471,11 +460,6 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
         }
 
         return new FontTaskExecutionResult(null, FontTaskOutcome.Purged, request.Id);
-    }
-
-    private async Task<FontTaskExecutionResult> RunFilenameOperationAsync(IProgress<double> progress, CancellationToken cancellationToken)
-    {
-        return await RunExclusiveAsync(() => RunFilenameOperationCoreAsync(progress, allowScheduledWork: false, cancellationToken), cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<FontTaskExecutionResult> RunFilenameOperationCoreAsync(IProgress<double> progress, bool allowScheduledWork, CancellationToken cancellationToken)
@@ -604,15 +588,8 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
             return false;
         }
 
-        var analysis = await _repository.GetAnalysisBatchAsync(
-            request.AnalysisBatchId.Value,
-            cancellationToken).ConfigureAwait(false);
-        if (analysis is null)
-        {
-            return false;
-        }
-
-        return await IsCurrentAsync(analysis, cancellationToken).ConfigureAwait(false);
+        var analysis = await _repository.GetAnalysisBatchAsync(request.AnalysisBatchId.Value, cancellationToken).ConfigureAwait(false);
+        return analysis is not null && await IsCurrentAsync(analysis, cancellationToken).ConfigureAwait(false);
     }
 
     private Task<FontTaskExecutionResult> ExecuteRequestAsync(
@@ -732,20 +709,6 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
         if (batchId is > 0)
         {
             exception.Data[FontScheduledTaskExecution.BatchIdDataKey] = batchId.Value;
-        }
-    }
-
-    private sealed class ScaledProgress(IProgress<double> target, double minimum, double maximum) : IProgress<double>
-    {
-        public void Report(double value)
-        {
-            if (!double.IsFinite(value))
-            {
-                return;
-            }
-
-            var bounded = Math.Clamp(value, 0, 100);
-            target.Report(minimum + ((maximum - minimum) * bounded / 100));
         }
     }
 }

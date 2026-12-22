@@ -140,8 +140,7 @@ public sealed class FontRenameCandidateService
         var context = await _repository.GetRenameCandidateContextAsync(requirements, cancellationToken).ConfigureAwait(false);
         var publication = context.Publication;
         return publication is not null && publication.GenerationId == payload.GenerationId && publication.AnalysisBatchId == payload.AnalysisBatchId
-            && publication.EvidenceVersion == requirements.AnalysisEvidenceVersion
-            && publication.Input.PolicyFingerprint == requirements.PolicyFingerprint && publication.Input.EvidenceFingerprint == requirements.EvidenceFingerprint
+            && publication.Matches(requirements)
             && ReadRequirements() == requirements;
     }
 
@@ -205,7 +204,7 @@ public sealed class FontRenameCandidateService
             }
         }
 
-        var items = selected.Items.Select(ToItem).ToArray();
+        var items = selected.Items.Select(candidate => candidate.ToRenameItem()).ToArray();
         var payload = new FontRenameExecutionPayload(generationId, analysisBatchId, state.Rules, ruleFingerprint, items);
         var after = await _repository.GetRenameCandidateContextAsync(ReadRequirements(), cancellationToken).ConfigureAwait(false);
         if (!after.IsCurrent || after.State != state || ReadRequirements() != requirements || !await IsCurrentAsync(payload, cancellationToken).ConfigureAwait(false))
@@ -366,7 +365,4 @@ public sealed class FontRenameCandidateService
             return "unsafe-file: " + exception.Message;
         }
     }
-
-    internal static RenameItemRecord ToItem(FontRenameCandidate candidate)
-        => new() { FileId = candidate.File.Id, Evidence = candidate.File, OldPath = candidate.File.Path, NewPath = candidate.NewPath ?? string.Empty, SourceRoot = candidate.SourceRoot ?? string.Empty, NamingEvidence = candidate.NamingEvidence, CollisionFingerprint = candidate.CollisionFingerprint, Status = candidate.SkipReason is null ? RenameItemStatus.Pending : RenameItemStatus.Skipped, Error = candidate.SkipReason };
 }

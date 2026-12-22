@@ -95,13 +95,11 @@ public class LeasedSubsettingPathBenchmarks : IAsyncDisposable
         var configuration = new PluginConfiguration();
         var parser = new AssDocumentParser();
         _directProcessor = new AssProcessor(
-            () => configuration,
             (_, _, _) => Task.FromResult<FontFileLease?>(new FontFileLease(_fontPath, 0, () => ValueTask.CompletedTask)),
             () => "BENCHMARK",
             parser,
             NullLogger<AssProcessor>.Instance);
         _catalogProcessor = new AssProcessor(
-            () => configuration,
             _library.AcquireFontAsync,
             () => "BENCHMARK",
             parser,

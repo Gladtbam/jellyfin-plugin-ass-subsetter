@@ -8,6 +8,16 @@ namespace Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Analysis;
 
 public sealed class FontQualityVerifierTests
 {
+    // One contour of four on-curve points: (0,0), (0,500), (500,500), (500,0).
+    private static readonly byte[] Square =
+    [
+        0, 1, 0, 0, 0, 0, 0x01, 0xF4, 0x01, 0xF4, 0, 3, 0, 0,
+        1, 1, 1, 1,
+        0, 0, 0, 0, 0x01, 0xF4, 0, 0,
+        0, 0, 0x01, 0xF4, 0, 0, 0xFE, 0x0C,
+        0, 0
+    ];
+
     [Fact]
     public void Verify_ShouldMarkAbsentOptionalCapabilitiesNotApplicable()
     {
@@ -92,6 +102,41 @@ public sealed class FontQualityVerifierTests
         Assert.Equal(
             LibassFontVerifier.IsAvailable ? FontVerificationStatus.Failed : FontVerificationStatus.Unknown,
             result);
+    }
+
+    [Theory]
+    [InlineData(2, FontVerificationStatus.Passed)] // Only U+0021, the first character the probe could draw, is blank.
+    [InlineData(1, FontVerificationStatus.Failed)] // Every glyph is.
+    public void LibassProbe_ShouldNotFailAFaceForOneBlankGlyph(int drawnFrom, FontVerificationStatus expected)
+    {
+        Assert.SkipUnless(LibassFontVerifier.IsAvailable, "Requires a loadable libass.");
+
+        // U+0020-U+0023 map to glyphs 1-4; a square is drawn for the glyphs past the second when there is one.
+        var font = GeneratedAnalysisFont.Create(modify: tables =>
+        {
+            var drawn = drawnFrom == 2 ? GeneratedAnalysisFont.GlyphCount - 3 : 0;
+            var glyphs = new byte[drawn * Square.Length];
+            var offsets = new byte[(GeneratedAnalysisFont.GlyphCount + 1) * 4];
+            for (var index = 0; index < drawn; index++)
+            {
+                Square.CopyTo(glyphs, index * Square.Length);
+            }
+
+            for (var glyph = 0; glyph <= GeneratedAnalysisFont.GlyphCount; glyph++)
+            {
+                BinaryPrimitives.WriteUInt32BigEndian(offsets.AsSpan(glyph * 4), (uint)(Math.Max(0, glyph - (GeneratedAnalysisFont.GlyphCount - drawn)) * Square.Length));
+            }
+
+            tables["glyf"] = drawn == 0 ? new byte[4] : glyphs;
+            tables["loca"] = offsets;
+            BinaryPrimitives.WriteUInt16BigEndian(tables["maxp"].AsSpan(6), 4);
+            BinaryPrimitives.WriteUInt16BigEndian(tables["maxp"].AsSpan(8), 1);
+            BinaryPrimitives.WriteInt16BigEndian(tables["hhea"].AsSpan(4), 800);
+            BinaryPrimitives.WriteInt16BigEndian(tables["hhea"].AsSpan(6), -200);
+        });
+        var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(font).Faces[0]);
+
+        Assert.Equal(expected, LibassFontVerifier.Verify(font, inspected));
     }
 
     [Fact]

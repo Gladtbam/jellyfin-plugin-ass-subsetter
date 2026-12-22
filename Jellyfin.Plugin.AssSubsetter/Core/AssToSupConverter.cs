@@ -6,7 +6,6 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
-using Jellyfin.Plugin.AssSubsetter.Helpers;
 using Jellyfin.Plugin.AssSubsetter.Models;
 using Jellyfin.Plugin.AssSubsetter.Native;
 using Microsoft.Extensions.Logging;
@@ -17,12 +16,11 @@ namespace Jellyfin.Plugin.AssSubsetter.Core;
 ///     Service that converts ASS subtitle files to SUP (PGS) format
 ///     using libass for rendering and a pure C# PGS encoder for output.
 /// </summary>
-public class AssToSupConverter : IDisposable
+public class AssToSupConverter
 {
     private readonly Func<PluginConfiguration> _configFactory;
     private readonly ILogger<AssToSupConverter> _logger;
     private readonly AssProcessor? _assProcessor;
-    private bool _disposed;
 
     /// <summary>
     ///     Initializes a new instance of the <see cref="AssToSupConverter" /> class.
@@ -39,35 +37,11 @@ public class AssToSupConverter : IDisposable
 
     private PluginConfiguration Config => _configFactory();
 
-    /// <summary>Runs converter cleanup and suppresses finalization.</summary>
-    public void Dispose()
-    {
-        Dispose(true);
-        GC.SuppressFinalize(this);
-    }
-
     /// <summary>
     ///     Converts an ASS subtitle file to SUP (PGS) format using libass rendering.
     /// </summary>
     /// <param name="inputAssPath">Path to the input ASS file.</param>
-    /// <param name="outputSupPath">Path for the output SUP file.</param>
-    /// <param name="videoWidth">Video frame width in pixels.</param>
-    /// <param name="videoHeight">Video frame height in pixels.</param>
-    /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>True if conversion succeeded.</returns>
-    public Task<bool> ConvertAsync(
-        string inputAssPath,
-        string outputSupPath,
-        int videoWidth,
-        int videoHeight,
-        CancellationToken cancellationToken = default)
-        => ConvertAsync(inputAssPath, outputSupPath, new VideoGeometry(videoWidth, videoHeight), cancellationToken);
-
-    /// <summary>
-    ///     Converts an ASS subtitle file to SUP (PGS) format using libass rendering.
-    /// </summary>
-    /// <param name="inputAssPath">Path to the input ASS file.</param>
-    /// <param name="outputSupPath">Path for the output SUP file.</param>
+    /// <param name="outputSupPath">The SUP file to write. A failed or cancelled call can leave it incomplete, so the caller publishes it.</param>
     /// <param name="video">The video's stored size and pixel shape, which decide the canvas.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>True if conversion succeeded.</returns>
@@ -101,20 +75,9 @@ public class AssToSupConverter : IDisposable
                 _logger.LogInformation("[AssSubsetter] {Count} distinct characters in {File} are in no font of the library and render blank in the SUP.", artifact.UncoveredCharacterCount, inputAssPath);
             }
 
-            var result = await AtomicCacheFile.WriteAsync(
-                outputSupPath,
-                async (partialPath, token) =>
-                {
-                    // Run the CPU-intensive rendering on a thread pool thread
-                    var rendered = await Task.Run(
-                        () => RenderAndEncode(artifact, inputAssPath, partialPath, canvas, token),
-                        token).ConfigureAwait(false);
-
-                    return rendered &&
-                           File.Exists(partialPath) &&
-                           new FileInfo(partialPath).Length > 0;
-                },
-                _logger,
+            // Run the CPU-intensive rendering on a thread pool thread
+            var result = await Task.Run(
+                () => RenderAndEncode(artifact, inputAssPath, outputSupPath, canvas, cancellationToken),
                 cancellationToken).ConfigureAwait(false);
 
             if (result && _logger.IsEnabled(LogLevel.Information))
@@ -134,17 +97,17 @@ public class AssToSupConverter : IDisposable
             _logger.LogError(ex, "[AssSubsetter] libass shared library not found. ASS to SUP conversion is not available on this system.");
             return false;
         }
-        catch (IOException ex)
-        {
-            _logger.LogError(ex, "[AssSubsetter] IO error during ASS to SUP conversion.");
-            return false;
-        }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "[AssSubsetter] Unexpected error during ASS to SUP conversion.");
+            _logger.LogError(ex, "[AssSubsetter] ASS to SUP conversion failed for {File}.", inputAssPath);
             return false;
         }
     }
+
+    /// <summary>Gets the frame rate moving subtitles are sampled at.</summary>
+    /// <param name="config">The plugin configuration.</param>
+    /// <returns>The configured rate within the supported range.</returns>
+    internal static int FrameRate(PluginConfiguration config) => Math.Clamp(config.AssToSupFrameRate, 10, 60);
 
     /// <summary>Reads the events of a libass track into a render timeline.</summary>
     /// <param name="trackHandle">An ASS_Track returned by libass.</param>
@@ -252,7 +215,7 @@ public class AssToSupConverter : IDisposable
                 return false;
             }
 
-            var timePoints = timeline.BuildTimePoints(Math.Clamp(Config.AssToSupFrameRate, 10, 60));
+            var timePoints = timeline.BuildTimePoints(FrameRate(Config));
             if (_logger.IsEnabled(LogLevel.Debug))
             {
                 _logger.LogDebug("[AssSubsetter] Processing {Count} time points for rendering...", timePoints.Count);
@@ -318,19 +281,5 @@ public class AssToSupConverter : IDisposable
                 LibassNative.AssLibraryDone(library);
             }
         }
-    }
-
-    /// <summary>
-    ///     Releases resources.
-    /// </summary>
-    /// <param name="disposing">Whether managed resources should be released.</param>
-    protected virtual void Dispose(bool disposing)
-    {
-        if (_disposed)
-        {
-            return;
-        }
-
-        _disposed = true;
     }
 }

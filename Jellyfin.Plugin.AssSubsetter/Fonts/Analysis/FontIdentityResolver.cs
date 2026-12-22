@@ -189,8 +189,11 @@ public static class FontIdentityResolver
     {
         var sources = new List<string>();
         var values = new List<decimal>();
+
+        // Name ID 5 comes first because its digits tell 1.10 from 1.1, which head.fontRevision stores alike. One that is
+        // there but holds no version number, such as 1.10.0, leaves the order of releases unknown.
+        var hasReadableName = AddVersion(GetName(names, 5), "name.5", sources, values);
         AddVersion(face.HeadRevision, "head.fontRevision", sources, values);
-        AddVersion(GetName(names, 5), "name.5", sources, values);
         AddVersion(GetName(names, 3), "name.3", sources, values);
         if (!string.IsNullOrWhiteSpace(face.VendorId))
         {
@@ -199,22 +202,26 @@ public static class FontIdentityResolver
 
         var hasPrimarySource = sources.Contains("head.fontRevision", StringComparer.Ordinal)
             || sources.Contains("name.5", StringComparer.Ordinal);
-        var agrees = values.Count > 0 && values.All(value => value == values[0]);
-        return new FontVersionEvidence(agrees && hasPrimarySource ? values[0] : null, agrees && hasPrimarySource, sources);
+        var reliable = hasPrimarySource && hasReadableName && values.Count > 0 && values.All(value => value == values[0]);
+        return new FontVersionEvidence(reliable ? values[0] : null, reliable, sources);
     }
 
-    private static void AddVersion(string? declaration, string source, List<string> sources, List<decimal> values)
+    // Returns false when the declaration is there but holds no version number.
+    private static bool AddVersion(string? declaration, string source, List<string> sources, List<decimal> values)
     {
         if (string.IsNullOrWhiteSpace(declaration))
         {
-            return;
+            return true;
         }
 
         sources.Add(source);
-        if (TryParseVersion(declaration, out var value))
+        if (!TryParseVersion(declaration, out var value))
         {
-            values.Add(value);
+            return false;
         }
+
+        values.Add(value);
+        return true;
     }
 
     private static bool TryParseVersion(string declaration, out decimal version)

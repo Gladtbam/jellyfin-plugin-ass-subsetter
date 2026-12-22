@@ -176,7 +176,7 @@ public sealed class FontDuplicateAnalyzerTests
     [Fact]
     public async Task AnalyzeAsync_ShouldStopWithoutAResultWhenCancelledDuringClassification()
     {
-        // Three Faces of one file content give three candidate pairs, classified one at a time.
+        // Three Faces of one file content give three candidate pairs, classified in one batch.
         var snapshot = new FontAnalysisSnapshot(
             [Evidence(1, 10, "first.ttf", 100), Evidence(2, 20, "second.ttf", 100), Evidence(3, 30, "third.ttf", 100)],
             new DirectoryPolicySnapshot(
@@ -194,7 +194,7 @@ public sealed class FontDuplicateAnalyzerTests
         var classified = 0;
         var progress = new InlineProgress(value =>
         {
-            // Classification reports progress above the 5 % candidate stage after each pair.
+            // Classification reports progress above the 5 % candidate stage after each batch.
             if (value > 5)
             {
                 classified++;
@@ -558,11 +558,23 @@ public sealed class FontDuplicateAnalyzerTests
             cancellationToken.ThrowIfCancellationRequested();
             return Task.FromResult(snapshot);
         }
+
+        public Task<FontDeepAnalysisEvidence> LoadFilesAsync(long generationId, IReadOnlyList<long> fileIds, IReadOnlySet<long>? glyphFaceIds, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(new FontDeepAnalysisEvidence(
+                [.. snapshot.Faces.Where(face => fileIds.Contains(face.FileId))],
+                [.. snapshot.Policy.Files.Where(file => fileIds.Contains(file.FileId))]));
+        }
+
+        public void Release(long generationId)
+        {
+        }
     }
 
     private sealed class LazyEvidenceSource(
         FontAnalysisSnapshot lightweight,
-        FontAnalysisSnapshot deep) : IFontAnalysisEvidenceSource, IFontDeepAnalysisEvidenceSource
+        FontAnalysisSnapshot deep) : IFontAnalysisEvidenceSource
     {
         public IReadOnlyList<long> LoadedFileIds { get; private set; } = [];
 
@@ -572,7 +584,7 @@ public sealed class FontDuplicateAnalyzerTests
 
         public List<long> Released { get; } = [];
 
-        void IFontAnalysisEvidenceSource.Release(long generationId) => Released.Add(generationId);
+        public void Release(long generationId) => Released.Add(generationId);
 
         public Task<FontAnalysisSnapshot> LoadAsync(long generationId, CancellationToken cancellationToken)
         {
@@ -580,33 +592,15 @@ public sealed class FontDuplicateAnalyzerTests
             return Task.FromResult(lightweight);
         }
 
-        public Task<FontDeepAnalysisEvidence> LoadFilesAsync(
-            long generationId,
-            IReadOnlyList<long> fileIds,
-            CancellationToken cancellationToken)
+        public Task<FontDeepAnalysisEvidence> LoadFilesAsync(long generationId, IReadOnlyList<long> fileIds, IReadOnlySet<long>? glyphFaceIds, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             LoadedFileIds = [.. fileIds];
             LoadCalls.Add(LoadedFileIds);
-            HashSet<long> requested = [.. fileIds];
+            RequiredGlyphFaceIds = glyphFaceIds!;
             return Task.FromResult(new FontDeepAnalysisEvidence(
-                [.. deep.Faces.Where(face => requested.Contains(face.FileId))],
-                [.. deep.Policy.Files.Where(file => requested.Contains(file.FileId))]));
-        }
-
-        async Task<FontDeepAnalysisEvidence> IFontDeepAnalysisEvidenceSource.LoadFilesAsync(
-            long generationId,
-            IReadOnlyList<long> fileIds,
-            IReadOnlySet<long> glyphFaceIds,
-            CancellationToken cancellationToken)
-        {
-            RequiredGlyphFaceIds = glyphFaceIds;
-            var evidence = await LoadFilesAsync(generationId, fileIds, cancellationToken);
-            return evidence with
-            {
-                Faces =
                 [
-                    .. evidence.Faces.Select(face => glyphFaceIds.Contains(face.FaceId)
+                    .. deep.Faces.Where(face => fileIds.Contains(face.FileId)).Select(face => glyphFaceIds!.Contains(face.FaceId)
                         ? face
                         : face with
                         {
@@ -614,8 +608,8 @@ public sealed class FontDuplicateAnalyzerTests
                             IsMappingOnlyEvidence = true,
                             CharacterFingerprints = new Dictionary<uint, ReadOnlyMemory<byte>>()
                         })
-                ]
-            };
+                ],
+                [.. deep.Policy.Files.Where(file => fileIds.Contains(file.FileId))]));
         }
     }
 

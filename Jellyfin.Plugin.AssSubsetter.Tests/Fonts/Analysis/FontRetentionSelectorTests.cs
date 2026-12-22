@@ -130,7 +130,7 @@ public sealed class FontRetentionSelectorTests
     }
 
     [Fact]
-    public void Select_ShouldKeepLinkedUnhealthyInUseAndUnclassifiableFiles()
+    public void Select_ShouldKeepLinkedUnhealthyAndUnclassifiableFiles()
     {
         var linked = File(2, "linked.ttf", 100, Face(2)) with
         {
@@ -140,10 +140,6 @@ public sealed class FontRetentionSelectorTests
         {
             Health = FontFileHealth.Unclassifiable
         };
-        var inUse = File(4, "in-use.ttf", 100, Face(4)) with
-        {
-            IsInUseWithoutLease = true
-        };
         var unclassifiable = File(5, "unclassifiable.ttf", 100, Face(5) with
         {
             IsClassifiable = false
@@ -152,14 +148,13 @@ public sealed class FontRetentionSelectorTests
             File(1, "retained.ttf", 100, Face(1)),
             linked,
             unhealthy,
-            inUse,
             unclassifiable);
 
         var plan = _selector.Select(
-            [BothDirections(1, 2), BothDirections(1, 3), BothDirections(1, 4), BothDirections(1, 5)],
+            [BothDirections(1, 2), BothDirections(1, 3), BothDirections(1, 5)],
             snapshot);
 
-        Assert.All([2L, 3L, 4L, 5L], fileId =>
+        Assert.All([2L, 3L, 5L], fileId =>
         {
             Assert.Contains(plan.RetainedFiles, file => file.FileId == fileId);
             Assert.DoesNotContain(plan.QuarantineFiles, file => file.FileId == fileId);

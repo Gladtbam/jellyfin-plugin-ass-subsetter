@@ -66,15 +66,11 @@ public sealed class FontFaceInspectorTests
     }
 
     [Fact]
-    public void Inspect_ShouldPreferTypographicNamesAndRecordCompletenessSignals()
+    public void Inspect_ShouldPreferTypographicNamesAndCountVariationSelectors()
     {
         var font = TestFontBuilder.Sfnt()
             .WithNames((1, "Legacy Family"), (2, "Regular"), (6, "ExamplePS"), (16, "Typographic Family"), (17, "Display"))
             .WithCmapFormat12And14(0x41, 0x42, 0xfe0f)
-            .WithTable("vhea", [])
-            .WithTable("vmtx", [])
-            .WithTable("COLR", [])
-            .WithTable("GPOS", [])
             .Build();
 
         var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(font).Faces[0]);
@@ -83,9 +79,6 @@ public sealed class FontFaceInspectorTests
         Assert.Equal("Display", inspected.StyleName);
         Assert.Contains("ExamplePS", inspected.Names);
         Assert.Equal([0xfe0fU], inspected.VariationSelectors);
-        Assert.True(inspected.HasVerticalMetrics);
-        Assert.True(inspected.HasLayoutTables);
-        Assert.True(inspected.HasColorOrBitmapGlyphs);
         Assert.Equal(2, inspected.ValidCmapCount);
     }
 
@@ -192,6 +185,107 @@ public sealed class FontFaceInspectorTests
         Assert.True(inspected.IsClassifiable, inspected.Error);
         Assert.Equal([new UnicodeRange(0x20, 0x7E), new UnicodeRange(0xF020, 0xF07E)], inspected.UnicodeCoverage);
         Assert.Equal(inspected.UnicodeMappings[0xF041], inspected.UnicodeMappings['A']);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Inspect_ShouldReadASymbolCmapBesideAnotherPlatformsOnlyWhenWindowsHasNoUnicodeCmap(bool windowsUnicode)
+    {
+        // Hoefler Text Ornaments has both; libass draws it through the Windows symbol cmap, as U+F021 for '!'.
+        ((ushort, ushort), (ushort, ushort, ushort)[]) unicode = ((0, 3), [(0x2701, 0x2703, 1)]);
+        ((ushort, ushort), (ushort, ushort, ushort)[]) symbol = ((3, 0), [(0xF020, 0xF022, 1)]);
+        ((ushort, ushort), (ushort, ushort, ushort)[]) windows = ((3, 1), [(0x2701, 0x2703, 1)]);
+        var cmap = CmapTables.Format4(windowsUnicode ? [unicode, symbol, windows] : [unicode, symbol]);
+        var font = GeneratedAnalysisFont.Create(cmap);
+
+        var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(font).Faces[0]);
+
+        Assert.True(inspected.IsClassifiable, inspected.Error);
+        Assert.Equal(windowsUnicode ? null : 0xF000U, FontFaceInspector.ReadSymbolOffset(cmap));
+        Assert.Equal(windowsUnicode ? [new UnicodeRange(0x2701, 0x2703)] : [new UnicodeRange(0x20, 0x22), new UnicodeRange(0xF020, 0xF022)], inspected.UnicodeCoverage);
+    }
+
+    [Theory]
+    [InlineData(0, false, 400)]
+    [InlineData(0, true, 700)]
+    [InlineData(1, false, 100)]
+    [InlineData(4, false, 350)]
+    [InlineData(5, false, 400)]
+    [InlineData(6, false, 600)]
+    [InlineData(9, false, 900)]
+    [InlineData(10, false, 10)]
+    [InlineData(300, true, 300)]
+    public void Inspect_ShouldReadWeightClassesAsLibassDoes(int weightClass, bool bold, int expected)
+    {
+        var os2 = new byte[78];
+        BinaryPrimitives.WriteUInt16BigEndian(os2.AsSpan(4), (ushort)weightClass);
+        BinaryPrimitives.WriteUInt16BigEndian(os2.AsSpan(6), 5);
+        BinaryPrimitives.WriteUInt16BigEndian(os2.AsSpan(62), (ushort)(0x200 | (bold ? 0x20 : 0)));
+        var font = TestFontBuilder.Sfnt().WithName("Weight").WithCmapFormat4(0x20, 0x7e).WithTable("OS/2", os2).Build();
+
+        var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(font).Faces[0]);
+
+        Assert.True(inspected.IsClassifiable, inspected.Error);
+        Assert.Equal((expected, 5, true), (inspected.Weight, inspected.Width, inspected.IsItalic));
+    }
+
+    [Theory]
+    [InlineData(0, 400, false)]
+    [InlineData(1, 700, false)]
+    [InlineData(2, 400, true)]
+    [InlineData(3, 700, true)]
+    public void Inspect_ShouldReadTheStyleFromTheHeadTableWithoutAnOs2Table(int macStyle, int weight, bool italic)
+    {
+        // As the faces of the Mac's Courier.ttc are told apart.
+        var head = new byte[54];
+        BinaryPrimitives.WriteUInt16BigEndian(head.AsSpan(18), 1000);
+        BinaryPrimitives.WriteUInt16BigEndian(head.AsSpan(44), (ushort)macStyle);
+        var font = TestFontBuilder.Sfnt().WithName("Old Mac").WithCmapFormat4(0x20, 0x7e).WithTable("head", head).Build();
+
+        var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(font).Faces[0]);
+
+        Assert.True(inspected.IsClassifiable, inspected.Error);
+        Assert.Equal((weight, 5, italic), (inspected.Weight, inspected.Width, inspected.IsItalic));
+    }
+
+    [Fact]
+    public void Inspect_ShouldLeaveOutOnlyTheNameRecordsItCannotRead()
+    {
+        var name = NameTable((3, 1, 0x0409, 1, [0, 0x41, 0, 0x42, 0, 0]), (3, 1, 0x0409, 2, [0, 0x43]));
+        // The second record's value starts past the end of the table.
+        BinaryPrimitives.WriteUInt16BigEndian(name.AsSpan(6 + 12 + 10), 0x7FFF);
+        var font = TestFontBuilder.Sfnt().WithTable("name", name).WithCmapFormat4(0x20, 0x7e).Build();
+
+        var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(font).Faces[0]);
+
+        Assert.True(inspected.IsClassifiable, inspected.Error);
+        Assert.Equal("AB", inspected.FamilyName);
+        Assert.Single(inspected.NameRecords);
+    }
+
+    [Theory]
+    [InlineData(0x41, 0x42)]
+    [InlineData(0x30, 0x31)]
+    public void Inspect_ShouldRefuseFormat12GroupsOutOfOrderAsFreeTypeDoes(uint start, uint end)
+    {
+        var cmap = new byte[12 + 16 + 24];
+        BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(2), 1);
+        BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(4), 3);
+        BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(6), 10);
+        BinaryPrimitives.WriteUInt32BigEndian(cmap.AsSpan(8), 12);
+        BinaryPrimitives.WriteUInt16BigEndian(cmap.AsSpan(12), 12);
+        BinaryPrimitives.WriteUInt32BigEndian(cmap.AsSpan(16), 40);
+        BinaryPrimitives.WriteUInt32BigEndian(cmap.AsSpan(24), 2);
+        uint[] groups = [0x41, 0x42, 1, start, end, 1];
+        for (var index = 0; index < groups.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32BigEndian(cmap.AsSpan(28 + (index * 4)), groups[index]);
+        }
+
+        var font = TestFontBuilder.Sfnt().WithName("Unordered").WithTable("cmap", cmap).Build();
+
+        Assert.False(FontFaceInspector.Inspect(OpenTypeFontReader.Read(font).Faces[0]).IsClassifiable);
     }
 
     [Fact]
@@ -382,24 +476,29 @@ public sealed class FontFaceInspectorTests
         byte[][] fonts =
         [
             defaultFont,
-            TestFontBuilder.Sfnt().WithName("Format 4").WithCmapFormat4(0x20, 0x7e).Build(),
-            TestFontBuilder.Sfnt().WithName("Symbol").WithCmapFormat4(0xF020, 0xF07E).Build(),
-            TestFontBuilder.Sfnt().WithName("Format 12").WithCmapFormat12(0x41, 0x1F600).Build(),
-            TestFontBuilder.Sfnt().WithName("Variation").WithCmapFormat12And14(0x41, 0x42, 0xfe0f).Build(),
+            WithCmapOf(TestFontBuilder.Sfnt().WithCmapFormat4(0x20, 0x7e)),
+            WithCmapOf(TestFontBuilder.Sfnt().WithCmapFormat4(0xF020, 0xF07E)),
+            WithCmapOf(TestFontBuilder.Sfnt().WithCmapFormat12(0x1F400, 0x1F600)),
+            WithCmapOf(TestFontBuilder.Sfnt().WithCmapFormat12And14(0x41, 0x42, 0xfe0f)),
             GeneratedAnalysisFont.Create(CmapTables.Format4(((3, 1), [(0x20, 0x22, 1), (0x22, 0x23, 2)]))),
             GeneratedAnalysisFont.Create(CmapTables.Format2Big5((0x20, 1), (0xA4A4, 2), (0xFA40, 3))),
             GeneratedAnalysisFont.Create(CmapTables.Format4(((3, 4), [(0xA440, 0xA440, 1), (0xA4A4, 0xA4A4, 2), (0xA4A4, 0xA4A4, 3)])))
         ];
+
+        // Skia opens a font only with the tables the generated one has.
+        static byte[] WithCmapOf(TestFontBuilder builder)
+            => GeneratedAnalysisFont.Create(OpenTypeFontReader.Read(builder.Build()).Faces[0].Tables[OpenTypeTag.FromString("cmap")].Data.ToArray());
+
         foreach (var font in fonts)
         {
             using var data = SKData.CreateCopy(font);
             var face = OpenTypeFontReader.Read(font).Faces[0];
 
-            var full = FontFaceInspector.Inspect(data, face);
+            var full = FontFaceInspector.Inspect(face);
             var inventory = FontFaceInspector.InspectForInventory(data, face);
 
-            Assert.Equal(full.IsClassifiable, inventory.IsClassifiable);
-            Assert.Equal(full.Error, inventory.Error);
+            Assert.True(full.IsClassifiable, full.Error);
+            Assert.True(inventory.IsClassifiable, inventory.Error);
             Assert.Equal(full.FamilyName, inventory.FamilyName);
             Assert.Equal(full.StyleName, inventory.StyleName);
             Assert.Equal(full.Names, inventory.Names);
@@ -422,49 +521,31 @@ public sealed class FontFaceInspectorTests
         var aloneFace = OpenTypeFontReader.Read(alone).Faces[0];
         using var collectionData = SKData.CreateCopy(collection);
         using var aloneData = SKData.CreateCopy(alone);
-        var path = Path.Join(Path.GetTempPath(), "ass-collection-" + Guid.NewGuid().ToString("N") + ".ttc");
-        File.WriteAllBytes(path, collection);
-        try
-        {
-            var first = FontFaceInspector.InspectForInventory(collectionData, faces[0]);
-            var onItsOwn = FontFaceInspector.InspectForInventory(aloneData, aloneFace);
-            InspectedFontFace[] fromCollection =
-            [
-                FontFaceInspector.InspectForInventory(collectionData, faces[1]),
-                FontFaceInspector.Inspect(collectionData, faces[1]),
-                FontFaceInspector.Inspect(path, faces[1])
-            ];
+        var first = FontFaceInspector.InspectForInventory(collectionData, faces[0]);
+        var onItsOwn = FontFaceInspector.InspectForInventory(aloneData, aloneFace);
+        InspectedFontFace[] fromCollection =
+        [
+            FontFaceInspector.InspectForInventory(collectionData, faces[1]),
+            FontFaceInspector.Inspect(faces[1])
+        ];
 
-            Assert.True(first.IsClassifiable, first.Error);
-            Assert.True(onItsOwn.IsClassifiable, onItsOwn.Error);
-            Assert.NotEqual(onItsOwn.FamilyName, first.FamilyName);
-            foreach (var inspected in fromCollection)
-            {
-                Assert.True(inspected.IsClassifiable, inspected.Error);
-                Assert.Equal(1, inspected.FaceIndex);
-                Assert.Equal(onItsOwn.FamilyName, inspected.FamilyName);
-                Assert.Equal(onItsOwn.StyleName, inspected.StyleName);
-                Assert.Equal(onItsOwn.Names, inspected.Names);
-                Assert.Equal(onItsOwn.NameRecords, inspected.NameRecords);
-                Assert.Equal(onItsOwn.UnicodeCoverage, inspected.UnicodeCoverage);
-                Assert.Equal(onItsOwn.VariationSelectors, inspected.VariationSelectors);
-                Assert.Equal((onItsOwn.Weight, onItsOwn.Width, onItsOwn.IsItalic, onItsOwn.Technology, onItsOwn.UnitsPerEm, onItsOwn.Version), (inspected.Weight, inspected.Width, inspected.IsItalic, inspected.Technology, inspected.UnitsPerEm, inspected.Version));
-            }
-
-            Assert.Equal(FontFingerprintBuilder.BuildStrictFingerprint(aloneFace).ToArray(), FontFingerprintBuilder.BuildStrictFingerprint(faces[1]).ToArray());
-        }
-        finally
+        Assert.True(first.IsClassifiable, first.Error);
+        Assert.True(onItsOwn.IsClassifiable, onItsOwn.Error);
+        Assert.NotEqual(onItsOwn.FamilyName, first.FamilyName);
+        foreach (var inspected in fromCollection)
         {
-            // Skia maps the file it opens by path; a backend that releases the mapping late must not fail this test.
-            try
-            {
-                File.Delete(path);
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            {
-                // A copy left in the system temp folder is harmless.
-            }
+            Assert.True(inspected.IsClassifiable, inspected.Error);
+            Assert.Equal(1, inspected.FaceIndex);
+            Assert.Equal(onItsOwn.FamilyName, inspected.FamilyName);
+            Assert.Equal(onItsOwn.StyleName, inspected.StyleName);
+            Assert.Equal(onItsOwn.Names, inspected.Names);
+            Assert.Equal(onItsOwn.NameRecords, inspected.NameRecords);
+            Assert.Equal(onItsOwn.UnicodeCoverage, inspected.UnicodeCoverage);
+            Assert.Equal(onItsOwn.VariationSelectors, inspected.VariationSelectors);
+            Assert.Equal((onItsOwn.Weight, onItsOwn.Width, onItsOwn.IsItalic, onItsOwn.Technology, onItsOwn.UnitsPerEm, onItsOwn.Version), (inspected.Weight, inspected.Width, inspected.IsItalic, inspected.Technology, inspected.UnitsPerEm, inspected.Version));
         }
+
+        Assert.Equal(FontFingerprintBuilder.BuildStrictFingerprint(aloneFace).ToArray(), FontFingerprintBuilder.BuildStrictFingerprint(faces[1]).ToArray());
     }
 
     [Fact]

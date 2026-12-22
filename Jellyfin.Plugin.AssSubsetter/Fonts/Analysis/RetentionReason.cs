@@ -25,9 +25,6 @@ public sealed record RetentionReason(string? Code, long? ReplacementFileId, stri
     /// <summary>The file was kept because its classification evidence is incomplete.</summary>
     public const string IncompleteEvidenceCode = "incompleteEvidence";
 
-    /// <summary>The file was kept because it is in use and no maintenance lease is available.</summary>
-    public const string NoMaintenanceLeaseCode = "noMaintenanceLease";
-
     /// <summary>The file is directly replaced by the retained file <see cref="ReplacementFileId" />.</summary>
     public const string DirectReplacementCode = "directReplacement";
 
@@ -35,7 +32,7 @@ public sealed record RetentionReason(string? Code, long? ReplacementFileId, stri
 
     /// <summary>Gets every reason code the retention selector produces.</summary>
     public static IReadOnlyList<string> Codes { get; } =
-        [QualityCode, ProtectedDirectoryCode, LinkedPathCode, IncompleteEvidenceCode, NoMaintenanceLeaseCode, DirectReplacementCode];
+        [QualityCode, ProtectedDirectoryCode, LinkedPathCode, IncompleteEvidenceCode, DirectReplacementCode];
 
     /// <summary>Gets the reason for a file kept by quality score.</summary>
     public static RetentionReason Quality { get; } = new(QualityCode, null, "Selected by quality and deterministic tie-breaks.");
@@ -49,9 +46,6 @@ public sealed record RetentionReason(string? Code, long? ReplacementFileId, stri
     /// <summary>Gets the reason for a file kept because its classification evidence is incomplete.</summary>
     public static RetentionReason IncompleteEvidence { get; } = new(IncompleteEvidenceCode, null, "Retained because complete classification evidence is unavailable.");
 
-    /// <summary>Gets the reason for a file kept because no maintenance lease is available.</summary>
-    public static RetentionReason NoMaintenanceLease { get; } = new(NoMaintenanceLeaseCode, null, "Retained because no maintenance lease is available.");
-
     /// <summary>Creates the reason for a file directly replaced by a retained file.</summary>
     /// <param name="replacementFileId">The retained replacement file.</param>
     /// <returns>The direct-replacement reason.</returns>
@@ -64,7 +58,7 @@ public sealed record RetentionReason(string? Code, long? ReplacementFileId, stri
     public static RetentionReason FromText(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        ReadOnlySpan<RetentionReason> reasons = [Quality, ProtectedDirectory, LinkedPath, IncompleteEvidence, NoMaintenanceLease];
+        ReadOnlySpan<RetentionReason> reasons = [Quality, ProtectedDirectory, LinkedPath, IncompleteEvidence];
         foreach (var reason in reasons)
         {
             if (string.Equals(reason.Text, text, StringComparison.Ordinal))

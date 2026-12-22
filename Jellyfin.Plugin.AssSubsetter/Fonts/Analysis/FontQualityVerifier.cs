@@ -58,23 +58,10 @@ internal static class FontQualityVerifier
 
     private static bool HasValidChecksum(OpenTypeTable table)
     {
+        // The head checksum is defined with checksumAdjustment, its third word, set to zero.
         var data = table.Data.Span;
-        uint checksum = 0;
-        var head = table.Tag == OpenTypeTag.FromString("head");
-        for (var offset = 0; offset < data.Length; offset += 4)
-        {
-            uint word = 0;
-            for (var index = 0; index < 4; index++)
-            {
-                var position = offset + index;
-                var value = position < data.Length && !(head && position is >= 8 and < 12) ? data[position] : (byte)0;
-                word = (word << 8) | value;
-            }
-
-            checksum = unchecked(checksum + word);
-        }
-
-        return checksum == table.Checksum;
+        var adjustment = table.Tag == OpenTypeTag.FromString("head") && data.Length >= 12 ? BinaryPrimitives.ReadUInt32BigEndian(data.Slice(8, 4)) : 0;
+        return unchecked(SfntChecksum.Compute(data) - adjustment) == table.Checksum;
     }
 
     private static FontVerificationStatus EmbeddingRights(OpenTypeFace face)

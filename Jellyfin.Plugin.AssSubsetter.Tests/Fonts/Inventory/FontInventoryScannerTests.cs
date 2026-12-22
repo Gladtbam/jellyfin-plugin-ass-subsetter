@@ -1058,6 +1058,63 @@ public sealed class FontInventoryScannerTests : IDisposable
     }
 
     [Fact]
+    public async Task RemovedBuiltInRoot_ShouldStopTheScanUntilARebuild()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await WriteFontsAsync(1);
+        var builtIn = Path.Join(_root, "..", Path.GetFileName(_root) + "-built-in");
+        Directory.CreateDirectory(builtIn);
+        try
+        {
+            await File.WriteAllBytesAsync(Path.Join(builtIn, "system.ttf"), DefaultFontBytes(), token);
+            var repository = new InMemoryFontRepository();
+            using var scanner = new FontInventoryScanner(
+                repository,
+                () => new FontDirectoryPolicyResolver(_root, builtIn, null, includePlatformDefaults: false),
+                new PathPhysicalFileIdentityProvider(),
+                NullLogger<FontInventoryScanner>.Instance);
+            await StageAndPublishAsync(scanner, repository);
+            Directory.Delete(builtIn, recursive: true);
+
+            await Assert.ThrowsAsync<DirectoryNotFoundException>(() => scanner.StageAsync(cancellationToken: token));
+            var rebuilt = await scanner.StageAsync(forceRebuild: true, cancellationToken: token);
+
+            Assert.Single(await repository.LoadInventoryAsync(rebuilt.GenerationId, token));
+        }
+        finally
+        {
+            if (Directory.Exists(builtIn))
+            {
+                Directory.Delete(builtIn, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ChangedPreferredFolder_ShouldReachTheFacesOfUnchangedFiles()
+    {
+        await WriteFontsAsync(1);
+        var repository = new InMemoryFontRepository();
+        string? preferred = null;
+        using var scanner = new FontInventoryScanner(
+            repository,
+            () => new FontDirectoryPolicyResolver(_root, null, preferred, includePlatformDefaults: false),
+            new PathPhysicalFileIdentityProvider(),
+            NullLogger<FontInventoryScanner>.Instance);
+        await StageAndPublishAsync(scanner, repository);
+        Assert.False(Assert.Single(Assert.Single(repository.PublishedFiles).Faces).IsRuntimePreferred);
+
+        preferred = _root;
+        await StageAndPublishAsync(scanner, repository);
+        Assert.Equal(1, repository.PerformanceSamples[^1].ReusedCount);
+        Assert.True(Assert.Single(Assert.Single(repository.PublishedFiles).Faces).IsRuntimePreferred);
+
+        preferred = null;
+        await StageAndPublishAsync(scanner, repository);
+        Assert.False(Assert.Single(Assert.Single(repository.PublishedFiles).Faces).IsRuntimePreferred);
+    }
+
+    [Fact]
     public async Task RootThatLostEveryFont_ShouldStopTheScanUnlessRebuiltOrRemoved()
     {
         var token = TestContext.Current.CancellationToken;

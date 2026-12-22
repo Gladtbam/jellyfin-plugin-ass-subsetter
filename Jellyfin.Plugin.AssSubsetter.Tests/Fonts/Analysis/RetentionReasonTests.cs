@@ -13,7 +13,6 @@ public sealed class RetentionReasonTests
             RetentionReason.ProtectedDirectory,
             RetentionReason.LinkedPath,
             RetentionReason.IncompleteEvidence,
-            RetentionReason.NoMaintenanceLease,
             RetentionReason.DirectReplacement(12)
         ];
 

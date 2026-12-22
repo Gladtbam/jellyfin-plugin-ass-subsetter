@@ -7,4 +7,13 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 /// <param name="AnalysisBatchId">The AnalysisBatchId value.</param>
 /// <param name="EvidenceVersion">The EvidenceVersion value.</param>
 /// <param name="Input">The Input value.</param>
-public sealed record FontPublishedAnalysisContext(long GenerationId, long AnalysisBatchId, int EvidenceVersion, FontAnalysisInputSnapshot Input);
+public sealed record FontPublishedAnalysisContext(long GenerationId, long AnalysisBatchId, int EvidenceVersion, FontAnalysisInputSnapshot Input)
+{
+    /// <summary>Checks that candidates calculated now would use the inputs this publication was analyzed with.</summary>
+    /// <param name="requirements">The current inputs.</param>
+    /// <returns>Whether the evidence version, directory policy and evidence are the same.</returns>
+    public bool Matches(FontRenameCandidateReadRequirements requirements)
+        => EvidenceVersion == requirements.AnalysisEvidenceVersion
+            && Input.PolicyFingerprint == requirements.PolicyFingerprint
+            && Input.EvidenceFingerprint == requirements.EvidenceFingerprint;
+}

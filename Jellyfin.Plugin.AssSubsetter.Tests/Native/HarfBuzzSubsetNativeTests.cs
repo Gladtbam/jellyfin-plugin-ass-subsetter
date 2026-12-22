@@ -85,7 +85,7 @@ public sealed class HarfBuzzSubsetNativeTests
 
         var subset = Subset(font, [Exclamation]);
 
-        Assert.True(HarfBuzzSubsetNative.IsSymbolEncoded(Table(subset, "cmap")));
+        Assert.NotNull(FontFaceInspector.SymbolSubtable(Table(subset, "cmap")));
         var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(subset).Faces[0]);
         Assert.True(inspected.IsClassifiable, inspected.Error);
         Assert.Equal((ushort)2, inspected.UnicodeMappings[Exclamation]);

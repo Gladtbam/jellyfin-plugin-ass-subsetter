@@ -986,8 +986,9 @@ test('naming evidence omits template version usage and labels every generation v
 test('skipped unclassifiable fonts show saved inspection causes as localized text', async () => {
     const causes = [
         ['Only legacy cmap encoding records are present; no Unicode mapping can be proven.', '只有旧式 cmap 编码记录'],
-        ['The cmap format 4 glyph array reference lies outside the declared subtable length.', '字形引用超出子表声明长度'],
-        ['Unicode cmap mappings are invalid or inconsistent across subtables.', 'Unicode cmap 映射无效']
+        ['The cmap format 4 glyph array reference lies outside the cmap table or past 64 KiB of its subtable.', '字形引用超出 cmap 表'],
+        ['Load verification failed: skia=Failed, harfbuzz=Unknown.', '加载校验未通过：Skia 渲染（未通过）、HarfBuzz 排版（无法验证）。'],
+        ['Functional verification incomplete: layout=Failed.', '功能校验未完整通过：排版（未通过）。']
     ];
     for (const [inspectionError, expected] of causes) {
         const p = page();
@@ -1581,4 +1582,15 @@ test('every evidence key the relationship classifier reports has a label in both
     for (const block of blocks) {
         assert.deepEqual(keys.filter(key => !block.includes("'" + key + "'")), []);
     }
+});
+
+test('every diagnostic the page translates by its exact text is still worded that way on the server', async () => {
+    const files = ['Analysis/PhysicalFontAnalysisEvidenceSource.cs', 'Inventory/FontFaceInspector.cs'];
+    const server = (await Promise.all(files.map(file => readFile(new URL('../../Jellyfin.Plugin.AssSubsetter/Fonts/' + file, import.meta.url), 'utf8')))).join('\n');
+    const table = source.match(/return \(\{\n([\s\S]*?)\}\)\[value\] \|\| value;/)[1];
+    const messages = [...table.matchAll(/^\s+'([^']+)': '/gm)].map(match => match[1]);
+    assert.ok(messages.length > 5, 'the page still translates diagnostics by text');
+    // The range check builds its message around the field it names.
+    const composed = message => /^The (.+) range lies outside its OpenType table\.$/.exec(message)?.[1];
+    assert.deepEqual(messages.filter(message => !server.includes('"' + (composed(message) ?? message) + '"')), []);
 });

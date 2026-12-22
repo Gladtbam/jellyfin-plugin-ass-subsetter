@@ -12,7 +12,7 @@ using static Jellyfin.Plugin.AssSubsetter.Fonts.Persistence.FontDatabaseRows;
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 
 /// <content>Ordinary request, generation and performance persistence.</content>
-public sealed partial class SqliteFontRepository : IFontDeepEvidenceBatchReader
+public sealed partial class SqliteFontRepository
 {
     /// <summary>Creates an unpublished inventory generation.</summary>
     /// <param name="input">The complete scan input.</param>
@@ -31,53 +31,6 @@ public sealed partial class SqliteFontRepository : IFontDeepEvidenceBatchReader
                 return row.Id;
             },
             cancellationToken);
-
-    /// <summary>Gets the inputs associated with the current publication.</summary>
-    /// <param name="cancellationToken">Cancels the query.</param>
-    /// <returns>The published inputs, or null before initialization.</returns>
-    public async Task<FontAnalysisInputSnapshot?> GetPublishedAnalysisInputAsync(CancellationToken cancellationToken)
-    {
-        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
-        await using var scope = context.ConfigureAwait(false);
-        var json = await context.Set<ScanGenerationRow>()
-            .Where(row => context.Set<SchemaInfoRow>().Any(schema => schema.SingletonId == 1 && schema.PublishedGenerationId == row.Id))
-            .Select(row => row.InputJson).SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
-        return json is null ? null : JsonSerializer.Deserialize<FontAnalysisInputSnapshot>(json);
-    }
-
-    /// <summary>Checks whether a generation has a durably completed duplicate analysis.</summary>
-    /// <param name="generationId">The staged generation to check.</param>
-    /// <param name="cancellationToken">Cancels the query.</param>
-    /// <returns><see langword="true"/> only when a complete analysis batch exists.</returns>
-    /// <exception cref="ArgumentOutOfRangeException"><paramref name="generationId"/> is zero or negative.</exception>
-    public async Task<bool> HasCompleteAnalysisAsync(long generationId, CancellationToken cancellationToken)
-    {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(generationId);
-        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
-        await using var scope = context.ConfigureAwait(false);
-        return await context.Set<AnalysisBatchRow>().AnyAsync(row => row.GenerationId == generationId && row.Status == (int)AnalysisBatchStatus.Complete, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>Loads reusable complete deep evidence for an unchanged physical file.</summary>
-    /// <param name="file">The current generation's file identity and inventory fingerprint.</param>
-    /// <param name="evidenceKey">The parser and native-environment compatibility key.</param>
-    /// <param name="cancellationToken">Cancels the query.</param>
-    /// <returns>The stored payload, or <see langword="null"/> when no compatible evidence exists.</returns>
-    /// <exception cref="ArgumentNullException"><paramref name="file"/> is <see langword="null"/>.</exception>
-    public async Task<string?> LoadReusableDeepEvidenceAsync(FontFileRecord file, string evidenceKey, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(file);
-        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
-        await using var scope = context.ConfigureAwait(false);
-        var modified = file.ModifiedUtc.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
-        var hash = file.Sha256.ToArray();
-        var payload = await context.Set<DeepEvidenceCacheRow>()
-            .Where(row => row.PhysicalIdentity == file.PhysicalIdentity && row.Size == file.Size
-                && row.ModifiedUtc == modified && row.Sha256 == hash && row.EvidenceKey == evidenceKey)
-            .Select(row => row.PayloadGzip)
-            .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
-        return payload is null ? null : DecompressDeepEvidence(payload);
-    }
 
     /// <summary>Loads reusable complete deep evidence for a batch of unchanged physical files in one query.</summary>
     /// <param name="files">The current generation's file identities and inventory fingerprints.</param>
@@ -103,7 +56,6 @@ public sealed partial class SqliteFontRepository : IFontDeepEvidenceBatchReader
             .Select(row => new { row.PhysicalIdentity, row.Size, row.ModifiedUtc, row.Sha256, row.PayloadGzip })
             .ToListAsync(cancellationToken).ConfigureAwait(false);
 
-        // The same match as the single-file query: identity, size, modification time, content hash and key.
         foreach (var file in files)
         {
             var modified = file.ModifiedUtc.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
@@ -111,9 +63,9 @@ public sealed partial class SqliteFontRepository : IFontDeepEvidenceBatchReader
                 && candidate.Size == file.Size
                 && candidate.ModifiedUtc == modified
                 && candidate.Sha256.AsSpan().SequenceEqual(file.Sha256.Span));
-            if (row is not null)
+            if (row is not null && DecompressDeepEvidence(row.PayloadGzip) is { } payload)
             {
-                result[file.Id] = DecompressDeepEvidence(row.PayloadGzip);
+                result[file.Id] = payload;
             }
         }
 
@@ -231,11 +183,9 @@ public sealed partial class SqliteFontRepository : IFontDeepEvidenceBatchReader
     public async Task<OperationRequest?> GetOperationRequestByIdempotencyKeyAsync(string idempotencyKey, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
-        var normalizedKey = idempotencyKey.Trim();
-        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
-        await using var scope = context.ConfigureAwait(false);
-        OperationRequestRow? row = await context.Set<OperationRequestRow>().SingleOrDefaultAsync(row => row.IdempotencyKey == normalizedKey, cancellationToken).ConfigureAwait(false);
-        return row is null ? null : ToOperationRequest(row);
+        var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var connectionScope = connection.ConfigureAwait(false);
+        return await FindOperationByIdempotencyKeyAsync(connection, idempotencyKey.Trim(), cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Persists the lifecycle state of an existing operation request.</summary>

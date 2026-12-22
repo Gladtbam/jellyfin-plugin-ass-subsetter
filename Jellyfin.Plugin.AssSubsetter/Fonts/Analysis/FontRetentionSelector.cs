@@ -57,17 +57,15 @@ public sealed class FontRetentionSelector
         ArgumentNullException.ThrowIfNull(relations);
         ArgumentNullException.ThrowIfNull(policySnapshot);
         var files = ValidateSnapshot(policySnapshot);
-        var filesByFace = files.Values
-            .SelectMany(file => file.Faces.Select(face => new KeyValuePair<long, FontRetentionFile>(face.FaceId, file)))
-            .ToDictionary(pair => pair.Key, pair => pair.Value);
+        var fileIdsByFace = FileIdsByFace(files.Values);
         Dictionary<(long Left, long Right), FontRelationRecord> relationsByPair = relations
             .ToDictionary(relation => (relation.LeftFaceId, relation.RightFaceId));
 
-        var newest = NewestByComponent(files.Values, filesByFace, relations);
+        var automaticNeighbors = Neighbors(files.Keys, fileIdsByFace, relations.Where(IsAutomatic));
+        var newest = NewestByComponent(files, automaticNeighbors);
         var scores = files.Values.ToDictionary(
             file => file.FileId,
             file => ScoreFile(file, newest[file.FileId].Version, newest[file.FileId].Modified));
-        var automaticNeighbors = BuildAutomaticNeighbors(files, filesByFace, relations);
 
         var potential = files.Values.ToDictionary(
             file => file.FileId,
@@ -86,29 +84,32 @@ public sealed class FontRetentionSelector
         var handled = new HashSet<long>();
         var groups = new List<DuplicateGroupPlan>();
         var replacementReasons = new Dictionary<long, long>();
-        foreach (var component in BuildAutomaticComponents(files, automaticNeighbors))
+        foreach (var fileIds in Components(files.Keys, automaticNeighbors))
         {
+            FontRetentionFile[] component = [.. fileIds.Select(fileId => files[fileId]).OrderBy(file => file.NormalizedPath, StringComparer.Ordinal)];
             if (!component.Any(file => file.Faces.Count > 1))
             {
                 continue;
             }
 
             handled.UnionWith(component.Select(file => file.FileId));
-            var componentRetained = OptimizeComponent(component, scores, relationsByPair);
-            if (componentRetained is null)
+            if (OptimizeComponent(component, scores, relationsByPair) is not var (retainedMask, faceReplacements))
             {
                 retained.UnionWith(component.Select(file => file.FileId));
                 continue;
             }
 
-            HashSet<long> componentRetainedSet = [.. componentRetained];
-            HashSet<long> componentQuarantined = [.. component.Select(file => file.FileId).Where(fileId => !componentRetainedSet.Contains(fileId))];
-            retained.UnionWith(componentRetainedSet);
-            quarantined.UnionWith(componentQuarantined);
-            foreach (var target in component.Where(file => componentQuarantined.Contains(file.FileId)))
+            retained.UnionWith(FileIds(component, retainedMask));
+            for (var index = 0; index < component.Length; index++)
             {
-                var combination = FindCombination(target, component, scores, relationsByPair, componentRetainedSet, componentQuarantined)
-                    ?? throw new InvalidOperationException("An optimized removal lost its direct retained Face proof.");
+                if ((retainedMask & (1 << index)) != 0)
+                {
+                    continue;
+                }
+
+                var target = component[index];
+                var combination = FileIds(component, MinimalCover([.. faceReplacements[index].Select(replacements => replacements & retainedMask)], component.Length));
+                quarantined.Add(target.FileId);
                 replacementReasons[target.FileId] = combination[0];
                 groups.Add(new DuplicateGroupPlan(
                     combination[0],
@@ -169,7 +170,11 @@ public sealed class FontRetentionSelector
             throw new InvalidOperationException("A quarantine candidate cannot also be a retained replacement.");
         }
 
-        var runtimePreferred = SelectRuntimePreferred(retained, files, filesByFace, relations, scores, potential);
+        // Runtime lookup prefers the best file of every group of related files that stay.
+        var position = ordered.Select((file, index) => (file.FileId, index)).ToDictionary(pair => pair.FileId, pair => pair.index);
+        var runtimePreferred = Components(retained, Neighbors(retained, fileIdsByFace, relations))
+            .Select(component => component.MinBy(fileId => position[fileId]))
+            .ToHashSet();
         RetentionFileDecision[] retainedDecisions =
         [
             .. retained
@@ -193,65 +198,55 @@ public sealed class FontRetentionSelector
         return new RetentionPlan(retainedDecisions, quarantineDecisions, groups);
     }
 
-    private static Dictionary<long, HashSet<long>> BuildAutomaticNeighbors(
-        Dictionary<long, FontRetentionFile> files,
-        Dictionary<long, FontRetentionFile> filesByFace,
-        IReadOnlyList<FontRelationRecord> relations)
+    private static bool IsAutomatic(FontRelationRecord relation) => FontReplacementRules.IsAutomatic(relation.RelationshipKind, relation.ReplacementDirection);
+
+    private static Dictionary<long, long> FileIdsByFace(IEnumerable<FontRetentionFile> files)
+        => files.SelectMany(file => file.Faces.Select(face => (face.FaceId, file.FileId))).ToDictionary(pair => pair.FaceId, pair => pair.FileId);
+
+    // The given files that a relationship connects directly, by file.
+    private static Dictionary<long, HashSet<long>> Neighbors(
+        IEnumerable<long> fileIds,
+        Dictionary<long, long> fileIdsByFace,
+        IEnumerable<FontRelationRecord> relations)
     {
-        var neighbors = files.Keys.ToDictionary(fileId => fileId, _ => new HashSet<long>());
+        var neighbors = fileIds.ToDictionary(fileId => fileId, _ => new HashSet<long>());
         foreach (var relation in relations)
         {
-            if (!FontReplacementRules.IsAutomatic(relation.RelationshipKind, relation.ReplacementDirection)
-                || !filesByFace.TryGetValue(relation.LeftFaceId, out var left)
-                || !filesByFace.TryGetValue(relation.RightFaceId, out var right)
-                || left.FileId == right.FileId)
+            if (fileIdsByFace.TryGetValue(relation.LeftFaceId, out var left)
+                && fileIdsByFace.TryGetValue(relation.RightFaceId, out var right)
+                && left != right
+                && neighbors.TryGetValue(left, out var ofLeft)
+                && neighbors.TryGetValue(right, out var ofRight))
             {
-                continue;
+                ofLeft.Add(right);
+                ofRight.Add(left);
             }
-
-            neighbors[left.FileId].Add(right.FileId);
-            neighbors[right.FileId].Add(left.FileId);
         }
 
         return neighbors;
     }
 
-    private static List<FontRetentionFile[]> BuildAutomaticComponents(
-        Dictionary<long, FontRetentionFile> files,
-        Dictionary<long, HashSet<long>> neighbors)
+    // The groups of files connected through any number of neighbors, in the order of their lowest file identifier.
+    private static List<List<long>> Components(IEnumerable<long> fileIds, Dictionary<long, HashSet<long>> neighbors)
     {
         var visited = new HashSet<long>();
-        var components = new List<FontRetentionFile[]>();
-        foreach (var start in files.Keys.Order())
+        var components = new List<List<long>>();
+        foreach (var start in fileIds.Order().Where(visited.Add))
         {
-            if (!visited.Add(start))
+            List<long> component = [start];
+            for (var index = 0; index < component.Count; index++)
             {
-                continue;
+                component.AddRange(neighbors[component[index]].Where(visited.Add));
             }
 
-            var component = new List<FontRetentionFile>();
-            var pending = new Queue<long>();
-            pending.Enqueue(start);
-            while (pending.Count > 0)
-            {
-                var fileId = pending.Dequeue();
-                component.Add(files[fileId]);
-                foreach (var neighbor in neighbors[fileId])
-                {
-                    if (visited.Add(neighbor))
-                    {
-                        pending.Enqueue(neighbor);
-                    }
-                }
-            }
-
-            components.Add([.. component.OrderBy(file => file.NormalizedPath, StringComparer.Ordinal)]);
+            components.Add(component);
         }
 
         return components;
     }
 
-    private static long[]? OptimizeComponent(
+    // Chooses the files of a component to keep, as a mask over it, and the best-ranked files that can stand in for each Face.
+    private static (int Retained, int[][] FaceReplacements)? OptimizeComponent(
         FontRetentionFile[] component,
         Dictionary<long, RetentionScore> scores,
         IReadOnlyDictionary<(long Left, long Right), FontRelationRecord> relations)
@@ -352,13 +347,29 @@ public sealed class FontRetentionSelector
             }
         }
 
-        return
-        [
-            .. Enumerable.Range(0, component.Length)
-                .Where(index => (bestRetained & (1 << index)) != 0)
-                .Select(index => component[index].FileId)
-        ];
+        return (bestRetained, faceReplacements);
     }
+
+    // The fewest files that stand in for every Face, given the files that can for each one. Files earlier by path win ties.
+    private static int MinimalCover(int[] faceReplacements, int fileCount)
+    {
+        var usable = faceReplacements.Aggregate(0, (all, replacements) => all | replacements);
+        var best = usable;
+        for (var subset = usable; subset != 0; subset = (subset - 1) & usable)
+        {
+            var difference = BitOperations.PopCount((uint)subset) - BitOperations.PopCount((uint)best);
+            if ((difference < 0 || (difference == 0 && PreferEarlierPaths(subset, best, fileCount)))
+                && Array.TrueForAll(faceReplacements, replacements => (replacements & subset) != 0))
+            {
+                best = subset;
+            }
+        }
+
+        return best;
+    }
+
+    private static long[] FileIds(FontRetentionFile[] component, int mask)
+        => [.. component.Where((_, index) => (mask & (1 << index)) != 0).Select(file => file.FileId)];
 
     private static bool PreferEarlierPaths(int candidate, int current, int fileCount)
     {
@@ -372,154 +383,6 @@ public sealed class FontRetentionSelector
         }
 
         return false;
-    }
-
-    private static long[]? FindCombination(
-        FontRetentionFile target,
-        IReadOnlyList<FontRetentionFile> files,
-        Dictionary<long, RetentionScore> scores,
-        IReadOnlyDictionary<(long Left, long Right), FontRelationRecord> relations,
-        HashSet<long> retained,
-        HashSet<long> quarantined)
-    {
-        // Exact search is intentionally bounded. Oversized proof graphs remain report-only.
-        if (target.Faces.Count > 63)
-        {
-            return null;
-        }
-
-        var candidates = new Dictionary<long, ulong>();
-        for (var faceIndex = 0; faceIndex < target.Faces.Count; faceIndex++)
-        {
-            var targetFace = target.Faces[faceIndex];
-            var targetRank = Rank(scores[target.FileId], target.DirectoryPolicy);
-            FontRetentionFile[] eligible =
-            [
-                .. files.Where(file => file.FileId != target.FileId
-                                       && !quarantined.Contains(file.FileId)
-                                       && Rank(scores[file.FileId], file.DirectoryPolicy).CompareTo(targetRank) >= 0
-                                       && file.Faces.Any(face => string.Equals(face.Technology, targetFace.Technology, StringComparison.Ordinal)
-                                                                 && CanReplaceFace(face.FaceId, targetFace.FaceId, relations)))
-            ];
-            if (eligible.Length == 0)
-            {
-                return null;
-            }
-
-            var bestRank = eligible.Max(file => Rank(scores[file.FileId], file.DirectoryPolicy));
-            foreach (var file in eligible.Where(file => Rank(scores[file.FileId], file.DirectoryPolicy) == bestRank))
-            {
-                candidates[file.FileId] = candidates.GetValueOrDefault(file.FileId) | (1UL << faceIndex);
-            }
-        }
-
-        if (candidates.Count > 32)
-        {
-            return null;
-        }
-
-        var filesById = files.ToDictionary(file => file.FileId);
-        (long FileId, long Size, string Path, ulong Coverage)[] options =
-        [
-            .. candidates
-                .Select(pair => (FileId: pair.Key, Size: retained.Contains(pair.Key) ? 0 : filesById[pair.Key].Size, Path: filesById[pair.Key].NormalizedPath, Coverage: pair.Value))
-                .OrderBy(option => option.Path, StringComparer.Ordinal)
-        ];
-        // Stable sorting keeps path order for equal costs. Each candidate bit uses this sorted position.
-        int[] optionOrder = [.. Enumerable.Range(0, options.Length).OrderBy(index => options[index].Size)];
-        var optionsByFace = new (ulong FaceMask, uint CandidateMask)[target.Faces.Count];
-        for (var faceIndex = 0; faceIndex < optionsByFace.Length; faceIndex++)
-        {
-            var faceMask = 1UL << faceIndex;
-            uint candidateMask = 0;
-            for (var rank = 0; rank < optionOrder.Length; rank++)
-            {
-                if ((options[optionOrder[rank]].Coverage & faceMask) != 0)
-                {
-                    candidateMask |= 1U << rank;
-                }
-            }
-
-            optionsByFace[faceIndex] = (faceMask, candidateMask);
-        }
-
-        Array.Sort(optionsByFace, static (left, right) =>
-        {
-            var comparison = BitOperations.PopCount(left.CandidateMask).CompareTo(BitOperations.PopCount(right.CandidateMask));
-            return comparison == 0 ? left.FaceMask.CompareTo(right.FaceMask) : comparison;
-        });
-
-        var allFaces = (1UL << target.Faces.Count) - 1;
-        var bestBytes = target.Size;
-        int[]? best = null;
-        var selected = new List<int>();
-        var visited = 0;
-        var exhausted = false;
-
-        void Search(ulong covered, long bytes)
-        {
-            if (++visited > 1_000_000)
-            {
-                exhausted = true;
-                return;
-            }
-
-            if (covered == allFaces)
-            {
-                int[] current = [.. selected.Order()];
-                if (bytes < bestBytes
-                    || (bytes == bestBytes && (best is null || current.Length < best.Length
-                        || (current.Length == best.Length && ComparePaths(current, best) < 0))))
-                {
-                    bestBytes = bytes;
-                    best = current;
-                }
-
-                return;
-            }
-
-            var face = 0;
-            while ((covered & optionsByFace[face].FaceMask) != 0)
-            {
-                face++;
-            }
-
-            var remainingCandidates = optionsByFace[face].CandidateMask;
-            while (remainingCandidates != 0)
-            {
-                var index = optionOrder[BitOperations.TrailingZeroCount(remainingCandidates)];
-                remainingCandidates &= remainingCandidates - 1;
-                if (options[index].Size > bestBytes - bytes)
-                {
-                    continue;
-                }
-
-                selected.Add(index);
-                Search(covered | options[index].Coverage, bytes + options[index].Size);
-                selected.RemoveAt(selected.Count - 1);
-                if (exhausted)
-                {
-                    return;
-                }
-            }
-        }
-
-        int ComparePaths(IReadOnlyList<int> left, IReadOnlyList<int> right)
-        {
-            for (var index = 0; index < left.Count; index++)
-            {
-                var comparison = StringComparer.Ordinal.Compare(options[left[index]].Path, options[right[index]].Path);
-                if (comparison != 0)
-                {
-                    return comparison;
-                }
-            }
-
-            return 0;
-        }
-
-        Search(0, 0);
-        return exhausted || best is null ? null : [.. best.Select(index => options[index].FileId)];
     }
 
     private static Dictionary<long, FontRetentionFile> ValidateSnapshot(DirectoryPolicySnapshot snapshot)
@@ -588,10 +451,8 @@ public sealed class FontRetentionSelector
     internal static IReadOnlyDictionary<long, RetentionScore> ScoreFaces(DirectoryPolicySnapshot snapshot, IReadOnlyList<FontRelationRecord> relations)
     {
         var files = ValidateSnapshot(snapshot);
-        var filesByFace = files.Values
-            .SelectMany(file => file.Faces.Select(face => new KeyValuePair<long, FontRetentionFile>(face.FaceId, file)))
-            .ToDictionary(pair => pair.Key, pair => pair.Value);
-        var newest = NewestByComponent(files.Values, filesByFace, relations);
+        var fileIdsByFace = FileIdsByFace(files.Values);
+        var newest = NewestByComponent(files, Neighbors(files.Keys, fileIdsByFace, relations.Where(IsAutomatic)));
         var scores = new Dictionary<long, RetentionScore>();
         foreach (var file in snapshot.Files)
         {
@@ -613,64 +474,22 @@ public sealed class FontRetentionSelector
     }
 
     /// <summary>
-    /// The newest version and modification time within each duplicate group: the files connected by automatic
-    /// relationships, as <see cref="BuildAutomaticComponents"/> groups them. A file's bonuses then depend only on the
-    /// copies it competes with, not on unrelated fonts elsewhere in the library, so they are the same from run to run
-    /// while the group is unchanged.
+    /// The newest version and modification time within each duplicate group, the files connected by automatic
+    /// relationships. A file's bonuses then depend only on the copies it competes with, not on unrelated fonts elsewhere
+    /// in the library, so they are the same from run to run while the group is unchanged.
     /// </summary>
     private static Dictionary<long, (decimal? Version, DateTimeOffset Modified)> NewestByComponent(
-        IEnumerable<FontRetentionFile> files,
-        Dictionary<long, FontRetentionFile> filesByFace,
-        IReadOnlyList<FontRelationRecord> relations)
+        Dictionary<long, FontRetentionFile> files,
+        Dictionary<long, HashSet<long>> automaticNeighbors)
     {
-        var parents = new Dictionary<long, long>();
-        long Find(long fileId)
-        {
-            var root = fileId;
-            while (parents.TryGetValue(root, out var parent) && parent != root)
-            {
-                root = parent;
-            }
-
-            while (fileId != root)
-            {
-                var next = parents[fileId];
-                parents[fileId] = root;
-                fileId = next;
-            }
-
-            return root;
-        }
-
-        FontRetentionFile[] all = [.. files];
-        foreach (var file in all)
-        {
-            parents[file.FileId] = file.FileId;
-        }
-
-        foreach (var relation in relations)
-        {
-            if (FontReplacementRules.IsAutomatic(relation.RelationshipKind, relation.ReplacementDirection)
-                && filesByFace.TryGetValue(relation.LeftFaceId, out var left)
-                && filesByFace.TryGetValue(relation.RightFaceId, out var right))
-            {
-                var leftRoot = Find(left.FileId);
-                var rightRoot = Find(right.FileId);
-                if (leftRoot != rightRoot)
-                {
-                    parents[Math.Max(leftRoot, rightRoot)] = Math.Min(leftRoot, rightRoot);
-                }
-            }
-        }
-
         var newest = new Dictionary<long, (decimal? Version, DateTimeOffset Modified)>();
-        foreach (var component in all.GroupBy(file => Find(file.FileId)))
+        foreach (var component in Components(files.Keys, automaticNeighbors))
         {
-            var version = component.SelectMany(file => file.Faces).Select(face => face.Quality.Version).Where(value => value.HasValue).Max();
-            var modified = component.Max(file => file.ModifiedUtc);
-            foreach (var file in component)
+            var version = component.SelectMany(fileId => files[fileId].Faces).Max(face => face.Quality.Version);
+            var modified = component.Max(fileId => files[fileId].ModifiedUtc);
+            foreach (var fileId in component)
             {
-                newest[file.FileId] = (version, modified);
+                newest[fileId] = (version, modified);
             }
         }
 
@@ -730,7 +549,6 @@ public sealed class FontRetentionSelector
         return !file.DirectoryPolicy.HasFlag(FontDirectoryPolicy.Protected)
             && file.LinkKind == FontLinkKind.None
             && file.Health == FontFileHealth.Healthy
-            && !file.IsInUseWithoutLease
             && file.Faces.All(face => face.IsClassifiable);
     }
 
@@ -746,12 +564,7 @@ public sealed class FontRetentionSelector
             return RetentionReason.LinkedPath;
         }
 
-        if (file.Health != FontFileHealth.Healthy || file.Faces.Any(face => !face.IsClassifiable))
-        {
-            return RetentionReason.IncompleteEvidence;
-        }
-
-        return file.IsInUseWithoutLease ? RetentionReason.NoMaintenanceLease : null;
+        return file.Health != FontFileHealth.Healthy || file.Faces.Any(face => !face.IsClassifiable) ? RetentionReason.IncompleteEvidence : null;
     }
 
     private static bool CanReplaceFile(
@@ -769,78 +582,9 @@ public sealed class FontRetentionSelector
         long targetFaceId,
         IReadOnlyDictionary<(long Left, long Right), FontRelationRecord> relations)
     {
-        var left = Math.Min(candidateFaceId, targetFaceId);
-        var right = Math.Max(candidateFaceId, targetFaceId);
-        if (!relations.TryGetValue((left, right), out var relation)
-            || !FontReplacementRules.IsAutomatic(relation.RelationshipKind, relation.ReplacementDirection))
-        {
-            return false;
-        }
-
-        return relation.ReplacementDirection == FontReplacementDirection.Both
-            || (candidateFaceId == left && relation.ReplacementDirection == FontReplacementDirection.LeftReplacesRight)
-            || (candidateFaceId == right && relation.ReplacementDirection == FontReplacementDirection.RightReplacesLeft);
-    }
-
-    private static HashSet<long> SelectRuntimePreferred(
-        HashSet<long> retained,
-        Dictionary<long, FontRetentionFile> files,
-        Dictionary<long, FontRetentionFile> filesByFace,
-        IReadOnlyList<FontRelationRecord> relations,
-        Dictionary<long, RetentionScore> scores,
-        Dictionary<long, (long Bytes, int Count)> potential)
-    {
-        var adjacency = retained.ToDictionary(fileId => fileId, _ => new HashSet<long>());
-        foreach (var relation in relations)
-        {
-            if (!filesByFace.TryGetValue(relation.LeftFaceId, out var left)
-                || !filesByFace.TryGetValue(relation.RightFaceId, out var right)
-                || left.FileId == right.FileId
-                || !retained.Contains(left.FileId)
-                || !retained.Contains(right.FileId))
-            {
-                continue;
-            }
-
-            adjacency[left.FileId].Add(right.FileId);
-            adjacency[right.FileId].Add(left.FileId);
-        }
-
-        var preferred = new HashSet<long>();
-        var visited = new HashSet<long>();
-        foreach (var start in retained.Order())
-        {
-            if (!visited.Add(start))
-            {
-                continue;
-            }
-
-            var component = new List<long>();
-            var queue = new Queue<long>();
-            queue.Enqueue(start);
-            while (queue.Count > 0)
-            {
-                var current = queue.Dequeue();
-                component.Add(current);
-                foreach (var neighbor in adjacency[current])
-                {
-                    if (visited.Add(neighbor))
-                    {
-                        queue.Enqueue(neighbor);
-                    }
-                }
-            }
-
-            var selected = component
-                .OrderByDescending(fileId => Rank(scores[fileId], files[fileId].DirectoryPolicy))
-                .ThenByDescending(fileId => potential[fileId].Bytes)
-                .ThenByDescending(fileId => potential[fileId].Count)
-                .ThenBy(fileId => files[fileId].NormalizedPath, StringComparer.Ordinal)
-                .First();
-            preferred.Add(selected);
-        }
-
-        return preferred;
+        return relations.TryGetValue((Math.Min(candidateFaceId, targetFaceId), Math.Max(candidateFaceId, targetFaceId)), out var relation)
+            && IsAutomatic(relation)
+            && FontReplacementRules.Replaces(relation.ReplacementDirection, candidateFaceId, targetFaceId);
     }
 
     private static RetentionFileDecision Decision(

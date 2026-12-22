@@ -22,20 +22,20 @@ public static partial class HarfBuzzSubsetNative
     private const int DropTableTagSet = 3;
     private const int LayoutFeatureTagSet = 6;
 
-    private static readonly uint _cmapTag = Tag("cmap");
-    private static readonly uint _kernTag = Tag("kern");
-    private static readonly uint _gposTag = Tag("GPOS");
-    private static readonly uint _cff2Tag = Tag("CFF2");
-    private static readonly uint _fvarTag = Tag("fvar");
-    private static readonly uint _wghtTag = Tag("wght");
-    private static readonly uint _os2Tag = Tag("OS/2");
-    private static readonly uint _headTag = Tag("head");
+    private static readonly uint _cmapTag = OpenTypeTag.FromString("cmap");
+    private static readonly uint _kernTag = OpenTypeTag.FromString("kern");
+    private static readonly uint _gposTag = OpenTypeTag.FromString("GPOS");
+    private static readonly uint _cff2Tag = OpenTypeTag.FromString("CFF2");
+    private static readonly uint _fvarTag = OpenTypeTag.FromString("fvar");
+    private static readonly uint _wghtTag = OpenTypeTag.FromString("wght");
+    private static readonly uint _os2Tag = OpenTypeTag.FromString("OS/2");
+    private static readonly uint _headTag = OpenTypeTag.FromString("head");
 
     // libass turns these on for vertical ('@') fonts and ligatures; hb-subset's default layout feature set lacks vkna,
     // so Japanese kana would lose their vertical forms. Every other feature libass or HarfBuzz's default shaping
     // enables (vert, kern, liga, clig, ccmp, locl, calt, rlig, mark, mkmk, the script shapers' features) is already in
     // the default set of HarfBuzz 8.3.
-    private static readonly uint[] _additionalLayoutFeatures = [Tag("vkna")];
+    private static readonly uint[] _additionalLayoutFeatures = [OpenTypeTag.FromString("vkna")];
 
     [LibraryImport(LibName, EntryPoint = "hb_version_string")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -397,7 +397,6 @@ public static partial class HarfBuzzSubsetNative
             return;
         }
 
-        var head = -1;
         for (var table = 0; table < tableCount; table++)
         {
             var record = font.AsSpan(12 + (table * 16), 16);
@@ -429,52 +428,10 @@ public static partial class HarfBuzzSubsetNative
                 var macStyle = BinaryPrimitives.ReadUInt16BigEndian(font.AsSpan((int)offset + 44, 2));
                 macStyle = (ushort)(style.IsItalic ? macStyle | 0x0002 : macStyle & ~0x0002);
                 BinaryPrimitives.WriteUInt16BigEndian(font.AsSpan((int)offset + 44, 2), macStyle);
-                head = (int)offset;
             }
         }
 
-        UpdateChecksums(font, tableCount, head);
-    }
-
-    // Table checksums and head.checkSumAdjustment are defined over the final bytes, and Windows checks them for some fonts.
-    private static void UpdateChecksums(byte[] font, int tableCount, int head)
-    {
-        if (head >= 0)
-        {
-            BinaryPrimitives.WriteUInt32BigEndian(font.AsSpan(head + 8, 4), 0);
-        }
-
-        for (var table = 0; table < tableCount; table++)
-        {
-            var record = font.AsSpan(12 + (table * 16), 16);
-            var offset = (int)BinaryPrimitives.ReadUInt32BigEndian(record.Slice(8, 4));
-            var length = (int)BinaryPrimitives.ReadUInt32BigEndian(record.Slice(12, 4));
-            BinaryPrimitives.WriteUInt32BigEndian(record.Slice(4, 4), Checksum(font.AsSpan(offset, Math.Min((length + 3) & ~3, font.Length - offset))));
-        }
-
-        if (head >= 0)
-        {
-            BinaryPrimitives.WriteUInt32BigEndian(font.AsSpan(head + 8, 4), unchecked(0xB1B0AFBA - Checksum(font)));
-        }
-    }
-
-    private static uint Checksum(ReadOnlySpan<byte> data)
-    {
-        uint sum = 0;
-        var index = 0;
-        for (; index + 4 <= data.Length; index += 4)
-        {
-            sum = unchecked(sum + BinaryPrimitives.ReadUInt32BigEndian(data.Slice(index, 4)));
-        }
-
-        // A table that does not end on a 4-byte boundary is summed as if padded with zeros.
-        uint last = 0;
-        for (var shift = 24; index < data.Length; index++, shift -= 8)
-        {
-            last |= (uint)data[index] << shift;
-        }
-
-        return unchecked(sum + last);
+        SfntChecksum.Update(font);
     }
 
     private static float ReadFixed(ReadOnlySpan<byte> data) => BinaryPrimitives.ReadInt32BigEndian(data) / 65536f;
@@ -482,7 +439,7 @@ public static partial class HarfBuzzSubsetNative
     private static SubsetPlan Plan(nint face, uint[] codepoints, HarfBuzzSubsetOptions options)
     {
         // A symbol cmap whose first character cannot be read is addressed as the usual U+F000 page.
-        var symbol = ReadTable(face, _cmapTag, static cmap => IsSymbolEncoded(cmap) ? FontFaceInspector.ReadSymbolOffset(cmap) ?? 0xF000U : (uint?)null);
+        var symbol = ReadTable(face, _cmapTag, static cmap => FontFaceInspector.SymbolSubtable(cmap) is null ? (uint?)null : FontFaceInspector.ReadSymbolOffset(cmap) ?? 0xF000U);
 
         // HarfBuzz 8.3 keeps the CFF2 charstrings' blends while dropping fvar when asked to instance them, so the
         // result would draw the default outlines under the pinned weight. libass draws that default instance anyway.
@@ -519,6 +476,11 @@ public static partial class HarfBuzzSubsetNative
             foreach (var codepoint in codepoints)
             {
                 HbSetAdd(unicodeSet, codepoint);
+                if (codepoint == 0xA0)
+                {
+                    // Older libass releases, such as 0.17.1, look a no-break space (\h) up as a space.
+                    HbSetAdd(unicodeSet, ' ');
+                }
 
                 // libass looks a symbol-font character up as GDI does: the low byte, added to the page the cmap starts on.
                 if (plan.SymbolOffset is { } offset)
@@ -564,7 +526,7 @@ public static partial class HarfBuzzSubsetNative
             {
                 if (HbSubsetInputPinAxisLocation(input, face, location.Key, location.Value) == 0)
                 {
-                    logger.LogWarning("[AssSubsetter] The variable font has no {Axis} axis to pin; embedding its default instance.", TagToString(location.Key));
+                    logger.LogWarning("[AssSubsetter] The variable font has no {Axis} axis to pin; embedding its default instance.", OpenTypeTag.ToString(location.Key));
                     return null;
                 }
             }
@@ -628,34 +590,6 @@ public static partial class HarfBuzzSubsetNative
         {
             HbBlobDestroy(blob);
         }
-    }
-
-    /// <summary>Whether the cmap maps characters only through a Windows symbol (3,0) subtable.</summary>
-    /// <param name="cmap">The cmap table.</param>
-    /// <returns>Whether hb-subset would drop every mapping of the font.</returns>
-    internal static bool IsSymbolEncoded(ReadOnlySpan<byte> cmap)
-    {
-        if (cmap.Length < 4)
-        {
-            return false;
-        }
-
-        var count = BinaryPrimitives.ReadUInt16BigEndian(cmap.Slice(2, 2));
-        var symbol = false;
-        for (var index = 0; index < count && 4 + ((index + 1) * 8) <= cmap.Length; index++)
-        {
-            var platform = BinaryPrimitives.ReadUInt16BigEndian(cmap.Slice(4 + (index * 8), 2));
-            var encoding = BinaryPrimitives.ReadUInt16BigEndian(cmap.Slice(6 + (index * 8), 2));
-            if (platform == 0 || (platform == 3 && encoding is 1 or 10))
-            {
-                // A Unicode subtable is kept by hb-subset and is what libass selects first.
-                return false;
-            }
-
-            symbol |= platform == 3 && encoding == 0;
-        }
-
-        return symbol;
     }
 
     /// <summary>
@@ -769,16 +703,6 @@ public static partial class HarfBuzzSubsetNative
 
         return false;
     }
-
-    private static uint Tag(string tag) => ((uint)tag[0] << 24) | ((uint)tag[1] << 16) | ((uint)tag[2] << 8) | tag[3];
-
-    private static string TagToString(uint tag) => string.Create(4, tag, static (span, value) =>
-    {
-        for (var index = 0; index < 4; index++)
-        {
-            span[index] = (char)((value >> (24 - (index * 8))) & 0xFF);
-        }
-    });
 
     private sealed record SubsetPlan(uint? SymbolOffset, bool KeepKerning, IReadOnlyList<KeyValuePair<uint, float>> AxisLocations, bool KeepHinting);
 }

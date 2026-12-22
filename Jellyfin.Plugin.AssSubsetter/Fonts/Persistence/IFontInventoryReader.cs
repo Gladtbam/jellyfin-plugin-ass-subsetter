@@ -10,11 +10,6 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 /// <summary>Reads staged and published inventory snapshots and their analysis inputs.</summary>
 public interface IFontInventoryReader
 {
-    /// <summary>Gets the inputs associated with the current publication.</summary>
-    /// <param name="cancellationToken">Cancels the query.</param>
-    /// <returns>The published inputs, or null before initialization.</returns>
-    Task<FontAnalysisInputSnapshot?> GetPublishedAnalysisInputAsync(CancellationToken cancellationToken);
-
     /// <summary>Gets the published inventory generation when it holds at least one physical file.</summary>
     /// <param name="cancellationToken">Cancels the query.</param>
     /// <returns>The published generation identifier, or null when nothing is published or the published generation is empty.</returns>

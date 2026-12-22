@@ -181,6 +181,16 @@ public sealed class PhysicalQuarantineFileSystem : IQuarantineFileSystem
         await using var destinationScope = destination.ConfigureAwait(false);
         await source.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
         await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            // A font restored from this copy then keeps its modification time, as one moved on the same volume does.
+            File.SetLastWriteTimeUtc(destination.SafeFileHandle, File.GetLastWriteTimeUtc(source.SafeFileHandle));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // Some network and FUSE mounts refuse it; the content alone is verified.
+        }
+
         RandomAccess.FlushToDisk(destination.SafeFileHandle);
 
         // Flushed to disk, the copy's pages are clean, so both files leave the page cache, as a scan's reads do.
@@ -287,7 +297,7 @@ public sealed class PhysicalQuarantineFileSystem : IQuarantineFileSystem
     {
         var fullPath = Path.GetFullPath(path);
         return DriveInfo.GetDrives()
-            .Where(drive => fullPath.StartsWith(drive.RootDirectory.FullName, FontPathComparison.Comparison))
+            .Where(drive => FontPathComparison.IsWithin(fullPath, drive.RootDirectory.FullName))
             .OrderByDescending(drive => drive.RootDirectory.FullName.Length)
             .FirstOrDefault()
             ?? throw new IOException($"No mounted drive contains path '{fullPath}'.");

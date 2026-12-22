@@ -46,9 +46,9 @@ public class MksMuxer
     ///     Packages an ASS subset artifact into an MKS file.
     /// </summary>
     /// <param name="artifact">Rewritten ASS and font attachments.</param>
-    /// <param name="outputPath">Final cache output path.</param>
+    /// <param name="outputPath">The MKS file to write. A failed or cancelled call can leave it incomplete, so the caller publishes it.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns><see langword="true" /> when a non-empty MKS was atomically promoted.</returns>
+    /// <returns><see langword="true" /> when a non-empty MKS was written.</returns>
     public virtual async Task<bool> MuxAsync(SubsetArtifact artifact, string outputPath, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(artifact);
@@ -60,13 +60,7 @@ public class MksMuxer
             return false;
         }
 
-        var fullOutputPath = Path.GetFullPath(outputPath);
-        var outputDirectory = Path.GetDirectoryName(fullOutputPath) ?? throw new InvalidOperationException("MKS output path has no parent directory.");
-        Directory.CreateDirectory(outputDirectory);
-
-        var operationId = Guid.NewGuid().ToString("N");
-        var workspacePath = Path.Join(outputDirectory, $".mks-{operationId}");
-        var partialPath = Path.Join(outputDirectory, $"{Path.GetFileName(fullOutputPath)}.{operationId}.partial.mks");
+        var workspacePath = Path.Join(Path.GetDirectoryName(Path.GetFullPath(outputPath)), $".mks-{Guid.NewGuid():N}");
 
         try
         {
@@ -94,7 +88,7 @@ public class MksMuxer
                 fontPaths.Add(fontPath);
             }
 
-            var arguments = BuildArguments(assPath, fontPaths, artifact.Fonts, partialPath);
+            var arguments = BuildArguments(assPath, fontPaths, artifact.Fonts, outputPath);
             var startInfo = new ProcessStartInfo(ffmpegPath)
             {
                 UseShellExecute = false,
@@ -115,13 +109,12 @@ public class MksMuxer
                 return false;
             }
 
-            if (!File.Exists(partialPath) || new FileInfo(partialPath).Length == 0)
+            if (new FileInfo(outputPath) is not { Exists: true, Length: > 0 })
             {
                 _logger.LogWarning("[AssSubsetter] FFmpeg did not produce a non-empty MKS output.");
                 return false;
             }
 
-            File.Move(partialPath, fullOutputPath, true);
             return true;
         }
         catch (OperationCanceledException)
@@ -129,24 +122,13 @@ public class MksMuxer
             _logger.LogInformation("[AssSubsetter] MKS generation was cancelled.");
             return false;
         }
-        catch (IOException ex)
-        {
-            _logger.LogError(ex, "[AssSubsetter] IO error while generating MKS.");
-            return false;
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            _logger.LogError(ex, "[AssSubsetter] Permission error while generating MKS.");
-            return false;
-        }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "[AssSubsetter] Unexpected error while generating MKS.");
+            _logger.LogError(ex, "[AssSubsetter] Could not generate MKS.");
             return false;
         }
         finally
         {
-            TryDeleteFile(partialPath);
             TryDeleteDirectory(workspacePath);
         }
     }
@@ -224,7 +206,8 @@ public class MksMuxer
         var stderr = await stderrTask.ConfigureAwait(false);
         if (process.ExitCode != 0 && stderr.Length > 0)
         {
-            var boundedStderr = stderr.Length <= MaximumLoggedStderrLength ? stderr : stderr[..MaximumLoggedStderrLength];
+            // The banner and every attachment come first; what went wrong is at the end.
+            var boundedStderr = stderr.Length <= MaximumLoggedStderrLength ? stderr : stderr[^MaximumLoggedStderrLength..];
             _logger.LogWarning("[AssSubsetter] FFmpeg stderr: {Stderr}", boundedStderr);
         }
 
@@ -258,22 +241,6 @@ public class MksMuxer
         }
     }
 
-    private void TryDeleteFile(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // The cache quota does not count it, so say so; the next server start removes it.
-            _logger.LogWarning(ex, "[AssSubsetter] Could not delete temporary MKS file {Path}.", path);
-        }
-    }
-
     private void TryDeleteDirectory(string path)
     {
         try
@@ -285,6 +252,7 @@ public class MksMuxer
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            // The cache quota does not count it, so say so; the next server start removes it.
             _logger.LogWarning(ex, "[AssSubsetter] Could not delete temporary MKS workspace {Path}.", path);
         }
     }

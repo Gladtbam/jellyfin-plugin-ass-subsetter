@@ -94,9 +94,7 @@ internal sealed class FontRenameDirectoryJournal
         var rollback = manifest.Batch.Kind == FontOperationKind.RollbackNames;
         foreach (var intent in manifest.Directories.Where(record => record.Action == RenameDirectoryAction.Create && record.Status == RenameDirectoryStatus.Planned).ToArray())
         {
-            var needed = manifest.Batch.RenameItems.Any(item => ((!cancelled && item.Status == RenameItemStatus.Pending) || item.Status is RenameItemStatus.Moving or RenameItemStatus.Temporary or RenameItemStatus.RollingBack)
-                && FontPathComparison.IsWithin(rollback ? item.OldPath : item.NewPath, intent.Path));
-            if (!needed)
+            if (!Needed(intent.Path))
             {
                 manifest = Put(manifest, intent with { Status = RenameDirectoryStatus.Retained, Error = "directory-create-unused" });
                 await _persist(manifest).ConfigureAwait(false);
@@ -105,15 +103,17 @@ internal sealed class FontRenameDirectoryJournal
 
         foreach (var created in manifest.Directories.Where(record => record.Action == RenameDirectoryAction.Create && record.CreatedByBatch == true).OrderByDescending(record => record.Path.Length).ToArray())
         {
-            var needed = manifest.Batch.RenameItems.Any(item => ((!cancelled && item.Status == RenameItemStatus.Pending) || item.Status is RenameItemStatus.Moving or RenameItemStatus.Temporary or RenameItemStatus.RollingBack)
-                && FontPathComparison.IsWithin(rollback ? item.OldPath : item.NewPath, created.Path));
-            if (!needed)
+            if (!Needed(created.Path))
             {
                 manifest = await RemoveAsync(manifest, created.Path, created.SourceRoot).ConfigureAwait(false);
             }
         }
 
         return manifest;
+
+        bool Needed(string directory) => manifest.Batch.RenameItems.Any(item =>
+            ((!cancelled && item.Status == RenameItemStatus.Pending) || item.Status is RenameItemStatus.Moving or RenameItemStatus.Temporary or RenameItemStatus.RollingBack)
+            && FontPathComparison.IsWithin(rollback ? item.OldPath : item.NewPath, directory));
     }
 
     internal async Task<RenameManifest> ReplayCleanupAsync(RenameManifest manifest)
@@ -161,9 +161,11 @@ internal sealed class FontRenameDirectoryJournal
     private static RenameDirectoryRecord? Find(RenameManifest manifest, string path, RenameDirectoryAction action)
         => manifest.Directories.FirstOrDefault(record => record.Action == action && FontPathComparison.Comparer.Equals(record.Path, path));
 
-    private static RenameManifest Put(RenameManifest manifest, RenameDirectoryRecord record)
+    /// <summary>Replaces the record of the same action and path in place, or adds it at the end.</summary>
+    /// <param name="records">The journal's records in order.</param>
+    /// <param name="record">The record to store.</param>
+    internal static void Put(List<RenameDirectoryRecord> records, RenameDirectoryRecord record)
     {
-        var records = manifest.Directories.ToList();
         var index = records.FindIndex(item => item.Action == record.Action && FontPathComparison.Comparer.Equals(item.Path, record.Path));
         if (index < 0)
         {
@@ -173,7 +175,12 @@ internal sealed class FontRenameDirectoryJournal
         {
             records[index] = record;
         }
+    }
 
+    private static RenameManifest Put(RenameManifest manifest, RenameDirectoryRecord record)
+    {
+        var records = manifest.Directories.ToList();
+        Put(records, record);
         return manifest with { Directories = records };
     }
 }

@@ -22,4 +22,13 @@ internal static class FontReplacementRules
         FontRelationshipKind.SmallGlyphDifference => direction != FontReplacementDirection.None,
         _ => false
     };
+
+    /// <summary>Whether one Face of a related pair can replace the other.</summary>
+    /// <param name="direction">The direction the relationship records, whose left Face has the lower identifier.</param>
+    /// <param name="replacementFaceId">The Face that stays.</param>
+    /// <param name="replacedFaceId">The Face that goes.</param>
+    /// <returns>Whether the direction lets the first Face replace the second.</returns>
+    internal static bool Replaces(FontReplacementDirection direction, long replacementFaceId, long replacedFaceId)
+        => direction == FontReplacementDirection.Both
+            || direction == (replacementFaceId < replacedFaceId ? FontReplacementDirection.LeftReplacesRight : FontReplacementDirection.RightReplacesLeft);
 }

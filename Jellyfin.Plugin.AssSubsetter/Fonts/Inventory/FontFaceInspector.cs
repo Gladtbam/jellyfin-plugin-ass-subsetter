@@ -26,7 +26,7 @@ public static class FontFaceInspector
     public const string Cff2Technology = "OpenType CFF2";
 
     /// <summary>The <see cref="InspectionVersion"/> on every platform but macOS, which adds one to it.</summary>
-    internal const int BaseInspectionVersion = 8;
+    internal const int BaseInspectionVersion = 9;
 
     /// <summary>
     /// Gets the version of the evidence this inspector extracts. Inventory records written by an earlier version are
@@ -44,7 +44,10 @@ public static class FontFaceInspector
     /// characters only through a Windows legacy CJK cmap, which it now reads by the cmap's code page. Version 6, 7 on
     /// macOS, refused a cmap format 4 subtable that looks glyph IDs up past its declared length, within the cmap table,
     /// where FreeType reads them. Version 7, 8 on macOS, refused a Mac font suitcase, which the inventory now reads
-    /// through its sfnt resources, whatever the file's extension.
+    /// through its sfnt resources, whatever the file's extension. Version 8, 9 on macOS, recorded a weight class below 10
+    /// as it is written and every Face without an OS/2 table as upright and regular, which are now read as libass reads
+    /// them; preferred a platform 0 cmap to the Windows symbol cmap that libass draws from; and refused a Face for one
+    /// name record whose value lies outside the table.
     /// </remarks>
     public static int InspectionVersion { get; } = OperatingSystem.IsMacOS() ? BaseInspectionVersion + 1 : BaseInspectionVersion;
 
@@ -52,12 +55,6 @@ public static class FontFaceInspector
     /// <param name="face">The bounds-checked Face table directory.</param>
     /// <returns>A classifiable result, or a refusal result with the failed proof.</returns>
     public static InspectedFontFace Inspect(OpenTypeFace face) => Inspect(face, inventoryOnly: false);
-
-    /// <summary>Extracts deterministic evidence and independently verifies that Skia can open the same Face from the file's bytes.</summary>
-    /// <param name="data">The whole font file, shared by every Face of a collection.</param>
-    /// <param name="face">The bounds-checked Face table directory parsed from the same bytes.</param>
-    /// <returns>A classifiable result only when both direct parsing and Skia validation succeed.</returns>
-    public static InspectedFontFace Inspect(SKData data, OpenTypeFace face) => VerifyWithSkia(Inspect(face, inventoryOnly: false), data, face);
 
     /// <summary>
     /// Extracts only what the inventory stores, and verifies that Skia can open the Face. The classification, coverage,
@@ -68,11 +65,10 @@ public static class FontFaceInspector
     /// <param name="data">The whole font file, shared by every Face of a collection.</param>
     /// <param name="face">The bounds-checked Face table directory parsed from the same bytes.</param>
     /// <returns>A classifiable result only when both direct parsing and Skia validation succeed.</returns>
-    internal static InspectedFontFace InspectForInventory(SKData data, OpenTypeFace face) => VerifyWithSkia(Inspect(face, inventoryOnly: true), data, face);
-
-    private static InspectedFontFace VerifyWithSkia(InspectedFontFace inspected, SKData data, OpenTypeFace face)
+    internal static InspectedFontFace InspectForInventory(SKData data, OpenTypeFace face)
     {
         ArgumentNullException.ThrowIfNull(data);
+        var inspected = Inspect(face, inventoryOnly: true);
         if (!inspected.IsClassifiable)
         {
             return inspected;
@@ -148,34 +144,13 @@ public static class FontFaceInspector
                 VariationSelectors = selectors,
                 VariationMappings = mappings ?? [],
                 VariationAxes = axes,
-                NamedInstances = instances,
-                HasVerticalMetrics = HasTables(face, "vhea", "vmtx"),
-                HasLayoutTables = HasAnyTable(face, "GDEF", "GPOS", "GSUB", "BASE", "JSTF", "MATH", "kern", "kerx", "morx"),
-                HasColorOrBitmapGlyphs = HasAnyTable(face, "COLR", "CPAL", "CBDT", "CBLC", "sbix", "SVG ", "EBDT", "EBLC")
+                NamedInstances = instances
             };
         }
         catch (InvalidDataException exception)
         {
             return InspectedFontFace.Unclassifiable(face.FaceIndex, exception.Message);
         }
-    }
-
-    /// <summary>Extracts deterministic evidence and independently verifies that Skia can open the same physical Face.</summary>
-    /// <param name="path">The physical font file path.</param>
-    /// <param name="face">The bounds-checked Face table directory.</param>
-    /// <returns>A classifiable result only when both direct parsing and Skia validation succeed.</returns>
-    public static InspectedFontFace Inspect(string path, OpenTypeFace face)
-    {
-        var inspected = Inspect(face);
-        if (!inspected.IsClassifiable)
-        {
-            return inspected;
-        }
-
-        using var typeface = SkiaFaceLoader.Open(path, face);
-        return typeface is null
-            ? InspectedFontFace.Unclassifiable(face.FaceIndex, "Skia could not open the parsed physical Face.")
-            : inspected;
     }
 
     private static OpenTypeTable GetRequiredTable(OpenTypeFace face, uint tag)
@@ -217,8 +192,13 @@ public static class FontFaceInspector
             var length = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(offset + 8, 2));
             var relativeOffset = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(offset + 10, 2));
             var valueOffset = checked(stringOffset + relativeOffset);
-            EnsureRange(data.Length, valueOffset, length, "name value");
-            var value = FontNameDecoder.Decode(platformId, encodingId, languageId, data.Slice(valueOffset, length));
+            if (valueOffset > data.Length - length)
+            {
+                // FreeType leaves out only the record whose value is not in the table.
+                continue;
+            }
+
+            var value = FontNameDecoder.Decode(platformId, encodingId, languageId, data.Slice(valueOffset, length))?.TrimEnd('\0');
             if (!string.IsNullOrWhiteSpace(value) && value.All(character => !char.IsControl(character)))
             {
                 records.Add(new OpenTypeNameRecord(platformId, encodingId, languageId, nameId, value.Trim()));
@@ -250,8 +230,18 @@ public static class FontFaceInspector
         var complete = true;
         var validCount = 0;
         var sawUnicodeRecord = false;
-        int? symbolOffset = null;
         string? failure = null;
+
+        // Several records usually share one subtable, which maps the same characters each time.
+        var readOffsets = new HashSet<int>();
+        var symbolOffset = SymbolSubtable(data);
+        if (symbolOffset is { } symbolSubtable && ReadSymbolCoverage(data[symbolSubtable..], ranges, ordinary))
+        {
+            // libass draws through this cmap alone, whatever other platforms map.
+            validCount = 1;
+            count = 0;
+        }
+
         for (var index = 0; index < count; index++)
         {
             var recordOffset = 4 + (index * 8);
@@ -278,17 +268,17 @@ public static class FontFaceInspector
 
             if (!unicodeRecord)
             {
-                // A valid legacy mapping is separate from the Unicode evidence, except a symbol cmap, which libass
-                // addresses by Unicode when the font has nothing else.
-                if (platform == 3 && encoding == 0)
-                {
-                    symbolOffset ??= (int)rawOffset;
-                }
-
+                // A valid legacy mapping is separate from the Unicode evidence.
                 continue;
             }
 
             var subtableOffset = (int)rawOffset;
+            if (readOffsets.Contains(subtableOffset))
+            {
+                validCount++;
+                continue;
+            }
+
             var format = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(subtableOffset, 2));
             var subtableRanges = new List<UnicodeRange>();
             var subtableMappings = inventoryOnly ? (reusableSubtableMappings ??= new GlyphMap(compact: true)) : new GlyphMap(compact: false);
@@ -329,6 +319,11 @@ public static class FontFaceInspector
                 continue;
             }
 
+            if (format is 4 or 12)
+            {
+                readOffsets.Add(subtableOffset);
+            }
+
             ranges.AddRange(subtableRanges);
             excluded.UnionWith(subtableExcluded);
             foreach (var pair in subtableMappings.Pairs)
@@ -337,11 +332,7 @@ public static class FontFaceInspector
             }
         }
 
-        if (!sawUnicodeRecord && symbolOffset is { } symbolSubtable && ReadSymbolCoverage(data[symbolSubtable..], ranges, ordinary))
-        {
-            validCount++;
-        }
-        else if (!sawUnicodeRecord && symbolOffset is null && LegacyCmap.Read(data) is { } legacy)
+        if (!sawUnicodeRecord && symbolOffset is null && LegacyCmap.Read(data) is { } legacy)
         {
             // Renderers draw a font with neither a Unicode nor a symbol cmap through its first Windows legacy cmap, by
             // each character's code in that cmap's code page. That is still no Unicode cmap, so it is not counted valid.
@@ -387,38 +378,59 @@ public static class FontFaceInspector
     }
 
     /// <summary>
-    /// Reads a Windows symbol (3,0) subtable as the characters libass can draw from it. FreeType selects that cmap when
-    /// it is the only one, and libass then looks a character up at the cmap's first-character page plus its low byte,
+    ///     Finds the Windows symbol (3,0) subtable that libass draws a font through. libass prefers any Windows cmap to those
+    ///     of other platforms, and a Windows Unicode cmap to the symbol one.
+    /// </summary>
+    /// <param name="cmap">The cmap table.</param>
+    /// <returns>The subtable's offset, or <see langword="null"/> when libass draws through another cmap.</returns>
+    internal static int? SymbolSubtable(ReadOnlySpan<byte> cmap)
+    {
+        if (cmap.Length < 4)
+        {
+            return null;
+        }
+
+        var count = BinaryPrimitives.ReadUInt16BigEndian(cmap.Slice(2, 2));
+        int? symbol = null;
+        for (var index = 0; index < count && 4 + ((index + 1) * 8) <= cmap.Length; index++)
+        {
+            var record = cmap.Slice(4 + (index * 8), 8);
+            if (BinaryPrimitives.ReadUInt16BigEndian(record) != 3)
+            {
+                continue;
+            }
+
+            var encoding = BinaryPrimitives.ReadUInt16BigEndian(record[2..]);
+            var offset = BinaryPrimitives.ReadUInt32BigEndian(record[4..]);
+            if (encoding is 1 or 10)
+            {
+                return null;
+            }
+
+            if (encoding == 0 && offset <= (uint)cmap.Length - 2)
+            {
+                symbol ??= (int)offset;
+            }
+        }
+
+        return symbol;
+    }
+
+    /// <summary>
+    /// Reads a Windows symbol (3,0) subtable as the characters libass can draw from it. libass looks a character up at the cmap's first-character page plus its low byte,
     /// as GDI does: a font mapping U+F020-F0FF draws 0x20-0xFF and U+F020-F0FF alike.
     /// </summary>
     /// <returns>Whether the subtable was valid.</returns>
     private static bool ReadSymbolCoverage(ReadOnlySpan<byte> data, List<UnicodeRange> ranges, GlyphMap ordinary)
     {
-        var raw = new GlyphMap(compact: false);
-        var excluded = new ScalarSet();
-        try
-        {
-            if (data.Length < 2 || BinaryPrimitives.ReadUInt16BigEndian(data[..2]) != 4)
-            {
-                return false;
-            }
-
-            ReadFormat4(data, [], raw, excluded);
-        }
-        catch (InvalidDataException)
+        if (ReadSymbolMappings(data) is not { } raw)
         {
             return false;
         }
 
-        // libass addresses the whole subtable from its first character, which a contradictory one leaves unproven.
-        if (raw.Count == 0 || !excluded.IsEmpty)
-        {
-            return false;
-        }
-
-        var offset = LibassSymbolOffset(raw.Dictionary!.Keys.Min());
+        var offset = LibassSymbolOffset(raw.Keys.Min());
         var mappings = new SortedDictionary<uint, ushort>();
-        foreach (var (code, glyph) in raw.Dictionary)
+        foreach (var (code, glyph) in raw)
         {
             // Characters past the low byte are looked up unchanged.
             mappings.TryAdd(code, glyph);
@@ -442,48 +454,34 @@ public static class FontFaceInspector
     }
 
     /// <summary>
-    ///     Reads the offset libass adds to a character's low byte to look it up in a font whose only cmap is a Windows
+    ///     Reads the offset libass adds to a character's low byte to look it up in a font it draws through a Windows
     ///     symbol (3,0) subtable.
     /// </summary>
     /// <param name="cmap">The cmap table.</param>
     /// <returns>The offset, or <see langword="null"/> when there is no readable format 4 symbol subtable.</returns>
     internal static uint? ReadSymbolOffset(ReadOnlySpan<byte> cmap)
+        => SymbolSubtable(cmap) is { } offset && ReadSymbolMappings(cmap[offset..]) is { } mappings ? LibassSymbolOffset(mappings.Keys.Min()) : null;
+
+    // libass addresses the whole subtable from its first character, which a contradictory one leaves unproven.
+    private static Dictionary<uint, ushort>? ReadSymbolMappings(ReadOnlySpan<byte> data)
     {
-        if (cmap.Length < 4)
+        if (data.Length < 2 || BinaryPrimitives.ReadUInt16BigEndian(data[..2]) != 4)
         {
             return null;
         }
 
-        var count = BinaryPrimitives.ReadUInt16BigEndian(cmap.Slice(2, 2));
-        for (var index = 0; index < count && 4 + ((index + 1) * 8) <= cmap.Length; index++)
+        var mappings = new GlyphMap(compact: false);
+        var excluded = new ScalarSet();
+        try
         {
-            var record = cmap.Slice(4 + (index * 8), 8);
-            if (BinaryPrimitives.ReadUInt16BigEndian(record) != 3 || BinaryPrimitives.ReadUInt16BigEndian(record[2..]) != 0)
-            {
-                continue;
-            }
-
-            var subtableOffset = BinaryPrimitives.ReadUInt32BigEndian(record[4..]);
-            if (subtableOffset > (uint)cmap.Length - 2 || BinaryPrimitives.ReadUInt16BigEndian(cmap[(int)subtableOffset..]) != 4)
-            {
-                return null;
-            }
-
-            var mappings = new GlyphMap(compact: false);
-            var excluded = new ScalarSet();
-            try
-            {
-                ReadFormat4(cmap[(int)subtableOffset..], [], mappings, excluded);
-            }
-            catch (InvalidDataException)
-            {
-                return null;
-            }
-
-            return mappings.Count == 0 || !excluded.IsEmpty ? null : LibassSymbolOffset(mappings.Dictionary!.Keys.Min());
+            ReadFormat4(data, [], mappings, excluded);
+        }
+        catch (InvalidDataException)
+        {
+            return null;
         }
 
-        return null;
+        return mappings.Count == 0 || !excluded.IsEmpty ? null : mappings.Dictionary;
     }
 
     /// <summary>
@@ -502,7 +500,7 @@ public static class FontFaceInspector
     {
         EnsureRange(data.Length, 0, 16, "cmap format 12 header");
         var rawLength = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(4, 4));
-        var length = CheckedUInt32ToInt(rawLength, "cmap format 12 length");
+        var length = OpenTypeFontReader.CheckedUInt32ToInt(rawLength, "cmap format 12 length");
         EnsureRange(data.Length, 0, length, "cmap format 12");
         var groupCount = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(12, 4));
         if (groupCount > 0x20000)
@@ -512,16 +510,20 @@ public static class FontFaceInspector
 
         var groupBytes = checked((int)groupCount * 12);
         EnsureRange(length, 16, groupBytes, "cmap format 12 groups");
+        long previousEnd = -1;
         for (var index = 0; index < groupCount; index++)
         {
             var offset = 16 + (index * 12);
             var start = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(offset, 4));
             var end = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(offset + 4, 4));
             var startGlyph = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(offset + 8, 4));
-            if (start > end || end > 0x10ffff || (ulong)startGlyph + end - start > ushort.MaxValue)
+            // FreeType refuses a subtable whose groups are not in ascending order without overlaps.
+            if (start > end || start <= previousEnd || end > 0x10ffff || (ulong)startGlyph + end - start > ushort.MaxValue)
             {
                 throw new InvalidDataException("A cmap format 12 group has an invalid scalar range.");
             }
+
+            previousEnd = end;
 
             if (startGlyph == 0)
             {
@@ -639,7 +641,7 @@ public static class FontFaceInspector
     private static void ReadFormat14(ReadOnlySpan<byte> data, SortedSet<uint> selectors, List<UnicodeVariationMapping>? mappings, ref int mappingCount)
     {
         EnsureRange(data.Length, 0, 10, "cmap format 14 header");
-        var length = CheckedUInt32ToInt(BinaryPrimitives.ReadUInt32BigEndian(data.Slice(2, 4)), "cmap format 14 length");
+        var length = OpenTypeFontReader.CheckedUInt32ToInt(BinaryPrimitives.ReadUInt32BigEndian(data.Slice(2, 4)), "cmap format 14 length");
         EnsureRange(data.Length, 0, length, "cmap format 14");
         var recordCount = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(6, 4));
         if (recordCount > 0x1000)
@@ -658,8 +660,8 @@ public static class FontFaceInspector
                 throw new InvalidDataException("A cmap format 14 selector is invalid or duplicated.");
             }
 
-            var defaultOffset = CheckedUInt32ToInt(BinaryPrimitives.ReadUInt32BigEndian(data.Slice(offset + 3, 4)), "default UVS offset");
-            var explicitOffset = CheckedUInt32ToInt(BinaryPrimitives.ReadUInt32BigEndian(data.Slice(offset + 7, 4)), "non-default UVS offset");
+            var defaultOffset = OpenTypeFontReader.CheckedUInt32ToInt(BinaryPrimitives.ReadUInt32BigEndian(data.Slice(offset + 3, 4)), "default UVS offset");
+            var explicitOffset = OpenTypeFontReader.CheckedUInt32ToInt(BinaryPrimitives.ReadUInt32BigEndian(data.Slice(offset + 7, 4)), "non-default UVS offset");
             var baseScalars = new HashSet<uint>();
             ReadVariationMappings(data[..length], defaultOffset, selector, true, baseScalars, mappings, ref mappingCount);
             ReadVariationMappings(data[..length], explicitOffset, selector, false, baseScalars, mappings, ref mappingCount);
@@ -676,7 +678,7 @@ public static class FontFaceInspector
         }
 
         EnsureRange(data.Length, offset, 4, "UVS mapping count");
-        var count = CheckedUInt32ToInt(BinaryPrimitives.ReadUInt32BigEndian(data.Slice(offset, 4)), "UVS mapping count");
+        var count = OpenTypeFontReader.CheckedUInt32ToInt(BinaryPrimitives.ReadUInt32BigEndian(data.Slice(offset, 4)), "UVS mapping count");
         var recordSize = isDefault ? 4 : 5;
         if (count > 0x110000 / recordSize || count > (data.Length - offset - 4) / recordSize)
         {
@@ -786,19 +788,32 @@ public static class FontFaceInspector
         return result;
     }
 
+    // The style as FreeType and libass read it: from head.macStyle when there is no OS/2 table, with fsSelection's oblique
+    // bit counted as italic, and with weight classes 1-9 on the scale old Windows fonts wrote them in.
     private static (int Weight, int Width, bool Italic) ReadStyle(OpenTypeFace face)
     {
         if (!face.Tables.TryGetValue(_os2Tag, out var table))
         {
-            return (400, 5, false);
+            var macStyle = face.Tables.TryGetValue(_headTag, out var head) && head.Data.Length >= 46
+                ? BinaryPrimitives.ReadUInt16BigEndian(head.Data.Span.Slice(44, 2))
+                : 0;
+            return ((macStyle & 1) != 0 ? 700 : 400, 5, (macStyle & 2) != 0);
         }
 
         var data = table.Data.Span;
         EnsureRange(data.Length, 4, 4, "OS/2 weight and width");
-        int weight = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(4, 2));
+        int weightClass = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(4, 2));
         int width = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(6, 2));
-        var italic = data.Length >= 64 && (BinaryPrimitives.ReadUInt16BigEndian(data.Slice(62, 2)) & 1) != 0;
-        return (weight, width, italic);
+        var selection = data.Length >= 64 ? BinaryPrimitives.ReadUInt16BigEndian(data.Slice(62, 2)) : 0;
+        var weight = weightClass switch
+        {
+            0 => (selection & 0x20) != 0 ? 700 : 400,
+            4 => 350,
+            5 => 400,
+            <= 3 or (>= 6 and <= 9) => weightClass * 100,
+            _ => weightClass
+        };
+        return (weight, width, (selection & 0x201) != 0);
     }
 
     private static bool ReadFixedPitch(OpenTypeFace face)
@@ -911,17 +926,13 @@ public static class FontFaceInspector
 
     private static float ReadFixed(ReadOnlySpan<byte> data) => BinaryPrimitives.ReadInt32BigEndian(data) / 65536f;
 
-    private static int CheckedUInt32ToInt(uint value, string field)
-    {
-        if (value > int.MaxValue)
-        {
-            throw new InvalidDataException($"The {field} exceeds the supported address space.");
-        }
-
-        return (int)value;
-    }
-
-    private static void EnsureRange(int sourceLength, int offset, int length, string field)
+    /// <summary>Checks that a range lies inside a table.</summary>
+    /// <param name="sourceLength">The table's length.</param>
+    /// <param name="offset">The range's offset.</param>
+    /// <param name="length">The range's length.</param>
+    /// <param name="field">What the range holds, for the error.</param>
+    /// <exception cref="InvalidDataException">The range lies outside the table.</exception>
+    internal static void EnsureRange(int sourceLength, int offset, int length, string field)
     {
         if (offset < 0 || length < 0 || offset > sourceLength - length)
         {

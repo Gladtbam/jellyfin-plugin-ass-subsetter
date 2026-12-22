@@ -72,13 +72,14 @@ public sealed class FontDatabase : IAsyncDisposable
 
     /// <summary>Initializes the database and its schema.</summary>
     /// <param name="cancellationToken">A token that cancels initialization.</param>
-    /// <returns>A task representing initialization.</returns>
-    public async Task InitializeAsync(CancellationToken cancellationToken)
+    /// <returns><see langword="true"/> when a damaged catalog was set aside for an empty one.</returns>
+    public async Task<bool> InitializeAsync(CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(_paths.RootPath);
         Directory.CreateDirectory(_paths.QuarantinePath);
         Directory.CreateDirectory(_paths.ManifestPath);
 
+        var replaced = false;
         await _writerGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -88,6 +89,7 @@ public sealed class FontDatabase : IAsyncDisposable
             {
                 _logger?.LogCritical("[AssSubsetter] The font catalog {Path} was reported corrupt; it is kept aside and rebuilt.", _paths.DatabasePath);
                 PreserveCorruptDatabase();
+                replaced = true;
             }
 
             try
@@ -98,8 +100,11 @@ public sealed class FontDatabase : IAsyncDisposable
             {
                 _logger?.LogCritical(exception, "[AssSubsetter] The font catalog {Path} is corrupt; it is kept aside and rebuilt.", _paths.DatabasePath);
                 PreserveCorruptDatabase();
+                replaced = true;
                 await InitializeCoreAsync(cancellationToken).ConfigureAwait(false);
             }
+
+            return replaced;
         }
         finally
         {
@@ -120,6 +125,7 @@ public sealed class FontDatabase : IAsyncDisposable
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
             await ExecutePragmaAsync(connection, "PRAGMA foreign_keys = ON;", cancellationToken).ConfigureAwait(false);
             await ExecutePragmaAsync(connection, "PRAGMA busy_timeout = 5000;", cancellationToken).ConfigureAwait(false);
+            await ExecutePragmaAsync(connection, "PRAGMA synchronous = NORMAL;", cancellationToken).ConfigureAwait(false);
             await ExecutePragmaAsync(connection, FormattableString.Invariant($"PRAGMA journal_size_limit = {WalSizeLimit};"), cancellationToken).ConfigureAwait(false);
             return connection;
         }
@@ -257,7 +263,6 @@ public sealed class FontDatabase : IAsyncDisposable
         var connection = await OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var connectionScope = connection.ConfigureAwait(false);
         await ExecutePragmaAsync(connection, "PRAGMA journal_mode = WAL;", cancellationToken).ConfigureAwait(false);
-        await ExecutePragmaAsync(connection, "PRAGMA synchronous = NORMAL;", cancellationToken).ConfigureAwait(false);
         await CheckIntegrityAsync(connection, cancellationToken).ConfigureAwait(false);
         await SqliteSchema.EnsureCreatedAsync(connection, cancellationToken).ConfigureAwait(false);
     }

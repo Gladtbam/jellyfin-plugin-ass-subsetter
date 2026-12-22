@@ -48,7 +48,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
 
         _fontLibrary = new RuntimeFontLibraryFixture();
         var assParser = new AssDocumentParser();
-        var assProcessor = new AssProcessor(() => _config, _fontLibrary.Library, assParser, new NullLogger<AssProcessor>());
+        var assProcessor = new AssProcessor(_fontLibrary.Library, assParser, new NullLogger<AssProcessor>());
 
         // Use null converter — tests that need converter will use Mock<SubtitleCacheService>
         _cacheService = new SubtitleCacheService(
@@ -337,6 +337,33 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
     }
 
     [Fact]
+    public async Task WaitedSupConversion_IsServedUnderTheIdentityItWasMadeFor()
+    {
+        // The source, or the published fonts, can change while the conversion waits in the queue.
+        var token = TestContext.Current.CancellationToken;
+        _config.WaitForSupConversion = true;
+        var itemId = Guid.NewGuid();
+        var source = Path.Join(_tempDataPath, "changed_while_queued.ass");
+        await File.WriteAllTextAsync(source, "plain", token);
+        var requestedPath = ExpectedSupPath(itemId, source);
+        var service = CreateService();
+        using var lifetime = service.Object;
+        SetupConversion(service)
+            .Returns(async (Guid id, string path, VideoGeometry video, CancellationToken cancellationToken) =>
+            {
+                await File.WriteAllTextAsync(source, "edited while queued", cancellationToken);
+                await File.WriteAllTextAsync(ExpectedSupPath(itemId, source), "sup", cancellationToken);
+                return ExpectedSupPath(itemId, source);
+            });
+
+        var result = await lifetime.GetOrGenerateSubtitleAsync(itemId, source, 1920, 1080, token);
+
+        Assert.True(result.IsReady);
+        Assert.NotEqual(requestedPath, result.Path);
+        Assert.Equal(ExpectedSupPath(itemId, source), result.Path);
+    }
+
+    [Fact]
     public async Task WaitedSupConversion_KeepsRunningAndIsCached_WhenTheClientGivesUp()
     {
         // nginx and mpv give up after 60 seconds, which is shorter than many conversions.
@@ -534,7 +561,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
         _config.WaitForSupConversion = true;
         var source = Path.Join(_tempDataPath, "waited_render_failure.ass");
         await File.WriteAllTextAsync(source, "plain", TestContext.Current.CancellationToken);
-        using var converter = new AssToSupConverter(() => _config, NullLogger<AssToSupConverter>.Instance);
+        var converter = new AssToSupConverter(() => _config, NullLogger<AssToSupConverter>.Instance);
         using var service = new SubtitleCacheService(() => _config, null!, converter, _customCachePath, NullLogger<SubtitleCacheService>.Instance);
 
         var result = await service.GetOrGenerateSubtitleAsync(Guid.NewGuid(), source, 1920, 1080, TestContext.Current.CancellationToken);

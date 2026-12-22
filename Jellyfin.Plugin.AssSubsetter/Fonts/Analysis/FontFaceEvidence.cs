@@ -96,6 +96,12 @@ public sealed record FontFaceEvidence
     public IReadOnlyDictionary<uint, ReadOnlyMemory<byte>> CharacterFingerprints { get; init; }
         = new Dictionary<uint, ReadOnlyMemory<byte>>();
 
+    /// <summary>
+    /// Gets the digest of every glyph that no character or variation sequence maps to, such as the vertical and alternate
+    /// forms only layout tables reach. Empty when it was not computed.
+    /// </summary>
+    public ReadOnlyMemory<byte> UnencodedGlyphsFingerprint { get; init; }
+
     /// <summary>Gets a value indicating whether mapping validation succeeded with per-character fingerprinting deferred.</summary>
     [JsonInclude]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]

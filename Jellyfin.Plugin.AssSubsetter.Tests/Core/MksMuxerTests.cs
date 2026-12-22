@@ -42,7 +42,7 @@ public sealed class MksMuxerTests : IDisposable
     }
 
     [Fact]
-    public async Task MuxAsync_ShouldPromoteNonEmptyOutput_WhenRunnerSucceeds()
+    public async Task MuxAsync_ShouldWriteTheOutput_WhenRunnerSucceeds()
     {
         var output = Path.Join(_tempPath, "subtitle.mks");
         var artifact = CreateArtifact();
@@ -60,7 +60,7 @@ public sealed class MksMuxerTests : IDisposable
     }
 
     [Fact]
-    public async Task MuxAsync_ShouldNotPromoteOutput_WhenRunnerFails()
+    public async Task MuxAsync_ShouldReportFailure_WhenRunnerFails()
     {
         var output = Path.Join(_tempPath, "subtitle.mks");
         var muxer = CreateMuxer(async (startInfo, token) =>
@@ -72,7 +72,6 @@ public sealed class MksMuxerTests : IDisposable
         var result = await muxer.MuxAsync(CreateArtifact(), output, TestContext.Current.CancellationToken);
 
         Assert.False(result);
-        Assert.False(File.Exists(output));
         AssertNoTemporaryFiles();
     }
 
@@ -80,7 +79,6 @@ public sealed class MksMuxerTests : IDisposable
     public async Task MuxAsync_ShouldCleanUp_WhenCancelled()
     {
         var output = Path.Join(_tempPath, "subtitle.mks");
-        await File.WriteAllTextAsync(output, "previous-cache", TestContext.Current.CancellationToken);
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         var partialWritten = false;
         var muxer = CreateMuxer(async (startInfo, token) =>
@@ -97,7 +95,6 @@ public sealed class MksMuxerTests : IDisposable
 
         Assert.True(partialWritten);
         Assert.False(result);
-        Assert.Equal("previous-cache", await File.ReadAllTextAsync(output, TestContext.Current.CancellationToken));
         AssertNoTemporaryFiles();
     }
 
@@ -180,11 +177,7 @@ public sealed class MksMuxerTests : IDisposable
         return new MksMuxer(NullLogger<MksMuxer>.Instance, () => "ffmpeg", runner);
     }
 
-    private void AssertNoTemporaryFiles()
-    {
-        Assert.Empty(Directory.EnumerateFiles(_tempPath, "*.partial.mks"));
-        Assert.Empty(Directory.EnumerateDirectories(_tempPath, ".mks-*"));
-    }
+    private void AssertNoTemporaryFiles() => Assert.Empty(Directory.EnumerateDirectories(_tempPath, ".mks-*"));
 
     public void Dispose()
     {

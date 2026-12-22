@@ -34,9 +34,6 @@ public sealed record FontRetentionFile
     /// <summary>Gets the inspection health.</summary>
     public FontFileHealth Health { get; init; }
 
-    /// <summary>Gets a value indicating whether maintenance lacks the required in-use lease.</summary>
-    public bool IsInUseWithoutLease { get; init; }
-
     /// <summary>Gets every Face contained by this physical file.</summary>
     public required IReadOnlyList<FontRetentionFace> Faces { get; init; }
 }

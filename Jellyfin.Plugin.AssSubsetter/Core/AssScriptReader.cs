@@ -368,8 +368,6 @@ internal static class AssScriptReader
         return end;
     }
 
-    /// <summary>Parses a header integer as libass's parse_int_header does: "&amp;H" or "0x" selects hexadecimal,
-    /// the value wraps modulo 2^32, and text without digits is zero.</summary>
     /// <summary>Reads a value as libass's parse_bool does: "yes" in any case, or a decimal integer above zero.</summary>
     private static bool ParseBool(ReadOnlySpan<char> value)
     {
@@ -400,6 +398,8 @@ internal static class AssScriptReader
         return nonzero && !negative;
     }
 
+    /// <summary>Parses a header integer as libass's parse_int_header does: "&amp;H" or "0x" selects hexadecimal,
+    /// the value wraps modulo 2^32, and text without digits is zero.</summary>
     private static int ParseIntHeader(ReadOnlySpan<char> value)
     {
         var hexadecimal = StartsWithAsciiIgnoreCase(value, "&h") || StartsWithAsciiIgnoreCase(value, "0x");

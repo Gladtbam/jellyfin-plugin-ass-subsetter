@@ -49,21 +49,14 @@ public sealed class FontInventoryScanner : IDisposable
     /// <param name="policyFactory">Creates policy from the current plugin configuration.</param>
     /// <param name="identityProvider">Provides hard-link physical identity evidence.</param>
     /// <param name="logger">The scan diagnostic sink.</param>
-    public FontInventoryScanner(
-        IFontRepository repository,
-        Func<FontDirectoryPolicyResolver> policyFactory,
-        IPhysicalFileIdentityProvider identityProvider,
-        ILogger<FontInventoryScanner> logger)
-        : this(repository, policyFactory, identityProvider, logger, null)
-    {
-    }
-
+    /// <param name="fileConcurrency">How many files are read at a time; 4 when omitted.</param>
+    /// <param name="timeProvider">The clock that decides when a file is due for verification.</param>
     internal FontInventoryScanner(
         IFontRepository repository,
         Func<FontDirectoryPolicyResolver> policyFactory,
         IPhysicalFileIdentityProvider identityProvider,
         ILogger<FontInventoryScanner> logger,
-        Func<int>? fileConcurrency,
+        Func<int>? fileConcurrency = null,
         TimeProvider? timeProvider = null)
     {
         _repository = repository;
@@ -270,7 +263,8 @@ public sealed class FontInventoryScanner : IDisposable
         IProgress<double>? progress,
         CancellationToken cancellationToken)
     {
-        var discovery = DiscoverFiles(policy, published, static file => file.Path, progress, cancellationToken);
+        // A rebuild accepts that a root which had published fonts is gone.
+        var discovery = DiscoverFiles(policy, carryForward ? published : [], static file => file.Path, progress, cancellationToken);
         var observedFiles = discovery.Files;
         var reusable = previous.GroupBy(file => file.PhysicalIdentity, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
         var records = new FontFileRecord[observedFiles.Length];
@@ -343,7 +337,7 @@ public sealed class FontInventoryScanner : IDisposable
                     GenerationId = 0,
                     PathAliases = aliases,
                     DirectoryPolicy = directoryPolicy,
-                    Faces = [.. file.Faces.Select(face => face with { Id = 0 })]
+                    Faces = ReuseFaces(file, directoryPolicy)
                 }
                 : file with
                 {
@@ -539,7 +533,7 @@ public sealed class FontInventoryScanner : IDisposable
                 if (!mustVerify(existing))
                 {
                     EnsureObservationStable(observed, handle, size, modified);
-                    return (CloneForGeneration(existing, observed, 0) with { ModifiedUtc = modified }, true, false);
+                    return (Reuse(existing, observed) with { ModifiedUtc = modified }, true, false);
                 }
 
                 verified = true;
@@ -555,7 +549,7 @@ public sealed class FontInventoryScanner : IDisposable
                 EnsureObservationStable(observed, handle, size, modified);
                 if (existing.Sha256.Span.SequenceEqual(streamedHash))
                 {
-                    var reused = CloneForGeneration(existing, observed, 0) with { ModifiedUtc = modified, Sha256 = streamedHash };
+                    var reused = Reuse(existing, observed) with { ModifiedUtc = modified, Sha256 = streamedHash };
                     return (reused, true, true);
                 }
             }
@@ -650,7 +644,7 @@ public sealed class FontInventoryScanner : IDisposable
         if (transient && existing is { Health: FontFileHealth.Healthy } && existing.Size == size && existing.ModifiedUtc == modified)
         {
             _logger.LogWarning("[AssSubsetter] Font {Path} could not be read, and is unchanged since it was last read; its record is kept: {Reason}", observed.Path, error);
-            return (CloneForGeneration(existing, observed, 0), true, false);
+            return (Reuse(existing, observed), true, false);
         }
 
         _logger.LogWarning("[AssSubsetter] Font {Path} could not be read: {Reason}", observed.Path, error);
@@ -937,7 +931,7 @@ public sealed class FontInventoryScanner : IDisposable
                     Technology = inspected.Technology,
                     UnitsPerEm = inspected.UnitsPerEm,
                     Version = inspected.Version,
-                    IsRuntimePreferred = (policy.GetPolicy(observed.Path) & FontDirectoryPolicy.Preferred) != 0
+                    IsRuntimePreferred = (observed.Policy & FontDirectoryPolicy.Preferred) != 0
                 });
             }
         }
@@ -954,20 +948,7 @@ public sealed class FontInventoryScanner : IDisposable
             return CreateUnclassifiable(observed, size, modified, hash, error) with { Faces = faces };
         }
 
-        return new FontFileRecord
-        {
-            Path = observed.Path,
-            NormalizedPath = NormalizePath(observed.Path),
-            PhysicalIdentity = observed.PhysicalIdentity,
-            PathAliases = observed.Aliases,
-            Size = size,
-            ModifiedUtc = modified,
-            Sha256 = hash,
-            DirectoryPolicy = observed.Policy,
-            LinkKind = observed.LinkKind,
-            Health = FontFileHealth.Healthy,
-            Faces = faces
-        };
+        return Describe(observed, size, modified, hash) with { Health = FontFileHealth.Healthy, Faces = faces };
     }
 
     private static FontFileRecord CreateUnclassifiable(
@@ -976,23 +957,21 @@ public sealed class FontInventoryScanner : IDisposable
         DateTimeOffset modified,
         ReadOnlyMemory<byte> hash,
         string error)
+        => Describe(observed, size, modified, hash) with { Health = FontFileHealth.Unclassifiable, Error = error };
+
+    private static FontFileRecord Describe(ObservedFile observed, long size, DateTimeOffset modified, ReadOnlyMemory<byte> hash) => new()
     {
-        return new FontFileRecord
-        {
-            Path = observed.Path,
-            NormalizedPath = NormalizePath(observed.Path),
-            PhysicalIdentity = observed.PhysicalIdentity,
-            PathAliases = observed.Aliases,
-            Size = size,
-            ModifiedUtc = modified,
-            Sha256 = hash,
-            DirectoryPolicy = observed.Policy,
-            LinkKind = observed.LinkKind,
-            Health = FontFileHealth.Unclassifiable,
-            Error = error,
-            Faces = []
-        };
-    }
+        Path = observed.Path,
+        NormalizedPath = NormalizePath(observed.Path),
+        PhysicalIdentity = observed.PhysicalIdentity,
+        PathAliases = observed.Aliases,
+        Size = size,
+        ModifiedUtc = modified,
+        Sha256 = hash,
+        DirectoryPolicy = observed.Policy,
+        LinkKind = observed.LinkKind,
+        Faces = []
+    };
 
     // Groups the paths of one physical file. A path reached through a directory link joins the file's other paths as a
     // hard-link alias only when the file has at least that many links; otherwise it is the same link seen twice, and
@@ -1053,24 +1032,26 @@ public sealed class FontInventoryScanner : IDisposable
         ];
     }
 
-    private static FontFileRecord CloneForGeneration(
-        FontFileRecord source,
-        ObservedFile observed,
-        long generationId)
+    private static FontFileRecord Reuse(FontFileRecord source, ObservedFile observed)
     {
         return source with
         {
             Id = 0,
-            GenerationId = generationId,
+            GenerationId = 0,
             Path = observed.Path,
             NormalizedPath = NormalizePath(observed.Path),
             PhysicalIdentity = observed.PhysicalIdentity,
             PathAliases = observed.Aliases,
             DirectoryPolicy = observed.Policy,
             LinkKind = observed.LinkKind,
-            Faces = [.. source.Faces.Select(face => face with { Id = 0 })]
+            Faces = ReuseFaces(source, observed.Policy)
         };
     }
+
+    // Reused Faces start as newly inspected ones do: the last publication's scores and preference were for its own files
+    // and folders, and the coming analysis writes new ones.
+    private static IReadOnlyList<FontFaceRecord> ReuseFaces(FontFileRecord source, FontDirectoryPolicy policy)
+        => [.. source.Faces.Select(face => face with { Id = 0, RetentionScore = 0, IsRuntimePreferred = (policy & FontDirectoryPolicy.Preferred) != 0 })];
 
     private static string NormalizePath(string path) => FontPathComparison.Key(Path.GetFullPath(path));
 

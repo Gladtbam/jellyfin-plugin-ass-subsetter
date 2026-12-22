@@ -32,7 +32,6 @@ public sealed class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         Instance = this;
 
         StoragePaths = FontStoragePaths.Create(applicationPaths.DataPath);
-        PluginDataPath = StoragePaths.RootPath;
         PluginCachePath = Path.Join(applicationPaths.CachePath, "ass-subsetter");
 
         // Initialize localization based on server UI culture
@@ -48,11 +47,6 @@ public sealed class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
     /// <summary>Gets the stable plugin identifier used for configuration and scheduled-task ownership.</summary>
     public override Guid Id => Guid.Parse("7d13aa46-8b4a-ce85-9648-2cf4f52b8222");
-
-    /// <summary>
-    ///     Gets the Jellyfin program data path for storing persistent plugin files.
-    /// </summary>
-    public string PluginDataPath { get; }
 
     /// <summary>
     ///     Gets the fixed persistent storage paths for the font catalog and maintenance operations.

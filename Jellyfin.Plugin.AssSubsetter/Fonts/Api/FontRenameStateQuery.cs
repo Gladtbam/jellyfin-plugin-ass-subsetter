@@ -67,12 +67,7 @@ public sealed class FontRenameStateQuery
                 row.CanRollback,
                 held ? item with { Error = item.Error ?? FontRenameCandidateService.RetainedReplacementReason } : item);
         }).ToArray();
-        var publication = result.Context.Publication;
-        var refreshRequirements = _candidates.ReadRequirements();
-        var canRefresh = publication is not null
-            && publication.EvidenceVersion == refreshRequirements.AnalysisEvidenceVersion
-            && publication.Input.PolicyFingerprint == refreshRequirements.PolicyFingerprint
-            && publication.Input.EvidenceFingerprint == refreshRequirements.EvidenceFingerprint;
+        var canRefresh = result.Context.Publication?.Matches(_candidates.ReadRequirements()) == true;
         return new(context, current ? null : result.Context.BlockReason ?? "Rename candidate inputs changed.", rows, page, pageSize, result.TotalCount, generation, canRefresh);
     }
 

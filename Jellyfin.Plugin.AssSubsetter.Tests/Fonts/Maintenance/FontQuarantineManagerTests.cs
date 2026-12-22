@@ -1556,6 +1556,62 @@ public sealed class FontQuarantineManagerTests
         Assert.False(fixture.FileSystem.FileExists(item.QuarantinePath));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReconcileAsync_ShouldLetTheOnlyCopyBeRestoredWhenItsReplacementIsGone(bool sameVolume)
+    {
+        var fixture = await QuarantineFixture.CreateAsync(sameVolume);
+        var quarantined = await fixture.Manager.QuarantineAsync(fixture.Request, null, CancellationToken.None);
+        // The process died after it removed the source and before it recorded that.
+        var manifest = Assert.Single(await fixture.ManifestStore.LoadAllAsync(CancellationToken.None));
+        await fixture.ManifestStore.SaveAsync(WithItemStatus(manifest, 2, sameVolume ? QuarantineItemStatus.Pending : QuarantineItemStatus.Promoted), CancellationToken.None);
+        await fixture.FileSystem.DeleteAsync(fixture.RetainedPath, CancellationToken.None);
+
+        await fixture.Manager.ReconcileAsync(CancellationToken.None);
+
+        Assert.Equal(QuarantineItemStatus.ReplacementMissing, Assert.Single(Assert.Single(await fixture.ManifestStore.LoadAllAsync(CancellationToken.None)).Items).Status);
+        var request = await new FontOperationRequestStore(fixture.Repository, TimeProvider.System).CreateAsync(
+            FontOperationKind.Restore, quarantined.Id, [2], "restore-the-only-copy", CancellationToken.None);
+        var restored = await fixture.Manager.RestoreAsync(request, CancellationToken.None);
+        Assert.Equal(QuarantineItemStatus.Restored, Assert.Single(restored.Items).Status);
+        Assert.True(fixture.FileSystem.FileExists(fixture.SourcePath));
+    }
+
+    [Fact]
+    public async Task PurgeExpiredAsync_ShouldRecordACopyThatAnInterruptedExpiryAlreadyDeleted()
+    {
+        var fixture = await QuarantineFixture.CreateAsync(sameVolume: true);
+        var quarantined = await fixture.Manager.QuarantineAsync(fixture.Request, null, CancellationToken.None);
+        await fixture.FileSystem.DeleteAsync(Assert.Single(quarantined.Items).QuarantinePath, CancellationToken.None);
+        fixture.TimeProvider.UtcNow = fixture.TimeProvider.UtcNow.AddDays(31);
+
+        Assert.Equal(1, await fixture.Manager.PurgeExpiredAsync(CancellationToken.None));
+
+        var persisted = (await fixture.Repository.GetMaintenanceBatchAsync(quarantined.Id, CancellationToken.None))!;
+        Assert.Equal(QuarantineItemStatus.Purged, Assert.Single(persisted.Items).Status);
+    }
+
+    [Fact]
+    public async Task QuarantineAsync_ShouldNotBeStoppedByAnotherBatchsDamagedManifest()
+    {
+        var fixture = await QuarantineFixture.CreateAsync(sameVolume: true);
+        var store = new DamagedManifestStore((InMemoryQuarantineManifestStore)fixture.ManifestStore);
+        var manager = new FontQuarantineManager(
+            fixture.Repository,
+            new FontMaintenanceCoordinator(),
+            fixture.FileSystem,
+            store,
+            Path.Join(Path.GetTempPath(), "font-quarantine"),
+            fixture.TimeProvider,
+            () => new FontDirectoryPolicyResolver(Path.GetDirectoryName(fixture.SourcePath), null, null, false));
+
+        var quarantined = await manager.QuarantineAsync(fixture.Request, null, CancellationToken.None);
+
+        Assert.Equal(QuarantineItemStatus.Quarantined, Assert.Single(quarantined.Items).Status);
+        Assert.Equal(1, store.ReportedUnreadable);
+    }
+
     [Fact]
     public async Task RestoreAsync_ShouldRestoreCopyLeftByRestoreThatPolicyBlocked()
     {
@@ -2030,7 +2086,7 @@ public sealed class FontQuarantineManagerTests
     {
         var fixture = await QuarantineFixture.CreateAsync(sameVolume: true);
         var quarantined = await fixture.Manager.QuarantineAsync(fixture.Request, null, CancellationToken.None);
-        var calculator = new QuarantineFenceCalculator(fixture.ManifestStore, fixture.Repository, NullLogger.Instance);
+        var calculator = new QuarantineFenceCalculator(fixture.ManifestStore, fixture.Repository, NullLogger<QuarantineFenceCalculator>.Instance);
 
         Assert.Equal([fixture.SourcePath], await calculator.ComputeAsync(CancellationToken.None));
 
@@ -2494,7 +2550,7 @@ public sealed class FontQuarantineManagerTests
     }
 
     /// <summary>Lists one unreadable batch and returns another without validating it, as a damaged journal could.</summary>
-    private sealed class DamagedManifestStore(InMemoryQuarantineManifestStore inner, QuarantineManifest unsupported) : IQuarantineManifestStore
+    private sealed class DamagedManifestStore(InMemoryQuarantineManifestStore inner, QuarantineManifest? unsupported = null) : IQuarantineManifestStore
     {
         public int ReportedUnreadable { get; private set; }
 
@@ -2508,7 +2564,7 @@ public sealed class FontQuarantineManagerTests
             ReportedUnreadable++;
             onUnreadable("damaged/manifest.json", new InvalidDataException("A quarantine manifest is damaged."));
             var valid = await inner.LoadAllAsync(cancellationToken);
-            return [unsupported, .. valid.Where(manifest => manifest.BatchId != unsupported.BatchId)];
+            return unsupported is null ? valid : [unsupported, .. valid.Where(manifest => manifest.BatchId != unsupported.BatchId)];
         }
     }
 

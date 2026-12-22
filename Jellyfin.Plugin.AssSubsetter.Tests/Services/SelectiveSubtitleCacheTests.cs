@@ -29,7 +29,7 @@ public sealed class SelectiveSubtitleCacheTests
             using var libraryFixture = new RuntimeFontLibraryFixture();
             var library = libraryFixture.Library;
             var config = new PluginConfiguration { SubtitleMode = mode, FallbackToOriginalOnError = fallback };
-            var processor = new AssProcessor(() => config, library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
+            var processor = new AssProcessor(library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
             using var service = new SubtitleCacheService(() => config, processor, null, null, Path.Join(root, "cache"), NullLogger<SubtitleCacheService>.Instance, library);
             var result = await service.GetOrGenerateSubtitleAsync(Guid.NewGuid(), source, cancellationToken: TestContext.Current.CancellationToken);
             Assert.False(result.IsReady);
@@ -60,7 +60,7 @@ public sealed class SelectiveSubtitleCacheTests
             using var libraryFixture = new RuntimeFontLibraryFixture(repository.Object);
             var library = libraryFixture.Library;
             var config = new PluginConfiguration { SubtitleMode = mode };
-            var processor = new AssProcessor(() => config, library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
+            var processor = new AssProcessor(library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
             using var service = new SubtitleCacheService(() => config, processor, null, null, Path.Join(root, "cache"), NullLogger<SubtitleCacheService>.Instance, library);
             var item = Guid.NewGuid();
             async Task<string> Seed()
@@ -124,7 +124,7 @@ public sealed class SelectiveSubtitleCacheTests
             using var libraryFixture = new RuntimeFontLibraryFixture(repository.Object);
             var library = libraryFixture.Library;
             var config = new PluginConfiguration { SubtitleMode = SubtitleProcessingMode.ConvertToSup };
-            var processor = new AssProcessor(() => config, library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
+            var processor = new AssProcessor(library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
             using var service = new SubtitleCacheService(() => config, processor, null, null, Path.Join(root, "cache"), NullLogger<SubtitleCacheService>.Instance, library);
             var item = Guid.NewGuid();
             string? subsetIdentity = null;
@@ -194,7 +194,7 @@ public sealed class SelectiveSubtitleCacheTests
             using var libraryFixture = new RuntimeFontLibraryFixture(repository.Object);
             var library = libraryFixture.Library;
             var config = new PluginConfiguration { SubtitleMode = mode };
-            var processor = new Mock<AssProcessor>((Func<PluginConfiguration>)(() => config), library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance) { CallBase = true };
+            var processor = new Mock<AssProcessor>(library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance) { CallBase = true };
             var generated = 0;
             var muxed = 0;
             processor.Setup(p => p.GenerateSubsetArtifactAsync(source, It.IsAny<CancellationToken>()))
@@ -329,7 +329,7 @@ public sealed class SelectiveSubtitleCacheTests
             repository.Setup(r => r.LoadPublishedRuntimeFacesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(() => faces);
             using var libraryFixture = new RuntimeFontLibraryFixture(repository.Object);
             var library = libraryFixture.Library;
-            var processor = new AssProcessor(() => config, library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
+            var processor = new AssProcessor(library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
             var muxer = new MksMuxer(NullLogger<MksMuxer>.Instance, () => "ffmpeg", async (info, token) =>
             {
                 await File.WriteAllTextAsync(info.ArgumentList[^1], "output", token);

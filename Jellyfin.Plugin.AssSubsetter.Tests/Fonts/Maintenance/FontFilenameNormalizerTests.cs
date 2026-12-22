@@ -5,7 +5,6 @@ using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Persistence;
 using Jellyfin.Plugin.AssSubsetter.Services;
 using System.Text.Json;
-using Microsoft.Extensions.Logging.Abstractions;
 using System.Security.Cryptography;
 using System.Runtime.InteropServices;
 
@@ -645,6 +644,123 @@ public class FontFilenameNormalizerTests
         Assert.True(fixture.Coordinator.IsPathAvailable(source.Path));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FontLeftUnderItsTemporaryNameGoesBackToItsSourceWhenTheTargetIsTaken(bool settledByAnEarlierVersion)
+    {
+        await using var fixture = await RenameFixture.CreateAsync();
+        var (source, request) = await fixture.AuthorizeSingleAsync("old.ttf");
+        fixture.FileSystem.BeforeMove = () => throw new SimulatedCrashException();
+        await Assert.ThrowsAsync<SimulatedCrashException>(() => fixture.Normalizer.ExecuteAsync(request, CancellationToken.None));
+        fixture.FileSystem.BeforeMove = null;
+        var manifest = Assert.Single(await fixture.Manifests.LoadAllAsync(CancellationToken.None));
+        var item = Assert.Single(manifest.Batch.RenameItems);
+        // The state that a crash between the two moves of a case-only rename leaves.
+        System.IO.File.Move(source.Path, item.TemporaryPath);
+        await System.IO.File.WriteAllTextAsync(item.NewPath, "occupied", TestContext.Current.CancellationToken);
+        if (settledByAnEarlierVersion)
+        {
+            await fixture.Manifests.SaveAsync(manifest with { Batch = manifest.Batch with { Status = MaintenanceBatchStatus.Partial, RenameItems = [item with { Status = RenameItemStatus.DestinationOccupied }] } }, CancellationToken.None);
+        }
+
+        await fixture.Normalizer.ReconcileAsync(CancellationToken.None);
+
+        Assert.True(System.IO.File.Exists(source.Path));
+        Assert.False(System.IO.File.Exists(item.TemporaryPath));
+        var recovered = Assert.Single((await fixture.Repository.GetMaintenanceBatchByOperationRequestAsync(request.Id, CancellationToken.None))!.RenameItems);
+        Assert.Equal(RenameItemStatus.DestinationOccupied, recovered.Status);
+        Assert.Single(fixture.Repository.OperationRequests, operation => operation.Kind == FontOperationKind.Analyze);
+    }
+
+    [Fact]
+    public async Task FontThatCannotLeaveItsTemporaryNameStaysUnfinishedUntilItCan()
+    {
+        await using var fixture = await RenameFixture.CreateAsync();
+        var (source, request) = await fixture.AuthorizeSingleAsync("old.ttf");
+        fixture.FileSystem.BeforeMove = () => throw new SimulatedCrashException();
+        await Assert.ThrowsAsync<SimulatedCrashException>(() => fixture.Normalizer.ExecuteAsync(request, CancellationToken.None));
+        fixture.FileSystem.BeforeMove = null;
+        var item = Assert.Single(Assert.Single(await fixture.Manifests.LoadAllAsync(CancellationToken.None)).Batch.RenameItems);
+        System.IO.File.Move(source.Path, item.TemporaryPath);
+        await System.IO.File.WriteAllTextAsync(item.NewPath, "occupied", TestContext.Current.CancellationToken);
+        await System.IO.File.WriteAllTextAsync(source.Path, "occupied", TestContext.Current.CancellationToken);
+
+        await fixture.Normalizer.ReconcileAsync(CancellationToken.None);
+
+        var batch = (await fixture.Repository.GetMaintenanceBatchByOperationRequestAsync(request.Id, CancellationToken.None))!;
+        Assert.Equal(MaintenanceBatchStatus.Running, batch.Status);
+        Assert.Equal("destination-occupied", Assert.Single(batch.RenameItems).Error);
+        Assert.True(System.IO.File.Exists(item.TemporaryPath));
+
+        System.IO.File.Delete(item.NewPath);
+        await fixture.Normalizer.ReconcileAsync(CancellationToken.None);
+
+        batch = (await fixture.Repository.GetMaintenanceBatchByOperationRequestAsync(request.Id, CancellationToken.None))!;
+        Assert.Equal(RenameItemStatus.Renamed, Assert.Single(batch.RenameItems).Status);
+        Assert.True(System.IO.File.Exists(item.NewPath));
+    }
+
+    [Fact]
+    public async Task ReconcileFinishesACancelledBatchWithoutRenamingFilesItNeverStarted()
+    {
+        await using var fixture = await RenameFixture.CreateAsync();
+        fixture.Rules = new("{family}-{style}", "organized", true);
+        var (source, request) = await fixture.AuthorizeSingleAsync(Path.Join("old", "font.ttf"));
+        using var cancellation = new CancellationTokenSource();
+        fixture.Directories.AfterCreate = cancellation.Cancel;
+        fixture.Directories.RemoveError = "directory-remove-failed: denied";
+        var cancelled = await fixture.Normalizer.ExecuteAsync(request, cancellation.Token);
+        Assert.Equal(MaintenanceBatchStatus.Cancelled, cancelled.Status);
+        fixture.Directories.RemoveError = null;
+
+        await fixture.Normalizer.ReconcileAsync(CancellationToken.None);
+
+        var batch = (await fixture.Repository.GetMaintenanceBatchByOperationRequestAsync(request.Id, CancellationToken.None))!;
+        Assert.Equal(MaintenanceBatchStatus.Cancelled, batch.Status);
+        Assert.Equal(RenameItemStatus.Pending, Assert.Single(batch.RenameItems).Status);
+        Assert.Equal(0, fixture.FileSystem.MoveCount);
+        Assert.True(System.IO.File.Exists(source.Path));
+        Assert.False(Directory.Exists(Path.Join(fixture.Root, "organized")));
+    }
+
+    [Fact]
+    public async Task DirectoryThatCouldNotBeCreatedFirstIsCreatedForALaterFileOfTheBatch()
+    {
+        await using var fixture = await RenameFixture.CreateAsync();
+        fixture.Rules = new("{family}-{style}-{fingerprint}", "organized", false);
+        await fixture.PublishAsync([await fixture.AddAsync(1, "a.ttf"), await fixture.AddAsync(2, "b.ttf")]);
+        await fixture.SaveAnalysisAsync();
+        await fixture.Candidates.GetCurrentAsync(CancellationToken.None);
+        var request = (await fixture.Normalizer.CreateCurrentRequestAsync(CancellationToken.None))!;
+        fixture.Directories.CreateErrors.Enqueue("directory-create-failed: denied");
+
+        var batch = await fixture.Normalizer.ExecuteAsync(request, CancellationToken.None);
+
+        Assert.Equal([RenameItemStatus.FailedIo, RenameItemStatus.Renamed], batch.RenameItems.Select(item => item.Status));
+        Assert.True(Assert.Single(Assert.Single(await fixture.Manifests.LoadAllAsync(CancellationToken.None)).Directories, record => record.Action == RenameDirectoryAction.Create).CreatedByBatch);
+    }
+
+    [Fact]
+    public async Task DamagedBatchDoesNotStopRecoveryOrRenamesOfOthers()
+    {
+        await using var fixture = await RenameFixture.CreateAsync();
+        var damaged = Path.Join(fixture.Root, "manifests", 99.ToString("D20", System.Globalization.CultureInfo.InvariantCulture));
+        Directory.CreateDirectory(damaged);
+        await System.IO.File.WriteAllTextAsync(Path.Join(damaged, "intent.json"), "{", TestContext.Current.CancellationToken);
+        var (_, request) = await fixture.AuthorizeSingleAsync("old.ttf");
+        fixture.FileSystem.AfterMove = () => throw new SimulatedCrashException();
+        await Assert.ThrowsAsync<SimulatedCrashException>(() => fixture.Normalizer.ExecuteAsync(request, CancellationToken.None));
+        fixture.FileSystem.AfterMove = null;
+
+        await fixture.Normalizer.ReconcileAsync(CancellationToken.None);
+
+        var batch = (await fixture.Repository.GetMaintenanceBatchByOperationRequestAsync(request.Id, CancellationToken.None))!;
+        Assert.Equal(RenameItemStatus.Renamed, Assert.Single(batch.RenameItems).Status);
+        await Assert.ThrowsAnyAsync<Exception>(() => fixture.Manifests.LoadAllAsync(CancellationToken.None));
+        Assert.Single(await fixture.Manifests.LoadReadableAsync((_, _) => { }, CancellationToken.None));
+    }
+
     [Fact]
     public async Task FolderThatDiffersOnlyInCaseOnACaseInsensitiveVolumeIsNotMoved()
     {
@@ -937,6 +1053,15 @@ public class FontFilenameNormalizerTests
             return File(id, name, Face("Example", "Regular")) with { Path = path, PhysicalIdentity = new PlatformPhysicalFileIdentityProvider().GetIdentity(path), Size = bytes.Length, ModifiedUtc = System.IO.File.GetLastWriteTimeUtc(path), Sha256 = SHA256.HashData(bytes) };
         }
 
+        public async Task<(FontFileRecord Source, OperationRequest Request)> AuthorizeSingleAsync(string name)
+        {
+            var source = await AddAsync(1, name);
+            await PublishAsync([source]);
+            await SaveAnalysisAsync();
+            await Candidates.GetCurrentAsync(CancellationToken.None);
+            return (source, (await Normalizer.CreateCurrentRequestAsync(CancellationToken.None))!);
+        }
+
         public async Task PublishAsync(IReadOnlyList<FontFileRecord> files)
         {
             var generation = await Repository.BeginGenerationAsync(FontInventoryInputComparer.Capture([], new FontDirectoryPolicyResolver(Root + AdditionalRoots, null, null, false), Jellyfin.Plugin.AssSubsetter.Fonts.Analysis.PhysicalFontAnalysisEvidenceSource.AnalysisCompatibilityKey), [], CancellationToken.None);
@@ -970,6 +1095,7 @@ public class FontFilenameNormalizerTests
     {
         private readonly PhysicalFontRenameDirectoryOperations _physical = new();
         public string? RemoveError { get; set; }
+        public Queue<string> CreateErrors { get; } = [];
         public Action? BeforeCreate { get; set; }
         public Action? AfterCreate { get; set; }
         public Action<string>? BeforeRemove { get; set; }
@@ -979,6 +1105,11 @@ public class FontFilenameNormalizerTests
         public async Task<FontRenameDirectoryResult> CreateDirectoryAsync(string path, string root, FontDirectoryPolicyResolver policy, CancellationToken token)
         {
             BeforeCreate?.Invoke();
+            if (CreateErrors.TryDequeue(out var error))
+            {
+                return new(false, null, error);
+            }
+
             var result = await _physical.CreateDirectoryAsync(path, root, policy, token);
             AfterCreate?.Invoke();
             return result;

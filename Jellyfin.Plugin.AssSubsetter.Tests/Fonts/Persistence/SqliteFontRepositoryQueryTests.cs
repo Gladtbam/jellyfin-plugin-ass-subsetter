@@ -258,13 +258,9 @@ public sealed partial class SqliteFontRepositoryTests
         await using var fixture = await SqliteRepositoryFixture.CreateAsync();
         var generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, CancellationToken.None);
-        var page = await fixture.Repository.LoadAnalysisBatchPageAsync((long)int.MaxValue + 1, 10, CancellationToken.None);
-        Assert.Equal(1, page.TotalCount);
-        Assert.Empty(page.Items);
         var summaries = await fixture.Repository.LoadAnalysisSummaryPageAsync((long)int.MaxValue + 1, 10, CancellationToken.None);
         Assert.Equal(1, summaries.TotalCount);
         Assert.Empty(summaries.Items);
-        Assert.Empty((await fixture.Repository.LoadMaintenanceBatchPageAsync(long.MaxValue, 10, null, CancellationToken.None)).Items);
         Assert.Empty((await fixture.Repository.LoadQuarantineItemPageAsync(long.MaxValue, 10, new HashSet<QuarantineItemStatus> { QuarantineItemStatus.Quarantined }, false, CancellationToken.None)).Items);
     }
 
@@ -490,10 +486,8 @@ public sealed partial class SqliteFontRepositoryTests
             }
         });
 
-        var page = await fixture.Repository.LoadAnalysisBatchPageAsync(0, 1, token);
-        Assert.Equal(2, page.TotalCount);
-        var newest = Assert.Single(page.Items);
-        Assert.Equal(publishedBatches[1], newest.Id);
+        var newest = await fixture.Repository.GetAnalysisBatchAsync(publishedBatches[1], token);
+        Assert.NotNull(newest);
         Assert.Collection(newest.Groups,
             group => Assert.Equal("font-1-a.ttf", Assert.Single(group.Members).Reason),
             group => Assert.Equal("font-1-b.ttf", Assert.Single(group.Members).Reason));
@@ -613,6 +607,43 @@ public sealed partial class SqliteFontRepositoryTests
             {
                 Kind = kind, Status = status, IdempotencyKey = key, RequestJson = json, CreatedUtc = DateTimeOffset.UnixEpoch
             }, token);
+    }
+
+    [Fact]
+    public async Task ActiveQuarantineFiles_ShouldNotHoldAnotherFileThatTookAnImportedIdentifier()
+    {
+        // A rebuilt catalog numbers its files from 1 again, while items imported from manifests keep their old identifiers.
+        await using var fixture = await SqliteRepositoryFixture.CreateAsync();
+        var token = TestContext.Current.CancellationToken;
+        var generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+        await fixture.Repository.WriteInventoryAsync(generation, [CreateFile("unrelated.ttf", "Unrelated"), CreateFile("quarantined.ttf", "Quarantined")], token);
+        var held = DateTimeOffset.UnixEpoch.AddDays(1);
+        await AddQuarantineItemAsync(fixture, "imported", 1, "from-the-old-catalog.ttf", QuarantineItemStatus.Quarantined, held, token);
+        await AddQuarantineItemAsync(fixture, "current", 2, "quarantined.ttf", QuarantineItemStatus.Quarantined, held, token);
+
+        Assert.Equal([2L], await fixture.Repository.LoadActiveQuarantineFileIdsAsync([1, 2], token));
+    }
+
+    [Fact]
+    public async Task CandidateReads_ShouldAcceptMoreFilesThanSqliteAcceptsParameters()
+    {
+        await using var fixture = await SqliteRepositoryFixture.CreateAsync();
+        var token = TestContext.Current.CancellationToken;
+        const int Count = 33_000;
+        var generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+        await fixture.Repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, token);
+        long[] many = [.. Enumerable.Range(1, Count).Select(id => (long)id)];
+        await fixture.Repository.CreateOperationRequestAsync(new OperationRequest
+        {
+            Kind = FontOperationKind.Quarantine,
+            Status = OperationRequestStatus.Pending,
+            IdempotencyKey = "large-selection",
+            RequestJson = System.Text.Json.JsonSerializer.Serialize(new { batchId = 1, selectedFileIds = many }),
+            CreatedUtc = DateTimeOffset.UnixEpoch
+        }, token);
+
+        Assert.Equal(0, (await fixture.Repository.GetLatestCompleteAnalysisSummaryAsync(token))!.Value.EligibleQuarantineCount);
+        Assert.Empty(await fixture.Repository.LoadQuarantineCandidateFileIdsAsync(1, many, token));
     }
 
     [Theory]

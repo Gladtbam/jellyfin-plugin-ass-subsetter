@@ -58,7 +58,7 @@ internal sealed class SqliteInventoryWriter : IAsyncDisposable
                     "INSERT INTO font_path_alias(file_id, path, normalized_path) VALUES ($fileId, $path, $normalizedPath);",
                     ("$fileId", fileId),
                     ("$path", alias),
-                    ("$normalizedPath", OperatingSystem.IsWindows() ? alias.ToUpperInvariant() : alias))
+                    ("$normalizedPath", FontPathComparison.Key(alias)))
                     .ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
 

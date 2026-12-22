@@ -76,8 +76,8 @@ public static class FontInventoryInputComparer
     // before variable data; database identifiers, errors and analysis scores are left out.
     private static string HashInventory(IReadOnlyList<FontFileRecord> files)
     {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        using (var writer = new BinaryWriter(new BufferedStream(new HashingStream(hash), 64 * 1024), Encoding.UTF8))
+        using var hash = SHA256.Create();
+        using (var writer = new BinaryWriter(new BufferedStream(new CryptoStream(Stream.Null, hash, CryptoStreamMode.Write), 64 * 1024), Encoding.UTF8))
         {
             writer.Write("font-inventory-v2");
             writer.Write(files.Count);
@@ -87,7 +87,7 @@ public static class FontInventoryInputComparer
             }
         }
 
-        return Convert.ToHexString(hash.GetHashAndReset());
+        return Convert.ToHexString(hash.Hash!);
     }
 
     private static void WriteFile(BinaryWriter writer, FontFileRecord file)
@@ -204,33 +204,5 @@ public static class FontInventoryInputComparer
         {
             writer.Write(value);
         }
-    }
-
-    /// <summary>A write-only stream that appends everything written to it to a digest.</summary>
-    private sealed class HashingStream(IncrementalHash hash) : Stream
-    {
-        public override bool CanRead => false;
-
-        public override bool CanSeek => false;
-
-        public override bool CanWrite => true;
-
-        public override long Length => throw new NotSupportedException();
-
-        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
-
-        public override void Flush()
-        {
-        }
-
-        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-
-        public override void SetLength(long value) => throw new NotSupportedException();
-
-        public override void Write(byte[] buffer, int offset, int count) => hash.AppendData(buffer, offset, count);
-
-        public override void Write(ReadOnlySpan<byte> buffer) => hash.AppendData(buffer);
     }
 }

@@ -256,7 +256,7 @@ internal static class FontDatabaseRows
         public string SummaryJson { get; set; } = null!;
     }
 
-    internal sealed class QuarantineItemRow
+    internal class QuarantineItemRow
     {
         public long Id { get; set; }
 

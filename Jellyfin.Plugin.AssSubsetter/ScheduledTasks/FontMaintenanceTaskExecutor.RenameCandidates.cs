@@ -11,9 +11,6 @@ namespace Jellyfin.Plugin.AssSubsetter.ScheduledTasks;
 /// <content>Runs candidate calculation within the existing shared font task gate.</content>
 public sealed partial class FontMaintenanceTaskExecutor
 {
-    private Task<FontTaskExecutionResult> RunCandidateRefreshAsync(CancellationToken cancellationToken)
-        => RunExclusiveAsync(() => RefreshClaimedCandidatesAsync(cancellationToken), cancellationToken);
-
     private async Task<FontTaskExecutionResult> RefreshClaimedCandidatesAsync(CancellationToken cancellationToken)
     {
         var group = await _repository.ClaimRenameCandidateRefreshGroupAsync(cancellationToken).ConfigureAwait(false);

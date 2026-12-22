@@ -115,17 +115,6 @@ internal static partial class LibassNative
         string? config,
         int update);
 
-    /// <summary>
-    ///     Sets the fonts directory for the library.
-    /// </summary>
-    /// <param name="library">ASS_Library handle.</param>
-    /// <param name="fontsDir">Path to directory containing font files.</param>
-    [LibraryImport(LibassLibrary, EntryPoint = "ass_set_fonts_dir", StringMarshalling = StringMarshalling.Utf8)]
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial void AssSetFontsDir(
-        IntPtr library,
-        string fontsDir);
-
     /// <summary>Registers a font attachment supplied in memory.</summary>
     [LibraryImport(LibassLibrary, EntryPoint = "ass_add_font", StringMarshalling = StringMarshalling.Utf8)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
@@ -135,20 +124,6 @@ internal static partial class LibassNative
     [LibraryImport(LibassLibrary, EntryPoint = "ass_read_memory", StringMarshalling = StringMarshalling.Utf8)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static unsafe partial IntPtr AssReadMemory(IntPtr library, byte* data, nuint dataSize, string? codepage);
-
-    /// <summary>
-    ///     Reads a subtitle file and creates an ASS_Track.
-    /// </summary>
-    /// <param name="library">ASS_Library handle.</param>
-    /// <param name="fname">Path to the ASS/SSA subtitle file.</param>
-    /// <param name="codepage">Character encoding, or null for auto-detection.</param>
-    /// <returns>ASS_Track handle, or <see cref="IntPtr.Zero" /> on failure.</returns>
-    [LibraryImport(LibassLibrary, EntryPoint = "ass_read_file", StringMarshalling = StringMarshalling.Utf8)]
-    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial IntPtr AssReadFile(
-        IntPtr library,
-        string fname,
-        string? codepage);
 
     /// <summary>
     ///     Frees an ASS_Track.

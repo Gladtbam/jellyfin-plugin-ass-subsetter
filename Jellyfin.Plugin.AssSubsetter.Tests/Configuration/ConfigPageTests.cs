@@ -290,12 +290,13 @@ public class ConfigPageTests
             Assert.Contains("generationId: context.generationId", call, StringComparison.Ordinal);
             Assert.Contains("analysisBatchId: context.analysisBatchId", call, StringComparison.Ordinal);
             Assert.Contains("ruleFingerprint: context.ruleFingerprint", call, StringComparison.Ordinal);
+            Assert.Contains("selectedFileIds: selected", call, StringComparison.Ordinal);
         }
         else
         {
-            Assert.Contains("batchId:", call, StringComparison.Ordinal);
+            Assert.Contains("batchId: batchId", call, StringComparison.Ordinal);
+            Assert.Contains("selectedFileIds: byBatch.get(batchId)", call, StringComparison.Ordinal);
         }
-        Assert.Contains(route == "operations/restore" ? "selectedFileIds: fileIds" : "selectedFileIds: selected", call, StringComparison.Ordinal);
         AssertKeyedByRequest(html, call);
     }
 
@@ -358,8 +359,8 @@ public class ConfigPageTests
 
         Assert.All(_relationshipExplanationFields,
             value => Assert.Contains(value, html, StringComparison.Ordinal));
-        Assert.Contains("className = 'fontPathGrid'", html, StringComparison.Ordinal);
-        Assert.Contains("className = 'fontScoreGrid'", html, StringComparison.Ordinal);
+        Assert.Contains("'fontPathGrid'", html, StringComparison.Ordinal);
+        Assert.Contains("'fontScoreGrid'", html, StringComparison.Ordinal);
         Assert.Contains("#ReportRelationshipFilter option", html, StringComparison.Ordinal);
         Assert.Contains("#ReportActionFilter option", html, StringComparison.Ordinal);
         Assert.DoesNotContain("innerHTML", html, StringComparison.Ordinal);
@@ -444,6 +445,13 @@ public class ConfigPageTests
             // Quarantine requests go through queueQuarantine, which passes the same body on to queueOperation.
             marker = $"queueQuarantine('{route}', {{";
             start = html.IndexOf(marker, StringComparison.Ordinal);
+        }
+
+        if (start < 0 && html.Contains($"queueByBatch('{route}', ", StringComparison.Ordinal))
+        {
+            // Restore and rename rollback send one request per source batch, all with the body built in queueByBatch.
+            marker = "queueOperation(path, {";
+            start = html.IndexOf(marker, html.IndexOf("function queueByBatch(", StringComparison.Ordinal), StringComparison.Ordinal);
         }
 
         Assert.True(start >= 0, $"Operation call for route '{route}' was not found.");

@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 
@@ -63,14 +64,8 @@ internal static class StandaloneFace
         var span = font.AsSpan();
         BinaryPrimitives.WriteUInt32BigEndian(span[..4], face.ScalerType);
         BinaryPrimitives.WriteUInt16BigEndian(span.Slice(4, 2), (ushort)tables.Length);
-        var power = 1;
-        var log = 0;
-        while (power * 2 <= tables.Length)
-        {
-            power *= 2;
-            log++;
-        }
-
+        var log = BitOperations.Log2((uint)tables.Length);
+        var power = 1 << log;
         BinaryPrimitives.WriteUInt16BigEndian(span.Slice(6, 2), unchecked((ushort)(power * TableRecordLength)));
         BinaryPrimitives.WriteUInt16BigEndian(span.Slice(8, 2), (ushort)log);
         BinaryPrimitives.WriteUInt16BigEndian(span.Slice(10, 2), (ushort)((tables.Length - power) * TableRecordLength));
@@ -85,7 +80,7 @@ internal static class StandaloneFace
             {
                 tableOffset = offset;
                 tableLength = replacement.Length;
-                checksum = Checksum(replacement);
+                checksum = SfntChecksum.Compute(replacement);
                 replacement.CopyTo(span[tableOffset..]);
                 offset = (int)Align4((long)offset + replacement.Length);
             }
@@ -112,25 +107,6 @@ internal static class StandaloneFace
         }
 
         return font;
-    }
-
-    /// <summary>The OpenType table checksum: the sum of the table's big-endian 32-bit words, padded with zeros.</summary>
-    private static uint Checksum(ReadOnlySpan<byte> data)
-    {
-        uint sum = 0;
-        var index = 0;
-        for (; index + 4 <= data.Length; index += 4)
-        {
-            sum = unchecked(sum + BinaryPrimitives.ReadUInt32BigEndian(data.Slice(index, 4)));
-        }
-
-        uint last = 0;
-        for (var shift = 24; index < data.Length; index++, shift -= 8)
-        {
-            last |= (uint)data[index] << shift;
-        }
-
-        return unchecked(sum + last);
     }
 
     private static long Align4(long value) => (value + 3) & ~3L;

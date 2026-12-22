@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.Naming;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
@@ -10,8 +11,6 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 /// <summary>Owns the persisted selection format shared by request creation and manifest recovery.</summary>
 internal static class FontOperationRequestPayloadCodec
 {
-    private static readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web);
-
     public static string CreateSelectionJson(long batchId, IReadOnlyList<long> selectedFileIds)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batchId);
@@ -27,14 +26,18 @@ internal static class FontOperationRequestPayloadCodec
             throw new ArgumentOutOfRangeException(nameof(selectedFileIds), "Physical-file identifiers must be positive.");
         }
 
-        return JsonSerializer.Serialize(new SelectionPayload(batchId, normalizedIds), _jsonOptions);
+        return JsonSerializer.Serialize(new FontOperationRequestPayload(batchId, normalizedIds), JsonSerializerOptions.Web);
     }
+
+    public static FontOperationRequestPayload ParseSelection(string requestJson)
+        => JsonSerializer.Deserialize<FontOperationRequestPayload>(requestJson, JsonSerializerOptions.Web)
+            ?? throw new InvalidOperationException("The operation request payload is invalid.");
 
     public static bool MatchesSelectionJson(string requestJson, long batchId, IReadOnlyList<long> selectedFileIds)
     {
         try
         {
-            var payload = JsonSerializer.Deserialize<SelectionPayload>(requestJson, _jsonOptions);
+            var payload = JsonSerializer.Deserialize<FontOperationRequestPayload>(requestJson, JsonSerializerOptions.Web);
             return payload is not null
                 && payload.BatchId == batchId
                 && payload.SelectedFileIds is not null
@@ -70,22 +73,14 @@ internal static class FontOperationRequestPayloadCodec
             }
         }
 
-        return JsonSerializer.Serialize(payload, _jsonOptions);
+        return JsonSerializer.Serialize(payload, JsonSerializerOptions.Web);
     }
 
     public static FontRenameExecutionPayload ParseRenameExecution(string requestJson)
     {
-        var payload = JsonSerializer.Deserialize<FontRenameExecutionPayload>(requestJson, _jsonOptions)
+        var payload = JsonSerializer.Deserialize<FontRenameExecutionPayload>(requestJson, JsonSerializerOptions.Web)
             ?? throw new ArgumentException("Invalid filename execution payload.", nameof(requestJson));
         _ = CreateRenameExecutionJson(payload);
         return payload;
     }
-
-    public static bool OverlapsRenameAuthorization(FontRenameExecutionPayload left, FontRenameExecutionPayload right)
-        => left.Items.Any(a => right.Items.Any(b =>
-            FontPathComparison.Comparer.Equals(a.OldPath, b.OldPath) || FontPathComparison.Comparer.Equals(a.NewPath, b.NewPath)
-            || FontPathComparison.Comparer.Equals(a.OldPath, b.NewPath) || FontPathComparison.Comparer.Equals(a.NewPath, b.OldPath)
-            || (!string.IsNullOrEmpty(a.Evidence.PhysicalIdentity) && a.Evidence.PhysicalIdentity == b.Evidence.PhysicalIdentity)));
-
-    private sealed record SelectionPayload(long BatchId, IReadOnlyList<long> SelectedFileIds);
 }

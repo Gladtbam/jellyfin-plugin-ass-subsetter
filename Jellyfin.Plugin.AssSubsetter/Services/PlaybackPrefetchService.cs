@@ -34,7 +34,7 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
     ///     to avoid redundant work. Key format: "{SessionId}_{ItemId}".
     /// </summary>
     private readonly ConcurrentDictionary<string, byte> _triggeredPrefetches = new();
-    private readonly ConcurrentDictionary<string, Lazy<Task>> _prefetchTasks = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Task> _prefetchTasks = new(StringComparer.Ordinal);
     private readonly Lock _taskGate = new();
     private readonly CancellationTokenSource _stoppingCts = new();
 
@@ -72,7 +72,7 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
     /// <summary>
     ///     Gets the number of currently tracked prefetch tasks.
     /// </summary>
-    internal int ActivePrefetchTaskCount => _prefetchTasks.Count;
+    internal int ActivePrefetchTaskCount => RunningPrefetches().Length;
 
     /// <summary>Unsubscribes from playback events, cancels prefetch work, and disposes its cancellation source.</summary>
     public void Dispose()
@@ -103,16 +103,8 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
     /// <returns>A task representing shutdown of in-flight prefetch work.</returns>
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        try
-        {
-            _sessionManager.PlaybackProgress -= OnPlaybackProgress;
-            _sessionManager.PlaybackStopped -= OnPlaybackStopped;
-        }
-        catch (ObjectDisposedException)
-        {
-            // Ignore exceptions if the manager is already disposed during shutdown
-        }
-
+        _sessionManager.PlaybackProgress -= OnPlaybackProgress;
+        _sessionManager.PlaybackStopped -= OnPlaybackStopped;
         lock (_taskGate)
         {
             _stopping = true;
@@ -133,12 +125,7 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
     {
         lock (_taskGate)
         {
-            return
-            [
-                .. _prefetchTasks.Values
-                    .Where(static lazy => lazy.IsValueCreated)
-                    .Select(static lazy => lazy.Value)
-            ];
+            return [.. _prefetchTasks.Values];
         }
     }
 
@@ -172,26 +159,15 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
         var sessionId = e.Session?.Id ?? string.Empty;
         var prefetchKey = $"{sessionId}_{episode.Id}";
 
-        Lazy<Task>? candidate = null;
-        candidate = new Lazy<Task>(
-            () => Task.Run(
-                () => RunTrackedPrefetchAsync(prefetchKey, candidate!, episode),
-                CancellationToken.None),
-            LazyThreadSafetyMode.ExecutionAndPublication);
         lock (_taskGate)
         {
-            if (_stopping || !_triggeredPrefetches.TryAdd(prefetchKey, 0))
+            // A prefetch still running from before a replay covers the replay too.
+            if (_stopping || !_triggeredPrefetches.TryAdd(prefetchKey, 0) || _prefetchTasks.ContainsKey(prefetchKey))
             {
                 return;
             }
 
-            var tracked = _prefetchTasks.GetOrAdd(prefetchKey, candidate);
-            if (!ReferenceEquals(tracked, candidate))
-            {
-                return;
-            }
-
-            _ = candidate.Value;
+            _prefetchTasks.Add(prefetchKey, Task.Run(() => RunTrackedPrefetchAsync(prefetchKey, episode), CancellationToken.None));
         }
 
         if (_logger.IsEnabled(LogLevel.Information))
@@ -205,7 +181,7 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
         }
     }
 
-    private async Task RunTrackedPrefetchAsync(string prefetchKey, Lazy<Task> trackedTask, Episode episode)
+    private async Task RunTrackedPrefetchAsync(string prefetchKey, Episode episode)
     {
         try
         {
@@ -221,8 +197,10 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
         }
         finally
         {
-            ((ICollection<KeyValuePair<string, Lazy<Task>>>)_prefetchTasks)
-                .Remove(new KeyValuePair<string, Lazy<Task>>(prefetchKey, trackedTask));
+            lock (_taskGate)
+            {
+                _prefetchTasks.Remove(prefetchKey);
+            }
         }
     }
 
@@ -265,9 +243,9 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
         }
 
         // The same subtitle streams playback resolves, so the prefetched cache entries are the ones playback requests.
-        var assPaths = _subtitleStreamResolver.GetExternalAssPaths(nextEpisode);
+        var subtitles = _subtitleStreamResolver.GetExternalAssSubtitles(nextEpisode);
 
-        if (assPaths.Count == 0)
+        if (subtitles.Count == 0)
         {
             if (_logger.IsEnabled(LogLevel.Debug))
             {
@@ -279,11 +257,10 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
 
         if (_logger.IsEnabled(LogLevel.Information))
         {
-            _logger.LogInformation("[AssSubsetter] Found {Count} ASS subtitle file(s) for next episode. Starting prefetch...", assPaths.Count);
+            _logger.LogInformation("[AssSubsetter] Found {Count} ASS subtitle file(s) for next episode. Starting prefetch...", subtitles.Count);
         }
 
-        var geometry = _subtitleStreamResolver.GetVideoGeometry(nextEpisode);
-        foreach (var assPath in assPaths)
+        foreach (var (assPath, geometry) in subtitles)
         {
             cancellationToken.ThrowIfCancellationRequested();
             try
@@ -377,16 +354,8 @@ public class PlaybackPrefetchService : IHostedService, IDisposable
 
         if (disposing)
         {
-            try
-            {
-                _sessionManager.PlaybackProgress -= OnPlaybackProgress;
-                _sessionManager.PlaybackStopped -= OnPlaybackStopped;
-            }
-            catch (ObjectDisposedException)
-            {
-                // Ignore exceptions if the manager is already disposed during shutdown
-            }
-
+            _sessionManager.PlaybackProgress -= OnPlaybackProgress;
+            _sessionManager.PlaybackStopped -= OnPlaybackStopped;
             lock (_taskGate)
             {
                 _stopping = true;

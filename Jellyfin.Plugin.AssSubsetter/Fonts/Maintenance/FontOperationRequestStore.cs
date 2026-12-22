@@ -33,7 +33,7 @@ public sealed class FontOperationRequestStore
     /// <exception cref="ArgumentException">Thrown when the selection or key is empty.</exception>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when a batch or file identifier is not positive.</exception>
     /// <exception cref="InvalidOperationException">Thrown when the key already identifies a different immutable request.</exception>
-    public async Task<OperationRequest> CreateAsync(
+    public Task<OperationRequest> CreateAsync(
         FontOperationKind kind,
         long batchId,
         IReadOnlyList<long> selectedFileIds,
@@ -46,23 +46,12 @@ public sealed class FontOperationRequestStore
             throw new ArgumentException("Filename execution requires server-computed authorization.", nameof(kind));
         }
 
-        var payloadJson = FontOperationRequestPayloadCodec.CreateSelectionJson(batchId, selectedFileIds);
-        var request = new OperationRequest
-        {
-            Kind = kind,
-            Status = OperationRequestStatus.Pending,
-            AnalysisBatchId = kind == FontOperationKind.Quarantine ? batchId : null,
-            IdempotencyKey = idempotencyKey.Trim(),
-            RequestJson = payloadJson,
-            CreatedUtc = _timeProvider.GetUtcNow()
-        };
-        var persisted = await _repository.CreateOperationRequestAsync(request, cancellationToken).ConfigureAwait(false);
-        if (persisted.Kind != request.Kind || !string.Equals(persisted.RequestJson, request.RequestJson, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException("The idempotency key already identifies a different immutable request.");
-        }
-
-        return persisted;
+        return PersistAsync(
+            kind,
+            kind == FontOperationKind.Quarantine ? batchId : null,
+            idempotencyKey,
+            FontOperationRequestPayloadCodec.CreateSelectionJson(batchId, selectedFileIds),
+            cancellationToken);
     }
 
     /// <summary>Persists exact server-side evidence and targets for authorized file moves.</summary>
@@ -70,26 +59,16 @@ public sealed class FontOperationRequestStore
     /// <param name="idempotencyKey">The unique retry key.</param>
     /// <param name="cancellationToken">Cancels persistence.</param>
     /// <returns>The new request or the identical existing request.</returns>
-    public async Task<OperationRequest> CreateRenameExecutionAsync(FontRenameExecutionPayload payload, string idempotencyKey, CancellationToken cancellationToken)
+    public Task<OperationRequest> CreateRenameExecutionAsync(FontRenameExecutionPayload payload, string idempotencyKey, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(payload);
         ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
-        var request = new OperationRequest
-        {
-            Kind = FontOperationKind.NormalizeNames,
-            Status = OperationRequestStatus.Pending,
-            AnalysisBatchId = payload.AnalysisBatchId,
-            IdempotencyKey = idempotencyKey.Trim(),
-            RequestJson = FontOperationRequestPayloadCodec.CreateRenameExecutionJson(payload),
-            CreatedUtc = _timeProvider.GetUtcNow()
-        };
-        var persisted = await _repository.CreateOperationRequestAsync(request, cancellationToken).ConfigureAwait(false);
-        if (persisted.Kind != request.Kind || persisted.RequestJson != request.RequestJson)
-        {
-            throw new InvalidOperationException("The idempotency key already identifies a different immutable request.");
-        }
-
-        return persisted;
+        return PersistAsync(
+            FontOperationKind.NormalizeNames,
+            payload.AnalysisBatchId,
+            idempotencyKey,
+            FontOperationRequestPayloadCodec.CreateRenameExecutionJson(payload),
+            cancellationToken);
     }
 
     /// <summary>Finds an existing immutable selection request only when its key identifies the exact proposed operation.</summary>
@@ -150,7 +129,7 @@ public sealed class FontOperationRequestStore
     /// <param name="cancellationToken">A token that cancels request persistence.</param>
     /// <returns>The new request, or the existing identical request for the key.</returns>
     /// <exception cref="ArgumentException">Thrown when the operation is not a task-only operation or the key is empty.</exception>
-    public async Task<OperationRequest> CreateTaskAsync(
+    public Task<OperationRequest> CreateTaskAsync(
         FontOperationKind kind,
         string idempotencyKey,
         CancellationToken cancellationToken)
@@ -161,12 +140,18 @@ public sealed class FontOperationRequestStore
         }
 
         ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
+        return PersistAsync(kind, null, idempotencyKey, "{}", cancellationToken);
+    }
+
+    private async Task<OperationRequest> PersistAsync(FontOperationKind kind, long? analysisBatchId, string idempotencyKey, string requestJson, CancellationToken cancellationToken)
+    {
         var request = new OperationRequest
         {
             Kind = kind,
             Status = OperationRequestStatus.Pending,
+            AnalysisBatchId = analysisBatchId,
             IdempotencyKey = idempotencyKey.Trim(),
-            RequestJson = "{}",
+            RequestJson = requestJson,
             CreatedUtc = _timeProvider.GetUtcNow()
         };
         var persisted = await _repository.CreateOperationRequestAsync(request, cancellationToken).ConfigureAwait(false);

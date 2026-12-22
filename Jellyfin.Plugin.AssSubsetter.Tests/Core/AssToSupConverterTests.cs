@@ -116,6 +116,30 @@ public sealed class AssToSupConverterTests : IDisposable
     }
 
     [Fact]
+    public void Compose_ShouldKeepAColorBlendedOverItself()
+    {
+        // Every pair of partial coverages: white glow under a white antialiased edge must not turn black.
+        using var images = new AssImages();
+        var above = new byte[255 * 255];
+        var below = new byte[255 * 255];
+        for (var i = 0; i < above.Length; i++)
+        {
+            above[i] = (byte)((i % 255) + 1);
+            below[i] = (byte)((i / 255) + 1);
+        }
+
+        var edge = images.Add(0, 0, 255, 255, 255, 0xFFFEFD00, above);
+        var glow = images.Add(0, 0, 255, 255, 255, 0xFFFEFD00, below, edge);
+
+        var bitmap = Assert.Single(new SupFrameComposer().Compose(glow, 255, 255).ToArray());
+
+        for (var offset = 0; offset < above.Length * 4; offset += 4)
+        {
+            Assert.Equal((255, 254, 253), (bitmap.Pixels[offset], bitmap.Pixels[offset + 1], bitmap.Pixels[offset + 2]));
+        }
+    }
+
+    [Fact]
     public void Compose_ShouldMatchPerPixelBlendingInOneOrTwoRegions()
     {
         var random = new Random(20261205);
@@ -409,9 +433,9 @@ public sealed class AssToSupConverterTests : IDisposable
     {
         var artifact = new SubsetArtifact(Script(events), [new SubsetFontAttachment("fixture.ttf", "font/ttf", GeneratedAnalysisFont.Create())]);
         var output = Path.Join(_tempDir, "subtitle.sup");
-        using var converter = new AssToSupConverter(() => new PluginConfiguration(), NullLogger<AssToSupConverter>.Instance, new PreparedProcessor(artifact));
+        var converter = new AssToSupConverter(() => new PluginConfiguration(), NullLogger<AssToSupConverter>.Instance, new PreparedProcessor(artifact));
 
-        Assert.True(await converter.ConvertAsync("not-read.ass", output, 640, 360, TestContext.Current.CancellationToken));
+        Assert.True(await converter.ConvertAsync("not-read.ass", output, new VideoGeometry(640, 360), TestContext.Current.CancellationToken));
 
         var sets = new List<DecodedSet>();
         DecodedSet? current = null;
@@ -500,14 +524,12 @@ public sealed class AssToSupConverterTests : IDisposable
 
                     var offset = ((dstY * cropW) + dstX) * 4;
                     int dstR = canvas[offset], dstG = canvas[offset + 1], dstB = canvas[offset + 2], dstA = canvas[offset + 3];
-                    var outA = alpha + (((dstA * (255 - alpha)) + 127) / 255);
-                    if (outA > 0)
-                    {
-                        canvas[offset] = (byte)(((r * alpha) + (dstR * dstA * (255 - alpha) / 255) + (outA / 2)) / outA);
-                        canvas[offset + 1] = (byte)(((g * alpha) + (dstG * dstA * (255 - alpha) / 255) + (outA / 2)) / outA);
-                        canvas[offset + 2] = (byte)(((b * alpha) + (dstB * dstA * (255 - alpha) / 255) + (outA / 2)) / outA);
-                        canvas[offset + 3] = (byte)Math.Min(outA, 255);
-                    }
+                    var outA = alpha + (dstA * (255 - alpha) / 255m);
+                    byte Blend(int above, int below) => checked((byte)Math.Round(((above * alpha) + (below * dstA * (255 - alpha) / 255m)) / outA, MidpointRounding.AwayFromZero));
+                    canvas[offset] = Blend(r, dstR);
+                    canvas[offset + 1] = Blend(g, dstG);
+                    canvas[offset + 2] = Blend(b, dstB);
+                    canvas[offset + 3] = (byte)Math.Round(outA, MidpointRounding.AwayFromZero);
                 }
             }
         }
@@ -518,7 +540,7 @@ public sealed class AssToSupConverterTests : IDisposable
     private sealed record DecodedSet(uint Pts, List<PgsWindow> Objects, List<PgsWindow> Windows);
 
     private sealed class PreparedProcessor(SubsetArtifact artifact) : AssProcessor(
-        () => new PluginConfiguration(), (_, _, _) => Task.FromResult<Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.FontFileLease?>(null),
+        (_, _, _) => Task.FromResult<Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.FontFileLease?>(null),
         () => "test", new AssDocumentParser(), NullLogger<AssProcessor>.Instance)
     {
         public override Task<SubsetArtifact?> GenerateSupArtifactAsync(string inputAssPath, CancellationToken cancellationToken = default)

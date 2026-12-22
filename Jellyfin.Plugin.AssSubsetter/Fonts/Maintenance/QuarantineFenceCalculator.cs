@@ -27,7 +27,7 @@ public sealed class QuarantineFenceCalculator
     /// <param name="repository">The published inventory.</param>
     /// <param name="logger">Receives unreadable manifests and calculation failures.</param>
     /// <param name="identity">Reads the physical identity of the file now at a path.</param>
-    public QuarantineFenceCalculator(IQuarantineManifestStore manifests, IFontInventoryReader repository, ILogger logger, IPhysicalFileIdentityProvider? identity = null)
+    public QuarantineFenceCalculator(IQuarantineManifestStore manifests, IFontInventoryReader repository, ILogger<QuarantineFenceCalculator> logger, IPhysicalFileIdentityProvider? identity = null)
     {
         _manifests = manifests ?? throw new ArgumentNullException(nameof(manifests));
         _repository = repository ?? throw new ArgumentNullException(nameof(repository));
@@ -98,7 +98,11 @@ public sealed class QuarantineFenceCalculator
     private static bool MayNeedFence(QuarantineManifestItem item)
         => item.Status != QuarantineItemStatus.Restored || item.RestoredPath is not null;
 
-    private bool OriginalFilePresent(string path, string identity)
+    /// <summary>Checks whether the file now at a path is still the one with the given physical identity.</summary>
+    /// <param name="path">The original path of a moved font.</param>
+    /// <param name="identity">The moved font's physical identity.</param>
+    /// <returns><see langword="true"/> when that font is at the path; an unreadable path counts as absent.</returns>
+    internal bool OriginalFilePresent(string path, string identity)
     {
         try
         {

@@ -31,7 +31,7 @@ public sealed class AssProcessorTests : IDisposable
 
         _fontLibrary = new RuntimeFontLibraryFixture();
         var assParser = new AssDocumentParser();
-        _assProcessor = new AssProcessor(() => _config, _fontLibrary.Library, assParser, NullLogger<AssProcessor>.Instance);
+        _assProcessor = new AssProcessor(_fontLibrary.Library, assParser, NullLogger<AssProcessor>.Instance);
     }
 
     [Fact]
@@ -53,7 +53,6 @@ public sealed class AssProcessorTests : IDisposable
         Assert.True(result);
         Assert.True(File.Exists(outputAss));
         Assert.Equal(Content, await File.ReadAllTextAsync(outputAss, TestContext.Current.CancellationToken));
-        Assert.Empty(Directory.GetFiles(_tempDataPath, "*.partial.ass"));
     }
 
     [Fact]
@@ -76,7 +75,6 @@ public sealed class AssProcessorTests : IDisposable
 
         Assert.False(result);
         Assert.Equal("old-cache", await File.ReadAllTextAsync(outputAss, token));
-        Assert.Empty(Directory.GetFiles(_tempDataPath, "*.partial.ass"));
     }
 
     [Fact]
@@ -147,7 +145,6 @@ public sealed class AssProcessorTests : IDisposable
         string? requestedName = null;
         IReadOnlyCollection<uint>? requestedCharacters = null;
         var processor = new AssProcessor(
-            () => _config,
             (descriptor, characters, _) =>
             {
                 requestedName = descriptor.FontName;
@@ -187,7 +184,6 @@ public sealed class AssProcessorTests : IDisposable
         await File.WriteAllBytesAsync(other, [4, 5, 6], token);
         var observer = new RecordingFontDependencyObserver();
         var processor = new AssProcessor(
-            () => _config,
             (descriptor, _, _) => Task.FromResult<FontFileLease?>(new FontFileLease(descriptor.FontName == "OtherFont" ? other : shared, 0, () => ValueTask.CompletedTask)),
             () => "PREFIX",
             new AssDocumentParser(),
@@ -258,7 +254,7 @@ public sealed class AssProcessorTests : IDisposable
         + "[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Default,Hello";
 
     private AssProcessor CreateProcessor(Func<FontDescriptor, IReadOnlyCollection<uint>, CancellationToken, Task<FontFileLease?>> acquireFont)
-        => new(() => _config, acquireFont, () => "PREFIX", new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
+        => new(acquireFont, () => "PREFIX", new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
 
     public void Dispose()
     {

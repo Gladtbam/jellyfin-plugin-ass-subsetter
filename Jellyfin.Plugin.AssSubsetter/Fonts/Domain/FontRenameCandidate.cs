@@ -20,4 +20,19 @@ public sealed record FontRenameCandidate
 
     /// <summary>Gets the fingerprint suffix explicitly applied by collision resolution.</summary>
     public string? CollisionFingerprint { get; init; }
+
+    /// <summary>Creates the rename item this candidate becomes in a batch.</summary>
+    /// <returns>A pending item, or a skipped one when the candidate was excluded.</returns>
+    internal RenameItemRecord ToRenameItem() => new()
+    {
+        FileId = File.Id,
+        Evidence = File,
+        OldPath = File.Path,
+        NewPath = NewPath ?? string.Empty,
+        SourceRoot = SourceRoot ?? string.Empty,
+        NamingEvidence = NamingEvidence,
+        CollisionFingerprint = CollisionFingerprint,
+        Status = SkipReason is null ? RenameItemStatus.Pending : RenameItemStatus.Skipped,
+        Error = SkipReason
+    };
 }

@@ -117,7 +117,7 @@ internal abstract class SubtitleCacheFormat
 
         public override bool DrawsFallbackFonts => true;
 
-        public override int GetFrameRate(PluginConfiguration config) => Math.Clamp(config.AssToSupFrameRate, 10, 60);
+        public override int GetFrameRate(PluginConfiguration config) => AssToSupConverter.FrameRate(config);
 
         public override async Task<bool> GenerateAsync(string sourcePath, VideoGeometry video, string outputPath, Action<Func<long>> ensureCapacity, CancellationToken cancellationToken)
         {

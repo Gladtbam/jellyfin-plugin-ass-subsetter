@@ -501,6 +501,7 @@ public sealed class FontRelationshipClassifierTests
     [InlineData("different-font-metrics")]
     [InlineData("no-font-metrics")]
     [InlineData("newer-lacks-a-name")]
+    [InlineData("order-depends-on-reading")]
     public void Classify_SmallGlyphDifferenceShouldReplaceOnlyWithANewerMatchingRelease(string variant)
     {
         var older = Release(Face(coverage: Range(0, 1_599)), 1.003m);
@@ -510,6 +511,7 @@ public sealed class FontRelationshipClassifierTests
             "same-version" => (older, Release(newer, 1.003m)),
             "unreliable-version" => (older, Release(newer, 1.004m, reliable: false)),
             "different-font-metrics" => (older, Release(newer, 1.004m, "other-font-metrics")),
+            "order-depends-on-reading" => (Release(older, 1.9m), Release(newer, 1.10m)),
             "no-font-metrics" => (Release(older, 1.003m, string.Empty), Release(newer, 1.004m, string.Empty)),
             _ => (older with { Identity = WithLookupAlias(older.Identity, "EXAMPLE LEGACY") }, newer)
         };
@@ -520,6 +522,20 @@ public sealed class FontRelationshipClassifierTests
         Assert.False(result.LeftCanReplaceRight);
         Assert.False(result.RightCanReplaceLeft);
         Assert.Equal(["glyphs.bounded-difference"], result.EvidenceKeys);
+    }
+
+    [Fact]
+    public void Classify_RedrawnGlyphsNoCharacterMapsToShouldNotPassAsASmallGlyphDifference()
+    {
+        // The evidence counts only encoded glyphs, so the others may hide any number of changes.
+        var older = Release(Face(coverage: Range(0, 1_599)), 1.003m) with { UnencodedGlyphsFingerprint = Bytes("vertical-old") };
+        var newer = Release(GlyphVariant(Face(coverage: Range(0, 1_599), marker: "right"), 1), 1.004m) with { UnencodedGlyphsFingerprint = Bytes("vertical-new") };
+
+        var result = _classifier.Classify(older, newer);
+
+        Assert.Equal(FontRelationshipKind.VersionConflict, result.Kind);
+        Assert.False(result.LeftCanReplaceRight);
+        Assert.False(result.RightCanReplaceLeft);
     }
 
     [Theory]

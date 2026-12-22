@@ -97,7 +97,7 @@ internal static class LegacyCmap
                 continue;
             }
 
-            return Convert(encoding, codePage, codes, ambiguous);
+            return Convert(codePage, codes, ambiguous);
         }
 
         return null;
@@ -140,10 +140,10 @@ internal static class LegacyCmap
         return table;
     }
 
-    /// <summary>The Windows code page of a Windows cmap encoding, as FreeType, GDI and libass use it.</summary>
     private static LegacyCmapMappings? ReadFace(OpenTypeFace face)
         => face.Tables.TryGetValue(_cmapTag, out var cmap) && Read(cmap.Data.Span) is { Mappings.Count: > 0 } legacy ? legacy : null;
 
+    /// <summary>The Windows code page of a Windows cmap encoding, as FreeType, GDI and libass use it.</summary>
     private static int? CodePage(ushort encodingId) => encodingId switch
     {
         2 => 932,
@@ -154,7 +154,7 @@ internal static class LegacyCmap
         _ => null
     };
 
-    private static LegacyCmapMappings Convert(ushort encodingId, int codePage, Dictionary<int, ushort> codes, HashSet<int> ambiguous)
+    private static LegacyCmapMappings Convert(int codePage, Dictionary<int, ushort> codes, HashSet<int> ambiguous)
     {
         var codeOf = _codesByCodePage.GetOrAdd(codePage, BuildCodes);
         var mappings = new Dictionary<uint, ushort>();
@@ -178,7 +178,7 @@ internal static class LegacyCmap
             }
         }
 
-        return new LegacyCmapMappings(encodingId, codePage, mappings, complete);
+        return new LegacyCmapMappings(mappings, complete);
     }
 
     /// <summary>
@@ -216,7 +216,7 @@ internal static class LegacyCmap
 
     private static void ReadFormat0(ReadOnlySpan<byte> data, Dictionary<int, ushort> codes)
     {
-        EnsureRange(data.Length, 6, 256, "cmap format 0 glyphs");
+        FontFaceInspector.EnsureRange(data.Length, 6, 256, "cmap format 0 glyphs");
         for (var code = 0; code < 256; code++)
         {
             if (data[6 + code] != 0)
@@ -230,7 +230,7 @@ internal static class LegacyCmap
     private static void ReadFormat2(ReadOnlySpan<byte> data, Dictionary<int, ushort> codes)
     {
         const int SubHeaders = 6 + 512;
-        EnsureRange(data.Length, 0, SubHeaders, "cmap format 2 header");
+        FontFaceInspector.EnsureRange(data.Length, 0, SubHeaders, "cmap format 2 header");
         var length = Math.Min(BinaryPrimitives.ReadUInt16BigEndian(data.Slice(2, 2)), data.Length);
         var keys = new int[256];
         var lastSubHeader = 0;
@@ -246,7 +246,7 @@ internal static class LegacyCmap
             lastSubHeader = Math.Max(lastSubHeader, keys[high]);
         }
 
-        EnsureRange(length, SubHeaders, (lastSubHeader + 1) * 8, "cmap format 2 sub-headers");
+        FontFaceInspector.EnsureRange(length, SubHeaders, (lastSubHeader + 1) * 8, "cmap format 2 sub-headers");
         for (var high = 0; high < 256; high++)
         {
             // Sub-header 0 maps the single bytes whose key is 0; any other byte leads a two-byte code.
@@ -294,7 +294,7 @@ internal static class LegacyCmap
     /// </summary>
     private static void ReadFormat4(ReadOnlySpan<byte> data, Dictionary<int, ushort> codes, HashSet<int> ambiguous)
     {
-        EnsureRange(data.Length, 0, 16, "cmap format 4 header");
+        FontFaceInspector.EnsureRange(data.Length, 0, 16, "cmap format 4 header");
         var length = Math.Min(BinaryPrimitives.ReadUInt16BigEndian(data.Slice(2, 2)), data.Length);
         var segmentCount = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(6, 2)) / 2;
         if (segmentCount is <= 0 or > 0x2000)
@@ -306,7 +306,7 @@ internal static class LegacyCmap
         var startCodes = EndCodes + (segmentCount * 2) + 2;
         var deltas = startCodes + (segmentCount * 2);
         var rangeOffsets = deltas + (segmentCount * 2);
-        EnsureRange(length, rangeOffsets, segmentCount * 2, "cmap format 4 arrays");
+        FontFaceInspector.EnsureRange(length, rangeOffsets, segmentCount * 2, "cmap format 4 arrays");
         for (var segment = 0; segment < segmentCount; segment++)
         {
             var end = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(EndCodes + (segment * 2), 2));
@@ -356,7 +356,7 @@ internal static class LegacyCmap
 
     private static void ReadFormat6(ReadOnlySpan<byte> data, Dictionary<int, ushort> codes)
     {
-        EnsureRange(data.Length, 0, 10, "cmap format 6 header");
+        FontFaceInspector.EnsureRange(data.Length, 0, 10, "cmap format 6 header");
         var firstCode = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(6, 2));
         var entryCount = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(8, 2));
         if (firstCode + entryCount > 0x10000)
@@ -364,7 +364,7 @@ internal static class LegacyCmap
             throw new InvalidDataException("The cmap format 6 range runs past the last code.");
         }
 
-        EnsureRange(data.Length, 10, entryCount * 2, "cmap format 6 glyphs");
+        FontFaceInspector.EnsureRange(data.Length, 10, entryCount * 2, "cmap format 6 glyphs");
         for (var index = 0; index < entryCount; index++)
         {
             var glyph = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(10 + (index * 2), 2));
@@ -489,13 +489,5 @@ internal static class LegacyCmap
         }
 
         return data;
-    }
-
-    private static void EnsureRange(int sourceLength, int offset, int length, string field)
-    {
-        if (offset < 0 || length < 0 || offset > sourceLength - length)
-        {
-            throw new InvalidDataException($"The {field} range lies outside its OpenType table.");
-        }
     }
 }

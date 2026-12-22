@@ -305,7 +305,10 @@ public sealed class FontRelationshipClassifier
             && SameIdentity(left, right)
             && SemanticGroupsEqual(left, right, _functionalGroups.Where(group => group != FontSemanticGroup.OutlinesAndMetrics))
             && CoverageEqual(left, right)
-            && SelectorsEqualExceptChangedGlyphs(left, right, differingGlyphs);
+            && SelectorsEqualExceptChangedGlyphs(left, right, differingGlyphs)
+
+            // Only encoded glyphs can be counted and reported, so the others must not differ at all.
+            && Equal(left.UnencodedGlyphsFingerprint, right.UnencodedGlyphsFingerprint);
     }
 
     /// <summary>
@@ -347,12 +350,35 @@ public sealed class FontRelationshipClassifier
             && Glyphs(face).TryGetGlyph(baseCharacter, out var baseGlyph)
             && glyph == baseGlyph;
 
-    /// <summary>Compares two reliable declared versions; <see langword="null"/> when either is missing or unreliable.</summary>
+    /// <summary>
+    /// Compares two reliable declared versions; <see langword="null"/> when either is missing or unreliable, or when
+    /// their order depends on how the minor version is read: 1.10 follows 1.9 as a number of releases and precedes it as a
+    /// decimal, and vendors number both ways.
+    /// </summary>
     private static int? CompareVersions(FontFaceEvidence left, FontFaceEvidence right)
-        => left.Identity.Version is { IsReliable: true, Value: { } leftVersion }
-            && right.Identity.Version is { IsReliable: true, Value: { } rightVersion }
-                ? leftVersion.CompareTo(rightVersion)
-                : null;
+    {
+        if (left.Identity.Version is not { IsReliable: true, Value: { } leftVersion }
+            || right.Identity.Version is not { IsReliable: true, Value: { } rightVersion })
+        {
+            return null;
+        }
+
+        var order = leftVersion.CompareTo(rightVersion);
+        return order == ReleaseNumber(leftVersion).CompareTo(ReleaseNumber(rightVersion)) ? order : null;
+    }
+
+    private static (decimal Major, decimal Minor) ReleaseNumber(decimal version)
+    {
+        // A decimal keeps the digits it was declared with, so 1.10 has the minor version 10 and 1.1 has 1.
+        var major = decimal.Truncate(version);
+        var minor = version - major;
+        for (var digit = 0; digit < version.Scale; digit++)
+        {
+            minor *= 10;
+        }
+
+        return (major, minor);
+    }
 
     /// <summary>
     /// Lets the newer of two releases with a small glyph difference replace the older one, when both declare reliable,

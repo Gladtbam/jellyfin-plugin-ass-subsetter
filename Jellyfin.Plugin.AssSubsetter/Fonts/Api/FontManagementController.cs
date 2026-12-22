@@ -241,16 +241,7 @@ public sealed class FontManagementController : ControllerBase
     public async Task<ActionResult<OperationRequestDto>> QueueRefreshRenameCandidatesAsync([FromBody] QueueTaskRequest request, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        try
-        {
-            var operation = await _candidateRefreshQueue.QueueAsync(request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
-            _operationDispatcher.Signal();
-            return Accepted(FontManagementQuery.ToDto(operation));
-        }
-        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
-        {
-            return Conflict(new { error = exception.Message });
-        }
+        return await AcceptAsync(() => _candidateRefreshQueue.QueueAsync(request.IdempotencyKey, cancellationToken), _operationDispatcher.Signal).ConfigureAwait(false);
     }
 
     /// <summary>Persists and queues one explicitly selected quarantine request.</summary>
@@ -266,22 +257,9 @@ public sealed class FontManagementController : ControllerBase
             return Conflict(new { error = "At least one selected quarantine file identifier is required." });
         }
 
-        try
+        if (await FindAcceptedAsync(FontOperationKind.Quarantine, request.BatchId, request.SelectedFileIds, request.IdempotencyKey, _operationDispatcher.Signal, cancellationToken).ConfigureAwait(false) is { } accepted)
         {
-            var existing = await _requestStore.FindMatchingAsync(FontOperationKind.Quarantine, request.BatchId, request.SelectedFileIds, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
-            if (existing is not null)
-            {
-                _operationDispatcher.Signal();
-                return Accepted(FontManagementQuery.ToDto(existing));
-            }
-        }
-        catch (ArgumentException exception)
-        {
-            return Conflict(new { error = exception.Message });
-        }
-        catch (InvalidOperationException exception)
-        {
-            return Conflict(new { error = exception.Message });
+            return accepted;
         }
 
         long[] selected = [.. request.SelectedFileIds.Distinct()];
@@ -302,7 +280,9 @@ public sealed class FontManagementController : ControllerBase
             return ActiveQuarantineConflict(active);
         }
 
-        return await PersistAndQueueSelectionAsync(FontOperationKind.Quarantine, request.BatchId, request.SelectedFileIds, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
+        return await AcceptAsync(
+            () => _requestStore.CreateAsync(FontOperationKind.Quarantine, request.BatchId, request.SelectedFileIds, request.IdempotencyKey, cancellationToken),
+            _operationDispatcher.Signal).ConfigureAwait(false);
     }
 
     /// <summary>Persists and queues an explicitly confirmed request for every verified quarantine candidate.</summary>
@@ -350,7 +330,9 @@ public sealed class FontManagementController : ControllerBase
             return ActiveQuarantineConflict([.. active.Order()]);
         }
 
-        return await PersistAndQueueSelectionAsync(FontOperationKind.Quarantine, request.BatchId, candidates, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
+        return await AcceptAsync(
+            () => _requestStore.CreateAsync(FontOperationKind.Quarantine, request.BatchId, candidates, request.IdempotencyKey, cancellationToken),
+            _operationDispatcher.Signal).ConfigureAwait(false);
     }
 
     /// <summary>Persists and queues selected restore work for a durable maintenance batch.</summary>
@@ -358,7 +340,7 @@ public sealed class FontManagementController : ControllerBase
     /// <param name="cancellationToken">A token that cancels persistence before queuing.</param>
     /// <returns>The persisted request for polling or a conflict response.</returns>
     [HttpPost("operations/restore")]
-    public Task<ActionResult<OperationRequestDto>> QueueRestoreAsync([FromBody] QueueMaintenanceSelectionRequest request, CancellationToken cancellationToken) => QueueMaintenanceAsync(FontOperationKind.Restore, FontOperationKind.Quarantine, request, () => _restoreDispatcher.Signal(), cancellationToken);
+    public Task<ActionResult<OperationRequestDto>> QueueRestoreAsync([FromBody] QueueMaintenanceSelectionRequest request, CancellationToken cancellationToken) => QueueMaintenanceAsync(FontOperationKind.Restore, FontOperationKind.Quarantine, request, _restoreDispatcher.Signal, cancellationToken);
 
     /// <summary>Persists and queues a purge request.</summary>
     /// <param name="request">The idempotency-only request body.</param>
@@ -396,7 +378,7 @@ public sealed class FontManagementController : ControllerBase
     /// <param name="cancellationToken">A token that cancels persistence before queuing.</param>
     /// <returns>The persisted request for polling or a conflict response.</returns>
     [HttpPost("operations/rename-rollback")]
-    public Task<ActionResult<OperationRequestDto>> QueueRenameRollbackAsync([FromBody] QueueMaintenanceSelectionRequest request, CancellationToken cancellationToken) => QueueMaintenanceAsync(FontOperationKind.RollbackNames, FontOperationKind.NormalizeNames, request, () => _operationDispatcher.Signal(), cancellationToken);
+    public Task<ActionResult<OperationRequestDto>> QueueRenameRollbackAsync([FromBody] QueueMaintenanceSelectionRequest request, CancellationToken cancellationToken) => QueueMaintenanceAsync(FontOperationKind.RollbackNames, FontOperationKind.NormalizeNames, request, _operationDispatcher.Signal, cancellationToken);
 
     /// <summary>Persists and queues a derived-data rebuild through the refresh-and-analysis task.</summary>
     /// <param name="request">The idempotency-only request body.</param>
@@ -412,38 +394,28 @@ public sealed class FontManagementController : ControllerBase
             return Conflict(new { error = "An idempotency key is required." });
         }
 
-        try
-        {
-            // A new analysis key joins the analysis that is still waiting instead of queuing another one. A running analysis
-            // may already have read the files the administrator just changed, so one follow-up is queued behind it.
-            // Two first requests racing each other can still both be queued; the second then finds nothing changed.
-            if (kind == FontOperationKind.Analyze
-                && await _repository.GetOperationRequestByIdempotencyKeyAsync(request.IdempotencyKey.Trim(), cancellationToken).ConfigureAwait(false) is null)
+        return await AcceptAsync(
+            async () =>
             {
-                var active = await _repository.LoadActiveOperationRequestsAsync(new HashSet<FontOperationKind> { FontOperationKind.Analyze }, FontPageLimits.MaximumPageSize, cancellationToken).ConfigureAwait(false);
-                var waiting = active.FirstOrDefault(operation => operation.Status == OperationRequestStatus.Pending);
-                if (waiting is not null)
+                // A new analysis key joins the analysis that is still waiting instead of queuing another one. A running analysis
+                // may already have read the files the administrator just changed, so one follow-up is queued behind it.
+                // Two first requests racing each other can still both be queued; the second then finds nothing changed.
+                if (kind == FontOperationKind.Analyze
+                    && await _repository.GetOperationRequestByIdempotencyKeyAsync(request.IdempotencyKey.Trim(), cancellationToken).ConfigureAwait(false) is null)
                 {
-                    _operationDispatcher.Signal();
-                    return Accepted(FontManagementQuery.ToDto(waiting));
+                    var active = await _repository.LoadActiveOperationRequestsAsync(new HashSet<FontOperationKind> { FontOperationKind.Analyze }, FontPageLimits.MaximumPageSize, cancellationToken).ConfigureAwait(false);
+                    if (active.FirstOrDefault(operation => operation.Status == OperationRequestStatus.Pending) is { } waiting)
+                    {
+                        return waiting;
+                    }
                 }
-            }
 
-            var operation = await _requestStore.CreateTaskAsync(kind, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
-            _operationDispatcher.Signal();
-            return Accepted(FontManagementQuery.ToDto(operation));
-        }
-        catch (ArgumentException exception)
-        {
-            return Conflict(new { error = exception.Message });
-        }
-        catch (InvalidOperationException exception)
-        {
-            return Conflict(new { error = exception.Message });
-        }
+                return await _requestStore.CreateTaskAsync(kind, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
+            },
+            _operationDispatcher.Signal).ConfigureAwait(false);
     }
 
-    private async Task<ActionResult<OperationRequestDto>> QueueMaintenanceAsync(FontOperationKind kind, FontOperationKind requiredSourceKind, QueueMaintenanceSelectionRequest request, Action queue, CancellationToken cancellationToken)
+    private async Task<ActionResult<OperationRequestDto>> QueueMaintenanceAsync(FontOperationKind kind, FontOperationKind requiredSourceKind, QueueMaintenanceSelectionRequest request, Action signal, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (request.SelectedFileIds is null || request.SelectedFileIds.Count == 0)
@@ -451,26 +423,9 @@ public sealed class FontManagementController : ControllerBase
             return Conflict(new { error = "At least one selected persisted file identifier is required." });
         }
 
-        try
+        if (await FindAcceptedAsync(kind, request.BatchId, request.SelectedFileIds, request.IdempotencyKey, signal, cancellationToken).ConfigureAwait(false) is { } accepted)
         {
-            var existing = await _requestStore.FindMatchingAsync(kind, request.BatchId, request.SelectedFileIds, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
-            if (existing is not null)
-            {
-                if (existing.Status == OperationRequestStatus.Pending)
-                {
-                    queue();
-                }
-
-                return Accepted(FontManagementQuery.ToDto(existing));
-            }
-        }
-        catch (ArgumentException exception)
-        {
-            return Conflict(new { error = exception.Message });
-        }
-        catch (InvalidOperationException exception)
-        {
-            return Conflict(new { error = exception.Message });
+            return accepted;
         }
 
         var batch = await _repository.GetMaintenanceBatchAsync(request.BatchId, cancellationToken).ConfigureAwait(false);
@@ -485,35 +440,40 @@ public sealed class FontManagementController : ControllerBase
             return Conflict(new { error = "The referenced maintenance or rename batch is missing, invalid, or stale." });
         }
 
+        return await AcceptAsync(
+            () => _requestStore.CreateAsync(kind, request.BatchId, request.SelectedFileIds, request.IdempotencyKey, cancellationToken), signal).ConfigureAwait(false);
+    }
+
+    /// <summary>Answers a retried selection with the request its key already created, or returns <see langword="null"/> for a new key.</summary>
+    private async Task<ActionResult<OperationRequestDto>?> FindAcceptedAsync(FontOperationKind kind, long batchId, IReadOnlyList<long> fileIds, string idempotencyKey, Action signal, CancellationToken cancellationToken)
+    {
         try
         {
-            var operation = await _requestStore.CreateAsync(kind, request.BatchId, request.SelectedFileIds, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
-            queue();
-            return Accepted(FontManagementQuery.ToDto(operation));
+            var existing = await _requestStore.FindMatchingAsync(kind, batchId, fileIds, idempotencyKey, cancellationToken).ConfigureAwait(false);
+            if (existing is null)
+            {
+                return null;
+            }
+
+            signal();
+            return Accepted(FontManagementQuery.ToDto(existing));
         }
-        catch (ArgumentException exception)
-        {
-            return Conflict(new { error = exception.Message });
-        }
-        catch (InvalidOperationException exception)
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
         {
             return Conflict(new { error = exception.Message });
         }
     }
 
-    private async Task<ActionResult<OperationRequestDto>> PersistAndQueueSelectionAsync(FontOperationKind kind, long batchId, IReadOnlyList<long> fileIds, string idempotencyKey, CancellationToken cancellationToken)
+    /// <summary>Persists or finds a request, wakes its worker only afterwards, and reports a refused request as a conflict.</summary>
+    private async Task<ActionResult<OperationRequestDto>> AcceptAsync(Func<Task<OperationRequest>> persist, Action signal)
     {
         try
         {
-            var operation = await _requestStore.CreateAsync(kind, batchId, fileIds, idempotencyKey, cancellationToken).ConfigureAwait(false);
-            _operationDispatcher.Signal();
+            var operation = await persist().ConfigureAwait(false);
+            signal();
             return Accepted(FontManagementQuery.ToDto(operation));
         }
-        catch (ArgumentException exception)
-        {
-            return Conflict(new { error = exception.Message });
-        }
-        catch (InvalidOperationException exception)
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
         {
             return Conflict(new { error = exception.Message });
         }

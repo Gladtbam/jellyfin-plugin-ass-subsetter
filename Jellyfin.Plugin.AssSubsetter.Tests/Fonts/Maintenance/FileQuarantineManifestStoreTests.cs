@@ -113,6 +113,37 @@ public sealed class FileQuarantineManifestStoreTests
     }
 
     [Fact]
+    public async Task LoadAllAsync_ShouldFollowAMovedDataDirectory()
+    {
+        var root = TemporaryRoot();
+        var moved = TemporaryRoot();
+        try
+        {
+            var stored = Manifest(root);
+            await new FileQuarantineManifestStore(root).SaveAsync(stored, TestContext.Current.CancellationToken);
+            Directory.Move(root, moved);
+
+            var store = new FileQuarantineManifestStore(moved);
+            var loaded = Assert.Single(await store.LoadAllAsync(TestContext.Current.CancellationToken));
+
+            var item = Assert.Single(loaded.Items);
+            Assert.Equal(Manifest(moved).Items[0].QuarantinePath, item.QuarantinePath);
+            Assert.Equal(Manifest(moved).Items[0].StagingPath, item.StagingPath);
+            Assert.Equal(stored.Items[0].SourcePath, item.SourcePath);
+            await store.SaveAsync(loaded with { Items = [item with { Status = QuarantineItemStatus.Restored }] }, TestContext.Current.CancellationToken);
+            var reloaded = Assert.Single(await new FileQuarantineManifestStore(moved).LoadAllAsync(TestContext.Current.CancellationToken));
+            Assert.Equal(QuarantineItemStatus.Restored, Assert.Single(reloaded.Items).Status);
+        }
+        finally
+        {
+            foreach (var directory in new[] { root, moved }.Where(Directory.Exists))
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
     public async Task SaveAsync_ShouldSeparateManifestAndQuarantineRoots()
     {
         var root = TemporaryRoot();

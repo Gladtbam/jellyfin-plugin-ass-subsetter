@@ -24,7 +24,11 @@ public class SubtitleCacheService : IHostedService, IDisposable
     // A generation writes its temporary files as it goes, and none runs this long, so older ones were abandoned.
     private static readonly TimeSpan _abandonedTemporaryAge = TimeSpan.FromHours(1);
 
+    // Clients and proxies give up on a response after about a minute, so playback gets its fallback well before that.
+    private static readonly TimeSpan _playbackFontWait = TimeSpan.FromSeconds(30);
+
     private readonly RuntimeFontLibrary? _fontLibrary;
+    private readonly FontCatalogReadiness? _fontReadiness;
     private readonly Func<PluginConfiguration> _configFactory;
     private readonly SubtitleCacheFormat _subsetting;
     private readonly SubtitleCacheFormat _sup;
@@ -59,6 +63,7 @@ public class SubtitleCacheService : IHostedService, IDisposable
     /// <param name="cacheFolderPath">Optional custom cache path.</param>
     /// <param name="logger">The logger instance.</param>
     /// <param name="fontLibrary">The shared font selection and dependency validator.</param>
+    /// <param name="fontReadiness">Reports when startup has loaded the published fonts.</param>
     public SubtitleCacheService(
         Func<PluginConfiguration> configFactory,
         AssProcessor assProcessor,
@@ -66,10 +71,12 @@ public class SubtitleCacheService : IHostedService, IDisposable
         MksMuxer? mksMuxer,
         string cacheFolderPath,
         ILogger<SubtitleCacheService> logger,
-        RuntimeFontLibrary? fontLibrary = null)
+        RuntimeFontLibrary? fontLibrary = null,
+        FontCatalogReadiness? fontReadiness = null)
     {
         _configFactory = configFactory;
         _fontLibrary = fontLibrary;
+        _fontReadiness = fontReadiness;
         _subsetting = SubtitleCacheFormat.Subsetting(assProcessor);
         _sup = SubtitleCacheFormat.Sup(assToSupConverter);
         _mks = SubtitleCacheFormat.Mks(assProcessor, mksMuxer);
@@ -149,36 +156,11 @@ public class SubtitleCacheService : IHostedService, IDisposable
     /// </summary>
     /// <param name="itemId">The media item identifier.</param>
     /// <param name="originalAssPath">The physical path of the original ASS file.</param>
-    /// <param name="videoWidth">The video frame width.</param>
-    /// <param name="videoHeight">The video frame height.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>The result containing path and content type.</returns>
-    public Task<SubtitleResult> GetOrGenerateSubtitleAsync(Guid itemId, string originalAssPath, int videoWidth = 0, int videoHeight = 0, CancellationToken cancellationToken = default)
-        => GetOrGenerateSubtitleAsync(itemId, originalAssPath, new VideoGeometry(videoWidth, videoHeight), cancellationToken);
-
-    /// <summary>
-    ///     Gets an existing subset subtitle file or generates one on-demand (JIT) for a playback request.
-    /// </summary>
-    /// <param name="itemId">The media item identifier.</param>
-    /// <param name="originalAssPath">The physical path of the original ASS file.</param>
     /// <param name="video">The video's stored size and pixel shape, which a SUP is rendered for.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The result containing path and content type.</returns>
     public virtual Task<SubtitleResult> GetOrGenerateSubtitleAsync(Guid itemId, string originalAssPath, VideoGeometry video, CancellationToken cancellationToken = default)
         => GetOrGenerateAsync(itemId, originalAssPath, video, forPlayback: true, cancellationToken);
-
-    /// <summary>
-    ///     Prepares the subset subtitle ahead of playback, for automatic scanning and next-episode prefetch. A SUP conversion
-    ///     queues behind those requested by playback and waits for queue space instead of being dropped.
-    /// </summary>
-    /// <param name="itemId">The media item identifier.</param>
-    /// <param name="originalAssPath">The physical path of the original ASS file.</param>
-    /// <param name="videoWidth">The video frame width.</param>
-    /// <param name="videoHeight">The video frame height.</param>
-    /// <param name="cancellationToken">The cancellation token, which also ends a wait for queue space.</param>
-    /// <returns>The result containing path and content type.</returns>
-    public Task<SubtitleResult> PrepareSubtitleAsync(Guid itemId, string originalAssPath, int videoWidth = 0, int videoHeight = 0, CancellationToken cancellationToken = default)
-        => PrepareSubtitleAsync(itemId, originalAssPath, new VideoGeometry(videoWidth, videoHeight), cancellationToken);
 
     /// <summary>
     ///     Prepares the subset subtitle ahead of playback, for automatic scanning and next-episode prefetch. A SUP conversion
@@ -197,12 +179,35 @@ public class SubtitleCacheService : IHostedService, IDisposable
         ArgumentNullException.ThrowIfNull(video);
         try
         {
-            return await GetOrGenerateSubtitleCoreAsync(itemId, originalAssPath, video, forPlayback, cancellationToken).ConfigureAwait(false);
+            return await WaitForPublishedFontsAsync(forPlayback, cancellationToken).ConfigureAwait(false)
+                ? await GetOrGenerateSubtitleCoreAsync(itemId, originalAssPath, video, forPlayback, cancellationToken).ConfigureAwait(false)
+                : CreateFallback(originalAssPath);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning(exception, "Unable to read subtitle cache dependencies for item {ItemId}.", itemId);
             return CreateFallback(originalAssPath);
+        }
+    }
+
+    /// <summary>Waits until startup has loaded the published fonts; before that every font looks missing and would be left out of the output.</summary>
+    private async Task<bool> WaitForPublishedFontsAsync(bool forPlayback, CancellationToken cancellationToken)
+    {
+        if (_fontReadiness is null)
+        {
+            return true;
+        }
+
+        try
+        {
+            // A failed recovery also ends the wait: the library then stays empty until it is repaired.
+            await _fontReadiness.WaitAsync(cancellationToken).WaitAsync(forPlayback ? _playbackFontWait : Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (TimeoutException)
+        {
+            _logger.LogWarning("[AssSubsetter] The font catalog is still being recovered; a playback request gets the configured fallback instead of waiting.");
+            return false;
         }
     }
 
@@ -266,9 +271,11 @@ public class SubtitleCacheService : IHostedService, IDisposable
         // waiting, so the finished SUP is still cached for its retry, and concurrent requests share one conversion.
         await conversion.WaitAsync(cancellationToken).ConfigureAwait(false);
 
-        // Only a failed conversion falls back to the original, as configured.
-        return TryUseCachedFile(request, cachePath)
-            ? new SubtitleResult(cachePath, request.Format.ContentType, true)
+        // The conversion names its output for the fonts and source it started with, which may have changed while it was
+        // queued. Only a failed conversion falls back to the original, as configured.
+        var convertedPath = CaptureCacheIdentity(request).Path;
+        return TryUseCachedFile(request, convertedPath)
+            ? new SubtitleResult(convertedPath, request.Format.ContentType, true)
             : CreateFallback(request.SourcePath);
     }
 
@@ -413,13 +420,9 @@ public class SubtitleCacheService : IHostedService, IDisposable
                 File.SetLastWriteTimeUtc(path, now);
             }
         }
-        catch (IOException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            /* Ignore */
-        }
-        catch (UnauthorizedAccessException)
-        {
-            /* Ignore */
+            // The file is still served; it only looks older than it is.
         }
     }
 

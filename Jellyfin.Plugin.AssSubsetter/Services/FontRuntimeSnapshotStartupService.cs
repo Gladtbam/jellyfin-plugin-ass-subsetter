@@ -31,7 +31,6 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
     private readonly IServerApplicationHost _applicationHost;
     private readonly IFontFilenameNormalizationExecutor _normalizer;
     private readonly FontCatalogReadiness _readiness;
-    private readonly IPhysicalFileIdentityProvider _identity;
     private readonly FontAnalysisRunJournal _analysisRuns;
     private readonly IHostApplicationLifetime? _lifetime;
     private CancellationTokenRegistration _stoppingRegistration;
@@ -42,13 +41,12 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
     /// <param name="repository">The durable catalog whose published generation may still contain moved paths.</param>
     /// <param name="operations">Closes requests that a previous process left running.</param>
     /// <param name="renameManifests">The durable rename transition journal.</param>
-    /// <param name="quarantineManifests">The durable quarantine recovery journal.</param>
+    /// <param name="quarantineFences">Decides which quarantined paths stay fenced.</param>
     /// <param name="coordinator">The memory-only path availability fence.</param>
     /// <param name="applicationHost">Indicates when Jellyfin has completed its core startup tasks.</param>
     /// <param name="normalizer">Recovers durable rename and quarantine state before new maintenance work is allowed.</param>
     /// <param name="readiness">Reports the result of catalog recovery to other font consumers.</param>
     /// <param name="analysisRuns">Tells an analysis that a shutdown interrupted from one the previous process died in.</param>
-    /// <param name="identity">Reads physical file identities; the platform provider when omitted.</param>
     /// <param name="lifetime">Signals a clean Jellyfin shutdown to <paramref name="analysisRuns"/>; outside a host, nothing does.</param>
     public FontRuntimeSnapshotStartupService(
         RuntimeFontLibrary fontLibrary,
@@ -56,13 +54,12 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
         IFontInventoryReader repository,
         IFontOperationRepository operations,
         FileRenameManifestStore renameManifests,
-        IQuarantineManifestStore quarantineManifests,
+        QuarantineFenceCalculator quarantineFences,
         FontMaintenanceCoordinator coordinator,
         IServerApplicationHost applicationHost,
         IFontFilenameNormalizationExecutor normalizer,
         FontCatalogReadiness readiness,
         FontAnalysisRunJournal analysisRuns,
-        IPhysicalFileIdentityProvider? identity = null,
         IHostApplicationLifetime? lifetime = null)
     {
         _fontLibrary = fontLibrary ?? throw new ArgumentNullException(nameof(fontLibrary));
@@ -70,12 +67,7 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
         _repository = repository ?? throw new ArgumentNullException(nameof(repository));
         _operations = operations ?? throw new ArgumentNullException(nameof(operations));
         _renameManifests = renameManifests ?? throw new ArgumentNullException(nameof(renameManifests));
-        _identity = identity ?? new PlatformPhysicalFileIdentityProvider();
-        _quarantineFences = new QuarantineFenceCalculator(
-            quarantineManifests ?? throw new ArgumentNullException(nameof(quarantineManifests)),
-            repository,
-            logger,
-            _identity);
+        _quarantineFences = quarantineFences ?? throw new ArgumentNullException(nameof(quarantineFences));
         _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
         _applicationHost = applicationHost;
         _normalizer = normalizer;
@@ -249,13 +241,13 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
     private async Task RestoreFencesAsync(CancellationToken cancellationToken)
     {
         var paths = GetManifestPaths(
-            await _renameManifests.LoadAllAsync(cancellationToken).ConfigureAwait(false),
+            await LoadRenameManifestsAsync(cancellationToken).ConfigureAwait(false),
             await _quarantineFences.LoadManifestsAsync(cancellationToken).ConfigureAwait(false));
         while (paths.Count > 0)
         {
             var lease = await _coordinator.AcquireExclusiveAsync(paths, cancellationToken).ConfigureAwait(false);
             await using var leaseScope = lease.ConfigureAwait(false);
-            var renameManifests = await _renameManifests.LoadAllAsync(cancellationToken).ConfigureAwait(false);
+            var renameManifests = await LoadRenameManifestsAsync(cancellationToken).ConfigureAwait(false);
             var quarantineManifests = await _quarantineFences.LoadManifestsAsync(cancellationToken).ConfigureAwait(false);
             var currentPaths = GetManifestPaths(renameManifests, quarantineManifests);
             if (!paths.IsSupersetOf(currentPaths))
@@ -270,6 +262,11 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
             return;
         }
     }
+
+    private Task<IReadOnlyList<RenameManifest>> LoadRenameManifestsAsync(CancellationToken cancellationToken)
+        => _renameManifests.LoadReadableAsync(
+            (path, exception) => _logger.LogError(exception, "[AssSubsetter] A filename batch could not be read; its fonts are not fenced. Path: {ManifestPath}.", path),
+            cancellationToken);
 
     private static HashSet<string> GetManifestPaths(
         IReadOnlyList<RenameManifest> renameManifests, IReadOnlyList<QuarantineManifest> quarantineManifests)
@@ -296,7 +293,7 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
                 var source = rollback ? item.NewPath : item.OldPath;
                 if (publishedByPath[source].Any(file => string.Equals(file.PhysicalIdentity, item.Evidence.PhysicalIdentity, StringComparison.Ordinal)
                     && (rollback || file.GenerationId == item.Evidence.GenerationId))
-                    && !OriginalFilePresent(source, item.Evidence.PhysicalIdentity))
+                    && !_quarantineFences.OriginalFilePresent(source, item.Evidence.PhysicalIdentity))
                 {
                     _coordinator.SetRenamePathAvailable(source, false);
                 }
@@ -304,17 +301,5 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
         }
 
         _coordinator.ReplaceQuarantineFences(_quarantineFences.Compute(quarantineManifests, publishedByPath));
-    }
-
-    private bool OriginalFilePresent(string path, string identity)
-    {
-        try
-        {
-            return File.Exists(path) && string.Equals(_identity.GetIdentity(path), identity, StringComparison.Ordinal);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
     }
 }

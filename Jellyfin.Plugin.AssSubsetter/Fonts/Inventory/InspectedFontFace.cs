@@ -88,15 +88,6 @@ public sealed record InspectedFontFace
     /// <summary>Gets the named instances fontconfig would list beside the default instance, in fvar order.</summary>
     public IReadOnlyList<FontNamedInstance> NamedInstances { get; init; } = [];
 
-    /// <summary>Gets a value indicating whether both vertical header and metrics tables are present.</summary>
-    public bool HasVerticalMetrics { get; init; }
-
-    /// <summary>Gets a value indicating whether at least one OpenType layout table is present.</summary>
-    public bool HasLayoutTables { get; init; }
-
-    /// <summary>Gets a value indicating whether color, SVG, or bitmap glyph data is present.</summary>
-    public bool HasColorOrBitmapGlyphs { get; init; }
-
     /// <summary>Creates a non-actionable result when required evidence cannot be parsed safely.</summary>
     /// <param name="faceIndex">The source Face index.</param>
     /// <param name="reason">The administrator-facing refusal reason.</param>

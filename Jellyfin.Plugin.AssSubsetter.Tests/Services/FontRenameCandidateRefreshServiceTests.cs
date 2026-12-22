@@ -1,4 +1,3 @@
-using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 using Jellyfin.Plugin.AssSubsetter.Services;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Persistence;
@@ -20,7 +19,7 @@ public sealed class FontRenameCandidateRefreshServiceTests
         var queue = new FontRenameCandidateRefreshQueue(fixture.Repository, () => rules, () => fixture.Requirements with { RuleFingerprint = rules.GetFingerprint() }, TimeProvider.System);
         using var service = new FontRenameCandidateRefreshService(queue, dispatcher.Object,
             callback => { changed = callback; return new Subscription(() => disposed = true); },
-            () => rules, NullLogger<FontRenameCandidateRefreshService>.Instance);
+            NullLogger<FontRenameCandidateRefreshService>.Instance);
         await service.StartAsync(CancellationToken.None);
         await WaitAsync(async () => (await fixture.Repository.GetRenameCandidateContextAsync(fixture.Requirements, CancellationToken.None)).State is not null);
         Assert.NotNull(changed);

@@ -6,12 +6,10 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Jellyfin.Plugin.AssSubsetter.Configuration;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
-using Jellyfin.Plugin.AssSubsetter.Helpers;
 using Jellyfin.Plugin.AssSubsetter.Models;
 using Jellyfin.Plugin.AssSubsetter.Native;
 using Jellyfin.Plugin.AssSubsetter.Services;
@@ -25,7 +23,6 @@ namespace Jellyfin.Plugin.AssSubsetter.Core;
 public class AssProcessor
 {
     private readonly AssDocumentParser _assParser;
-    private readonly Func<PluginConfiguration> _configFactory;
     private readonly Func<IReadOnlyList<FontRequest>, bool, CancellationToken, Task<FontAcquisition>> _acquireFonts;
     private readonly Func<string> _generateFontPrefix;
     private readonly ILogger<AssProcessor> _logger;
@@ -34,13 +31,11 @@ public class AssProcessor
     /// <summary>
     ///     Initializes a new instance of the <see cref="AssProcessor" /> class.
     /// </summary>
-    /// <param name="configFactory">The configuration factory.</param>
     /// <param name="fontLibrary">Selects and leases the fonts each subtitle needs.</param>
     /// <param name="assParser">The ASS document parser.</param>
     /// <param name="logger">The logger.</param>
-    public AssProcessor(Func<PluginConfiguration> configFactory, RuntimeFontLibrary fontLibrary, AssDocumentParser assParser, ILogger<AssProcessor> logger)
+    public AssProcessor(RuntimeFontLibrary fontLibrary, AssDocumentParser assParser, ILogger<AssProcessor> logger)
         : this(
-            configFactory,
             (Func<IReadOnlyList<FontRequest>, bool, CancellationToken, Task<FontAcquisition>>)(fontLibrary ?? throw new ArgumentNullException(nameof(fontLibrary))).AcquireFontsAsync,
             FontNameRewriter.GenerateRandomPrefix,
             assParser,
@@ -50,29 +45,26 @@ public class AssProcessor
     }
 
     internal AssProcessor(
-        Func<PluginConfiguration> configFactory,
         Func<FontDescriptor, IReadOnlyCollection<uint>, CancellationToken, Task<FontFileLease?>> acquireFont,
         Func<string> generateFontPrefix,
         AssDocumentParser assParser,
         ILogger<AssProcessor> logger,
         IFontDependencyObserver? dependencyObserver = null)
-        : this(configFactory, FontAcquisition.FromSingleLeases(acquireFont), generateFontPrefix, assParser, logger, dependencyObserver)
+        : this(FontAcquisition.FromSingleLeases(acquireFont), generateFontPrefix, assParser, logger, dependencyObserver)
     {
     }
 
     internal AssProcessor(
-        Func<PluginConfiguration> configFactory,
         Func<IReadOnlyList<FontRequest>, CancellationToken, Task<FontAcquisition>> acquireFonts,
         Func<string> generateFontPrefix,
         AssDocumentParser assParser,
         ILogger<AssProcessor> logger,
         IFontDependencyObserver? dependencyObserver = null)
-        : this(configFactory, (requests, _, cancellationToken) => acquireFonts(requests, cancellationToken), generateFontPrefix, assParser, logger, dependencyObserver)
+        : this((requests, _, cancellationToken) => acquireFonts(requests, cancellationToken), generateFontPrefix, assParser, logger, dependencyObserver)
     {
     }
 
     internal AssProcessor(
-        Func<PluginConfiguration> configFactory,
         Func<IReadOnlyList<FontRequest>, bool, CancellationToken, Task<FontAcquisition>> acquireFonts,
         Func<string> generateFontPrefix,
         AssDocumentParser assParser,
@@ -80,23 +72,20 @@ public class AssProcessor
         IFontDependencyObserver? dependencyObserver = null)
     {
         _logger = logger;
-        _configFactory = configFactory;
         _acquireFonts = acquireFonts;
         _generateFontPrefix = generateFontPrefix;
         _assParser = assParser;
         _dependencyObserver = dependencyObserver;
     }
 
-    private PluginConfiguration Config => _configFactory();
-
     /// <summary>
     ///     Generates a subsetted ASS subtitle file with font renaming for correct player matching.
     /// </summary>
     /// <param name="inputAssPath">The physical path of the original ASS file.</param>
-    /// <param name="outputCachePath">The path where the subsetted ASS file should be saved.</param>
+    /// <param name="outputPath">The file to write. A failed or cancelled call can leave it incomplete, so the caller publishes it.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>True if generation is successful; otherwise, false.</returns>
-    public async Task<bool> GenerateSubsetFontAsync(string inputAssPath, string outputCachePath, CancellationToken cancellationToken = default)
+    public async Task<bool> GenerateSubsetFontAsync(string inputAssPath, string outputPath, CancellationToken cancellationToken = default)
     {
         var artifact = await GenerateSubsetArtifactAsync(inputAssPath, cancellationToken).ConfigureAwait(false);
         if (artifact is null)
@@ -106,53 +95,36 @@ public class AssProcessor
 
         try
         {
-            var success = await AtomicCacheFile.WriteAsync(
-                outputCachePath,
-                async (partialPath, token) =>
-                {
-                    // One writer for the document and its fonts; the bytes match writing the text and then appending the fonts.
-                    var writer = new StreamWriter(partialPath, new UTF8Encoding(false), new FileStreamOptions
-                    {
-                        Mode = FileMode.Create,
-                        Access = FileAccess.Write,
-                        Options = FileOptions.Asynchronous,
-                        BufferSize = 64 * 1024
-                    });
-                    await using (writer.ConfigureAwait(false))
-                    {
-                        await writer.WriteAsync(artifact.AssContent.AsMemory(), token).ConfigureAwait(false);
-                        await AppendEncodedFontsAsync(writer, artifact.Fonts, token).ConfigureAwait(false);
-                    }
+            cancellationToken.ThrowIfCancellationRequested();
 
-                    return true;
-                },
-                _logger,
-                cancellationToken).ConfigureAwait(false);
+            // One writer for the document and its fonts; the bytes match writing the text and then appending the fonts.
+            var writer = new StreamWriter(outputPath, new UTF8Encoding(false), new FileStreamOptions
+            {
+                Mode = FileMode.Create,
+                Access = FileAccess.Write,
+                Options = FileOptions.Asynchronous,
+                BufferSize = 64 * 1024
+            });
+            await using (writer.ConfigureAwait(false))
+            {
+                await writer.WriteAsync(artifact.AssContent.AsMemory(), cancellationToken).ConfigureAwait(false);
+                await AppendEncodedFontsAsync(writer, artifact.Fonts, cancellationToken).ConfigureAwait(false);
+            }
 
-            if (success && _logger.IsEnabled(LogLevel.Information))
+            if (_logger.IsEnabled(LogLevel.Information))
             {
                 _logger.LogInformation("[AssSubsetter] Completed subsetting. Successfully embedded {Count} fonts with name rewriting.", artifact.Fonts.Count);
             }
 
-            return success;
+            return true;
         }
         catch (OperationCanceledException)
         {
             return false;
         }
-        catch (IOException ex)
-        {
-            _logger.LogError(ex, "[AssSubsetter] IO Exception occurred while generating subset font.");
-            return false;
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            _logger.LogError(ex, "[AssSubsetter] Unauthorized access exception occurred while generating subset font.");
-            return false;
-        }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "[AssSubsetter] Unexpected exception occurred while generating subset font.");
+            _logger.LogError(ex, "[AssSubsetter] Could not write the subset subtitle.");
             return false;
         }
     }
@@ -298,7 +270,7 @@ public class AssProcessor
             foreach (var file in units.GroupBy(unit => unit.Path, FontPathComparison.Comparer).OrderBy(file => file.Key, FontPathComparison.Comparer))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var fontData = fallbackFiles.TryGetValue(file.Key, out var fallbackData) ? fallbackData : await LoadFontFileAsync(file.Key, cancellationToken).ConfigureAwait(false);
+                var fontData = fallbackFiles.TryGetValue(file.Key, out var fallbackData) ? fallbackData : await File.ReadAllBytesAsync(file.Key, cancellationToken).ConfigureAwait(false);
                 await acquisition.ReleaseAsync(file.Key).ConfigureAwait(false);
                 _dependencyObserver?.ObserveFile(file.Key, fontData);
                 readPaths.Add(file.Key);
@@ -381,7 +353,7 @@ public class AssProcessor
             var (fallbackFamily, uncovered) = withFallback
                 ? AddFallbackFonts(acquisition.Fallback, fallbackFiles, unembedded, keepKerning, attachments)
                 : (null, 0);
-            var rewrittenContent = RewriteAssFontNames(originalContent, fontNameMap);
+            var rewrittenContent = AssFontReferenceRewriter.Rewrite(originalContent, fontNameMap);
             return new SubsetArtifact(rewrittenContent, attachments)
             {
                 HasMissingFonts = hasMissingFonts,
@@ -393,19 +365,9 @@ public class AssProcessor
         {
             return null;
         }
-        catch (IOException ex)
-        {
-            _logger.LogError(ex, "[AssSubsetter] IO Exception occurred while generating subset artifact.");
-            return null;
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            _logger.LogError(ex, "[AssSubsetter] Unauthorized access exception occurred while generating subset artifact.");
-            return null;
-        }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "[AssSubsetter] Unexpected exception occurred while generating subset artifact.");
+            _logger.LogError(ex, "[AssSubsetter] Could not subset the fonts of {File}.", inputAssPath);
             return null;
         }
     }
@@ -428,16 +390,6 @@ public class AssProcessor
             await writer.WriteLineAsync().ConfigureAwait(false);
         }
     }
-
-    /// <summary>
-    ///     Rewrites font name references in ASS content, replacing original font names with
-    ///     their mapped random prefix names in both [V4+ Styles] Fontname fields and \fn override tags.
-    /// </summary>
-    /// <param name="content">The original ASS file content.</param>
-    /// <param name="fontNameMap">Mapping from original font names to new prefix names (case-insensitive keys).</param>
-    /// <returns>The rewritten ASS content with updated font name references and the original line endings.</returns>
-    internal static string RewriteAssFontNames(string content, Dictionary<string, string> fontNameMap)
-        => AssFontReferenceRewriter.Rewrite(content, fontNameMap);
 
     /// <summary>
     ///     Writes font binary data in the ASS [Fonts] encoding: every 3 bytes become 4 characters of 6 bits plus 33, a
@@ -519,7 +471,7 @@ public class AssProcessor
                      .Order(FontPathComparison.Comparer))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var data = await LoadFontFileAsync(path, cancellationToken).ConfigureAwait(false);
+            var data = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
             await acquisition.ReleaseAsync(path).ConfigureAwait(false);
             _dependencyObserver?.ObserveFile(path, data);
             readPaths.Add(path);
@@ -546,7 +498,7 @@ public class AssProcessor
         var uncovered = new HashSet<uint>(plan.Uncovered);
         foreach (var character in unembedded.Where(character => !assigned.Any(characters => characters.Contains(character))))
         {
-            var index = Array.FindIndex([.. plan.Parts], part => FontFallbackIndex.Covers(part.Face.UnicodeCoverage, character));
+            var index = Array.FindIndex([.. plan.Parts], part => UnicodeRange.Covers(part.Face.UnicodeCoverage, character));
             if (index < 0)
             {
                 uncovered.Add(character);
@@ -606,13 +558,6 @@ public class AssProcessor
     /// <returns>The typographic family, or <see langword="null"/> to give it the new family.</returns>
     private static string? TypographicFamily(byte[] fontData, int faceIndex, string family)
         => FreeTypeTrickyFonts.Match(family) is null && LegacyCmap.MapsThroughLegacyCmap(fontData, faceIndex) ? family + "-" + FreeTypeTrickyFonts.BorrowedName : null;
-
-    /// <summary>Reads a leased font file once for every request and Face of the subtitle that uses it.</summary>
-    /// <param name="path">The leased font path.</param>
-    /// <param name="cancellationToken">Cancels the read.</param>
-    /// <returns>The file's bytes.</returns>
-    private static Task<byte[]> LoadFontFileAsync(string path, CancellationToken cancellationToken)
-        => File.ReadAllBytesAsync(path, cancellationToken);
 
     /// <summary>One Face a request draws characters from, under the new family name of the request's font.</summary>
     private sealed record SubsetUnit(int Order, string FontName, string Prefix, string Path, int FaceIndex, int Weight, FontNamedInstance? Instance, IReadOnlyList<uint> Characters, bool Tricky);

@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
 using Jellyfin.Plugin.AssSubsetter.Core;
@@ -44,9 +43,34 @@ public sealed class SubtitleCacheServiceTests : IDisposable
 
         _fontLibrary = new RuntimeFontLibraryFixture();
         var assParser = new AssDocumentParser();
-        _assProcessor = new AssProcessor(() => _config, _fontLibrary.Library, assParser, new NullLogger<AssProcessor>());
+        _assProcessor = new AssProcessor(_fontLibrary.Library, assParser, new NullLogger<AssProcessor>());
 
         _cacheService = new SubtitleCacheService(() => _config, _assProcessor, null, _customCachePath, new NullLogger<SubtitleCacheService>());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SubtitlesWaitForThePublishedFontsAfterStartup(bool forPlayback)
+    {
+        // Before the snapshot is loaded every font looks missing; a subtitle generated then would be cached without its fonts.
+        var token = TestContext.Current.CancellationToken;
+        var source = Path.Join(_tempDataPath, $"startup-{forPlayback}.ass");
+        await File.WriteAllTextAsync(source, "Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,Text", token);
+        var readiness = new FontCatalogReadiness();
+        using var service = new SubtitleCacheService(() => _config, _assProcessor, null, null, _customCachePath, NullLogger<SubtitleCacheService>.Instance, _fontLibrary.Library, readiness);
+
+        var request = forPlayback
+            ? service.GetOrGenerateSubtitleAsync(Guid.NewGuid(), source, 1920, 1080, token)
+            : service.PrepareSubtitleAsync(Guid.NewGuid(), source, 1920, 1080, token);
+        await Task.Delay(50, token);
+
+        Assert.False(request.IsCompleted);
+        Assert.Empty(Directory.EnumerateFiles(_customCachePath));
+        readiness.Complete(recovered: true);
+        var result = await request.WaitAsync(TimeSpan.FromSeconds(5), token);
+        Assert.True(result.IsReady);
+        Assert.True(File.Exists(result.Path));
     }
 
     [Fact]
@@ -194,7 +218,7 @@ public sealed class SubtitleCacheServiceTests : IDisposable
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var proceed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Func<PluginConfiguration> config = () => _config;
-        var processor = new Mock<AssProcessor>(config, _fontLibrary.Library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
+        var processor = new Mock<AssProcessor>(_fontLibrary.Library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
         processor.Setup(value => value.GenerateSubsetArtifactAsync(source, It.IsAny<CancellationToken>()))
             .Returns(async (string _, CancellationToken ct) =>
             {
@@ -304,7 +328,7 @@ public sealed class SubtitleCacheServiceTests : IDisposable
         var source = Path.Join(_tempDataPath, "large-cache-output.ass");
         await File.WriteAllTextAsync(source, "plain", token);
         Func<PluginConfiguration> config = () => _config;
-        var processor = new Mock<AssProcessor>(config, _fontLibrary.Library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
+        var processor = new Mock<AssProcessor>(_fontLibrary.Library, new AssDocumentParser(), NullLogger<AssProcessor>.Instance);
         processor.Setup(value => value.GenerateSubsetArtifactAsync(source, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SubsetArtifact(new string('a', 600 * 1024), []));
         using var service = new SubtitleCacheService(config, processor.Object, null, _customCachePath, NullLogger<SubtitleCacheService>.Instance);

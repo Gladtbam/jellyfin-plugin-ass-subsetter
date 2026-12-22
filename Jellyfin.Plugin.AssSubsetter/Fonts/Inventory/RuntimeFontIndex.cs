@@ -48,9 +48,6 @@ public sealed class RuntimeFontIndex
         _tokens = BuildLookup(candidates, candidate => candidate.Aliases.SelectMany(alias => alias.Split(' ', StringSplitOptions.RemoveEmptyEntries)));
     }
 
-    /// <summary>Gets an empty runtime font index.</summary>
-    public static RuntimeFontIndex Empty { get; } = new([]);
-
     /// <summary>Finds the best published Face without accessing persistent storage.</summary>
     /// <param name="descriptor">The requested ASS family and style attributes.</param>
     /// <param name="canSelect">An optional memory-only maintenance predicate that excludes invalidated candidates.</param>
@@ -264,7 +261,7 @@ public sealed class RuntimeFontIndex
             var style = primary.StyleKey(descriptor, requestedWeight);
             primary = ordered
                 .TakeWhile(candidate => candidate.StyleKey(descriptor, requestedWeight) == style)
-                .MinBy(candidate => candidate.Face.UnicodeCoverage.Count == 0 ? 0 : characters.Count(character => !Covers(candidate.Face.UnicodeCoverage, character)))!;
+                .MinBy(candidate => candidate.Face.UnicodeCoverage.Count == 0 ? 0 : characters.Count(character => !UnicodeRange.Covers(candidate.Face.UnicodeCoverage, character)))!;
         }
 
         return new FontSelection(Supplement(primary, ordered, characters, sameFamilyOnly, requestedWeight));
@@ -289,12 +286,12 @@ public sealed class RuntimeFontIndex
         var primaryCharacters = new List<uint>(characters.Length);
         foreach (var character in characters)
         {
-            var supplier = Covers(primary.Face.UnicodeCoverage, character)
+            var supplier = UnicodeRange.Covers(primary.Face.UnicodeCoverage, character)
                 ? null
                 : ordered.FirstOrDefault(candidate => !ReferenceEquals(candidate, primary)
                     && candidate.Face.UnicodeCoverage.Count > 0
                     && (family is null || candidate.Family == family)
-                    && Covers(candidate.Face.UnicodeCoverage, character));
+                    && UnicodeRange.Covers(candidate.Face.UnicodeCoverage, character));
             if (supplier is null)
             {
                 // Characters no Face covers stay with the primary, where HarfBuzz simply finds no glyph.
@@ -314,31 +311,6 @@ public sealed class RuntimeFontIndex
         List<FontSelectionPart> parts = [new FontSelectionPart(primary.At(requestedWeight), primaryCharacters)];
         parts.AddRange(ordered.Where(assigned.ContainsKey).Select(candidate => new FontSelectionPart(candidate.At(requestedWeight), assigned[candidate])));
         return parts;
-    }
-
-    private static bool Covers(IReadOnlyList<UnicodeRange> ranges, uint character)
-    {
-        var low = 0;
-        var high = ranges.Count - 1;
-        while (low <= high)
-        {
-            var middle = low + ((high - low) / 2);
-            var range = ranges[middle];
-            if (character < range.Start)
-            {
-                high = middle - 1;
-            }
-            else if (character > range.End)
-            {
-                low = middle + 1;
-            }
-            else
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     private static ImmutableDictionary<string, ImmutableArray<Candidate>> BuildLookup(

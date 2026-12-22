@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Data.Common;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
@@ -176,15 +177,7 @@ public sealed partial class SqliteFontRepository
                 }
 
                 request = request with { RequestJson = JsonSerializer.Serialize(proposed with { CalculationRequestId = root }, JsonSerializerOptions.Web) };
-                command.Parameters.Clear();
-                command.CommandText = """
-                    INSERT INTO operation_request(operation_kind, status, analysis_batch_id, idempotency_key, request_json, created_utc, claimed_utc, completed_utc, error, result_json)
-                    VALUES ($kind, $status, $analysisBatchId, $idempotencyKey, $requestJson, $createdUtc, $claimedUtc, $completedUtc, $error, $resultJson);
-                    SELECT last_insert_rowid();
-                    """;
-                AddOperationParameters(command, request);
-                var result = await command.ExecuteScalarAsync(token).ConfigureAwait(false);
-                var persisted = request with { Id = Convert.ToInt64(result, CultureInfo.InvariantCulture) };
+                var persisted = await InsertOperationRequestAsync(connection, transaction, request, token).ConfigureAwait(false);
                 if (root is null)
                 {
                     var state = new FontRenameCandidateState(proposed.GenerationId, proposed.AnalysisBatchId, rules, rules.GetFingerprint(), proposed.CalculatorVersion, FontRenameCandidateGenerationStatus.Pending, context.State?.GeneratedUtc, persisted.Id, null);
@@ -208,8 +201,8 @@ public sealed partial class SqliteFontRepository
                 var command = connection.CreateCommand();
                 await using var commandScope = command.ConfigureAwait(false);
                 command.Transaction = transaction;
-                command.CommandText = """
-                    SELECT id, operation_kind, status, analysis_batch_id, idempotency_key, request_json, created_utc, claimed_utc, completed_utc, error, result_json
+                command.CommandText = $"""
+                    SELECT {OperationColumns}
                     FROM operation_request WHERE operation_kind = $kind AND status = $pending
                     AND COALESCE(json_extract(request_json, '$.calculationRequestId'), id) = (
                         SELECT COALESCE(json_extract(request_json, '$.calculationRequestId'), id)
@@ -252,14 +245,13 @@ public sealed partial class SqliteFontRepository
 
     internal static bool RefreshMatchesPublication(FontRenameCandidateReadContext context, FontRenameCandidateRefreshPayload payload, FontRenameCandidateReadRequirements requirements)
         => context.Publication is { } publication && publication.GenerationId == payload.GenerationId && publication.AnalysisBatchId == payload.AnalysisBatchId
-            && publication.EvidenceVersion == requirements.AnalysisEvidenceVersion && publication.Input.PolicyFingerprint == requirements.PolicyFingerprint
-            && publication.Input.EvidenceFingerprint == requirements.EvidenceFingerprint && payload.RuleFingerprint == requirements.RuleFingerprint
+            && publication.Matches(requirements) && payload.RuleFingerprint == requirements.RuleFingerprint
             && payload.CalculatorVersion == requirements.CalculatorVersion;
 
     /// <summary>Reads one status page, count and authorization context under the same snapshot.</summary>
     /// <param name="status">The status category, one of <c>pending</c>, <c>skipped</c>, <c>failed</c>, <c>renamed</c>, or <c>rolledback</c>.</param>
-    /// <param name="page">The one-based page, with smaller values treated as 1.</param>
-    /// <param name="pageSize">The number of rows per page, clamped to the range 1 through <see cref="FontPageLimits.MaximumPageSize"/>.</param>
+    /// <param name="page">The one-based page.</param>
+    /// <param name="pageSize">The number of rows per page.</param>
     /// <param name="requirements">Current compatible inputs.</param>
     /// <param name="cancellationToken">Cancels the read.</param>
     /// <returns>Only the requested rows and consistent metadata.</returns>
@@ -267,8 +259,6 @@ public sealed partial class SqliteFontRepository
     public async Task<FontRenameStatePage> LoadRenameStatePageAsync(string status, int page, int pageSize, FontRenameCandidateReadRequirements requirements, CancellationToken cancellationToken)
     {
         ValidateRenameStateFilter(status);
-        page = Math.Max(1, page);
-        pageSize = Math.Clamp(pageSize, 1, FontPageLimits.MaximumPageSize);
         var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var connectionScope = connection.ConfigureAwait(false);
         var transaction = BeginRenameReadTransaction(connection);
@@ -293,13 +283,13 @@ public sealed partial class SqliteFontRepository
         command.Parameters.AddWithValue("$limit", pageSize);
         command.Parameters.AddWithValue("$offset", ((long)page - 1) * pageSize);
         var rows = new List<FontRenameStateRow>(pageSize);
-        var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var reader = await ReadMonitoredAsync(command, cancellationToken).ConfigureAwait(false);
         await using var readerScope = reader.ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
             var candidate = reader.GetInt32(1) == 0;
             var item = candidate
-                ? CandidateStateItem(JsonSerializer.Deserialize<FontRenameCandidate>(reader.GetString(10))!)
+                ? JsonSerializer.Deserialize<FontRenameCandidate>(reader.GetString(10))!.ToRenameItem()
                 : JsonSerializer.Deserialize<RenameItemRecord>(reader.GetString(10))!;
             long? batchId = await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(4);
             long? requestId = await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(5);
@@ -309,6 +299,9 @@ public sealed partial class SqliteFontRepository
 
         return new(context, rows, total);
     }
+
+    // SqliteCommand's own ExecuteReaderAsync returns a reader that does not report damage met past the first row.
+    private static Task<DbDataReader> ReadMonitoredAsync(DbCommand command, CancellationToken cancellationToken) => command.ExecuteReaderAsync(cancellationToken);
 
     internal static void ValidateRenameStateFilter(string status)
     {
@@ -337,9 +330,6 @@ public sealed partial class SqliteFontRepository
         command.Parameters.AddWithValue("$rolledBack", (int)RenameItemStatus.RolledBack);
         command.Parameters.AddWithValue("$rollingBack", (int)RenameItemStatus.RollingBack);
     }
-
-    private static RenameItemRecord CandidateStateItem(FontRenameCandidate candidate)
-        => new() { FileId = candidate.File.Id, Evidence = candidate.File, OldPath = candidate.File.Path, NewPath = candidate.NewPath ?? string.Empty, SourceRoot = candidate.SourceRoot ?? string.Empty, NamingEvidence = candidate.NamingEvidence, CollisionFingerprint = candidate.CollisionFingerprint, Status = candidate.SkipReason is null ? RenameItemStatus.Pending : RenameItemStatus.Skipped, Error = candidate.SkipReason };
 
     private static async Task ValidateActiveRenameReservationAsync(SqliteConnection connection, SqliteTransaction transaction, FontRenameExecutionPayload proposed, CancellationToken token)
     {
@@ -459,7 +449,7 @@ public sealed partial class SqliteFontRepository
             }
 
             command.CommandText += " ORDER BY file_id;";
-            var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            var reader = await ReadMonitoredAsync(command, cancellationToken).ConfigureAwait(false);
             await using var readerScope = reader.ConfigureAwait(false);
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
@@ -565,9 +555,7 @@ public sealed partial class SqliteFontRepository
     {
         var compatible = publication is not null && state is not null
             && publication.GenerationId == state.GenerationId && publication.AnalysisBatchId == state.AnalysisBatchId
-            && publication.EvidenceVersion == requirements.AnalysisEvidenceVersion
-            && publication.Input.PolicyFingerprint == requirements.PolicyFingerprint
-            && publication.Input.EvidenceFingerprint == requirements.EvidenceFingerprint
+            && publication.Matches(requirements)
             && state.RuleFingerprint == requirements.RuleFingerprint && state.RuleFingerprint == state.Rules.GetFingerprint()
             && state.CalculatorVersion == requirements.CalculatorVersion;
         if (state is not null && !compatible)

@@ -26,34 +26,6 @@ internal static class SkiaFaceLoader
         return OpensByIndex(face) ? SKTypeface.FromData(file, face.FaceIndex) : OpenStandalone(face);
     }
 
-    /// <summary>Opens a Face from the whole file's bytes, which the Face was parsed from.</summary>
-    /// <param name="file">The whole font file, shared by every Face of a collection.</param>
-    /// <param name="face">The bounds-checked Face table directory parsed from the same bytes.</param>
-    /// <returns>The typeface, or <see langword="null"/> when Skia cannot open the Face.</returns>
-    internal static SKTypeface? Open(byte[] file, OpenTypeFace face)
-    {
-        ArgumentNullException.ThrowIfNull(file);
-        ArgumentNullException.ThrowIfNull(face);
-        if (!OpensByIndex(face))
-        {
-            return OpenStandalone(face);
-        }
-
-        using var data = SKData.CreateCopy(file);
-        return SKTypeface.FromData(data, face.FaceIndex);
-    }
-
-    /// <summary>Opens a Face of the font file at a path, which the Face was parsed from.</summary>
-    /// <param name="path">The physical font file path.</param>
-    /// <param name="face">The bounds-checked Face table directory parsed from that file.</param>
-    /// <returns>The typeface, or <see langword="null"/> when Skia cannot open the Face.</returns>
-    internal static SKTypeface? Open(string path, OpenTypeFace face)
-    {
-        ArgumentNullException.ThrowIfNull(path);
-        ArgumentNullException.ThrowIfNull(face);
-        return OpensByIndex(face) ? SKTypeface.FromFile(path, face.FaceIndex) : OpenStandalone(face);
-    }
-
     /// <summary>Opens a Face from a standalone SFNT of its own tables, the way it is opened on macOS.</summary>
     /// <param name="face">The bounds-checked Face table directory.</param>
     /// <returns>The typeface, or <see langword="null"/> when Skia cannot open the Face or it cannot stand alone.</returns>

@@ -16,7 +16,6 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Abstractions;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Net.Http.Headers;
 
@@ -32,7 +31,6 @@ public class SubtitleInterceptorMiddleware
         @"^/Videos/(?<ItemId>[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})/(?<MediaSourceId>[^/]+)/Subtitles/(?<SubtitleIndex>\d+)(?:/\d+)?/Stream\.ass/?$",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-    private readonly IHostApplicationLifetime _appLifetime;
     private readonly SubtitleCacheService _cacheService;
     private readonly ILibraryManager _libraryManager;
     private readonly SubtitleStreamResolver _subtitleStreamResolver;
@@ -46,21 +44,18 @@ public class SubtitleInterceptorMiddleware
     /// <param name="cacheService">The subtitle cache service.</param>
     /// <param name="libraryManager">The library manager to locate physical files.</param>
     /// <param name="subtitleStreamResolver">The service that resolves the requested subtitle stream.</param>
-    /// <param name="appLifetime">The application lifetime for background task cancellation.</param>
     /// <param name="logger">The logger instance.</param>
     public SubtitleInterceptorMiddleware(
         RequestDelegate next,
         SubtitleCacheService cacheService,
         ILibraryManager libraryManager,
         SubtitleStreamResolver subtitleStreamResolver,
-        IHostApplicationLifetime appLifetime,
         ILogger<SubtitleInterceptorMiddleware> logger)
     {
         _next = next;
         _cacheService = cacheService;
         _libraryManager = libraryManager;
         _subtitleStreamResolver = subtitleStreamResolver;
-        _appLifetime = appLifetime;
         _logger = logger;
     }
 
@@ -210,12 +205,7 @@ public class SubtitleInterceptorMiddleware
     // Returns false when Jellyfin should serve the request itself.
     private async Task<bool> TryServeProcessedSubtitleAsync(HttpContext context, Video video, Guid itemId, string mediaSourceId, int subtitleIndex)
     {
-        var originalAssPath = await _subtitleStreamResolver.ResolveExternalAssPathAsync(
-            video,
-            mediaSourceId,
-            subtitleIndex,
-            context.RequestAborted).ConfigureAwait(false);
-        if (originalAssPath is null)
+        if (await _subtitleStreamResolver.ResolveExternalAssAsync(video, mediaSourceId, subtitleIndex, context.RequestAborted).ConfigureAwait(false) is not { } subtitle)
         {
             // Embedded and non-ASS tracks are Jellyfin's to serve; that is routine, not a problem.
             if (_logger.IsEnabled(LogLevel.Debug))
@@ -228,8 +218,8 @@ public class SubtitleInterceptorMiddleware
 
         var result = await _cacheService.GetOrGenerateSubtitleAsync(
             itemId,
-            originalAssPath,
-            _subtitleStreamResolver.GetVideoGeometry(video),
+            subtitle.Path,
+            subtitle.Geometry,
             context.RequestAborted).ConfigureAwait(false);
         if (context.RequestAborted.IsCancellationRequested)
         {
@@ -263,16 +253,11 @@ public class SubtitleInterceptorMiddleware
 
     private static async Task ServeCachedFileAsync(HttpContext context, FileInfo file, SubtitleResult result)
     {
-        var corsService = context.RequestServices.GetService(typeof(ICorsService)) as ICorsService;
-        var corsPolicyProvider = context.RequestServices.GetService(typeof(ICorsPolicyProvider)) as ICorsPolicyProvider;
-        if (corsService != null && corsPolicyProvider != null)
+        if (context.RequestServices.GetService<ICorsService>() is { } cors
+            && context.RequestServices.GetService<ICorsPolicyProvider>() is { } policies
+            && await policies.GetPolicyAsync(context, null).ConfigureAwait(false) is { } policy)
         {
-            var corsPolicy = await corsPolicyProvider.GetPolicyAsync(context, null).ConfigureAwait(false);
-            if (corsPolicy != null)
-            {
-                var corsResult = corsService.EvaluatePolicy(context, corsPolicy);
-                corsService.ApplyResult(corsResult, context.Response);
-            }
+            cors.ApplyResult(cors.EvaluatePolicy(context, policy), context.Response);
         }
 
         // The cache file name is the cache identity, so a repeat load of a multi-megabyte subtitle can be answered with
