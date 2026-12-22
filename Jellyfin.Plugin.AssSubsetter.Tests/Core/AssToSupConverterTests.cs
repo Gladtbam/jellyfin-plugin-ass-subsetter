@@ -199,41 +199,57 @@ public sealed class AssToSupConverterTests : IDisposable
         Assert.True(splits > 20, $"Only {splits} frames were split.");
     }
 
-    [Fact]
-    public async Task EncodingQueue_ShouldWriteWhatTheWriterWritesAlone()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(5)]
+    public async Task EncodingQueue_ShouldWriteWhatOneWriterWrites(int encoders)
     {
         var random = new Random(20261222);
         using var expected = new MemoryStream();
         using var actual = new MemoryStream();
         var alone = new SupWriter(expected, 64, 48);
         var composer = new SupFrameComposer();
-        var writer = new SupWriter(actual, 64, 48);
         await WithinAMinute(() =>
         {
-            using var queue = new SupEncodingQueue(writer, TestContext.Current.CancellationToken);
-            for (var frame = 0; frame < 300; frame++)
+            using var queue = new SupEncodingQueue(actual, 64, 48, encoders, TestContext.Current.CancellationToken);
+            var time = 0;
+            var (x, size) = (0, 4);
+            for (var frame = 0; frame < 600; frame++)
             {
-                // Every fifth frame is empty and clears the screen; the others fade or move.
+                // Some frames are empty and clear the screen, some stay on it. The others change in the windows of the
+                // frame before or move to new ones. The large ones take much longer to encode than those after them, and
+                // too much changes in them to share a bitmap, which makes a writer group fewer of the frames that follow.
                 using var images = new AssImages();
-                var image = frame % 5 == 4
-                    ? IntPtr.Zero
-                    : images.Add(random.Next(3), 4, 40, 20, 40, 0x20C0FF00u + (uint)random.Next(200), RandomCoverage(random, 800));
+                if (random.Next(5) == 0)
+                {
+                    (x, size) = (random.Next(3), random.Next(3) == 0 ? 40 : 4);
+                }
+
+                var image = IntPtr.Zero;
+                if (random.Next(12) != 0)
+                {
+                    image = images.Add(x, 4, size, size, size, 0x20C0FF00u + (uint)random.Next(200), RandomCoverage(random, size * size));
+                }
+
                 var bitmaps = composer.Compose(image, 64, 48);
                 if (bitmaps.IsEmpty)
                 {
-                    alone.Clear(frame * 40);
+                    alone.Clear(time);
                 }
                 else
                 {
-                    alone.Show(frame * 40, bitmaps);
+                    alone.Show(time, bitmaps);
                 }
 
                 var queued = queue.Take();
                 queued.Compose(image, 64, 48);
-                queue.Add(frame * 40, queued);
+                queue.Add(time, queued);
+                time += random.Next(10) == 0 ? 500 : 40;
             }
 
-            queue.Complete();
+            alone.Clear(time);
+            queue.Complete(time);
         });
 
         Assert.True(actual.Length > 0);
@@ -241,16 +257,17 @@ public sealed class AssToSupConverterTests : IDisposable
     }
 
     [Theory]
-    [InlineData(1)]
-    [InlineData(100)]
-    public async Task EncodingQueue_ShouldThrowTheErrorOfAFailedWrite(int frames)
+    [InlineData(1, 1)]
+    [InlineData(100, 1)]
+    [InlineData(100, 3)]
+    public async Task EncodingQueue_ShouldThrowTheErrorOfAFailedWrite(int frames, int encoders)
     {
         using var stream = new MemoryStream([], writable: false);
         await WithinAMinute(() => Assert.Throws<NotSupportedException>(() =>
         {
             using var images = new AssImages();
             var image = images.Add(0, 0, 1, 1, 1, 0xFFFFFF00, [255]);
-            using var queue = new SupEncodingQueue(new SupWriter(stream, 64, 48), TestContext.Current.CancellationToken);
+            using var queue = new SupEncodingQueue(stream, 64, 48, encoders, TestContext.Current.CancellationToken);
             for (var frame = 0; frame < frames; frame++)
             {
                 // Two frames each: the empty one makes the writer write what it holds back.
@@ -262,22 +279,28 @@ public sealed class AssToSupConverterTests : IDisposable
                 queue.Add((frame * 80) + 40, empty);
             }
 
-            queue.Complete();
+            queue.Complete(frames * 80);
         }));
     }
 
-    [Fact]
-    public async Task EncodingQueue_ShouldStopWhenCancelled()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    public async Task EncodingQueue_ShouldStopWhenCancelled(int encoders)
     {
         using var stream = new MemoryStream();
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
         await WithinAMinute(() =>
         {
-            using var queue = new SupEncodingQueue(new SupWriter(stream, 64, 48), cancellation.Token);
-            queue.Take();
+            using var images = new AssImages();
+            var image = images.Add(0, 0, 1, 1, 1, 0xFFFFFF00, [255]);
+            using var queue = new SupEncodingQueue(stream, 64, 48, encoders, cancellation.Token);
+            var shown = queue.Take();
+            shown.Compose(image, 64, 48);
+            queue.Add(0, shown);
             cancellation.Cancel();
             Assert.ThrowsAny<OperationCanceledException>(queue.Take);
-            Assert.ThrowsAny<OperationCanceledException>(queue.Complete);
+            Assert.ThrowsAny<OperationCanceledException>(() => queue.Complete(40));
         });
     }
 

@@ -10,12 +10,16 @@ namespace Jellyfin.Plugin.AssSubsetter.Core;
 /// <remarks>
 ///     <para>
 ///         Frames are held back until the group they belong to is complete, so output lags behind by up to
-///         <see cref="PgsQuantizer.MaxFrames"/> frames until <see cref="Clear"/> is called.
+///         <see cref="PgsQuantizer.MaxFrames"/> frames until <see cref="End"/> or <see cref="Clear"/> is called.
 ///     </para>
 ///     <para>
 ///         A group is one PGS epoch, and a player that seeks into it shows nothing until the next one starts. A frame
 ///         that stays on screen therefore always starts an epoch, which leaves at most a fraction of a second of an
 ///         animation without subtitles.
+///     </para>
+///     <para>
+///         Nothing but <see cref="CompositionNumber"/> carries over to frames in other windows, so
+///         <see cref="SupEncodingQueue"/> can give them to another writer.
 ///     </para>
 /// </remarks>
 /// <param name="stream">The output stream.</param>
@@ -36,14 +40,19 @@ internal sealed class SupWriter(Stream stream, int videoWidth, int videoHeight)
     private readonly PgsWindow[] _windows = new PgsWindow[PgsEncoder.MaxObjects];
     private readonly PgsObject[] _objects = new PgsObject[PgsEncoder.MaxObjects];
     private int _windowCount;
-    private ushort _compositionNumber;
 
     // How many frames to group. Frames that cannot share a bitmap cost a quantization for nothing, so a failure halves
-    // the groups that follow and each full one that works doubles them again.
+    // the groups that follow in the same windows and each full one that works doubles them again.
     private int _groupSize = PgsQuantizer.MaxFrames;
     private byte[] _indexed = [];
     private byte[] _rle = [];
     private byte[] _displaySet = [];
+
+    /// <summary>
+    ///     Gets or sets the number of the next display set. Every frame shown is one display set, and so is clearing the
+    ///     screen.
+    /// </summary>
+    internal ushort CompositionNumber { get; set; }
 
     /// <summary>Shows a frame until the next call.</summary>
     /// <param name="timeMs">When it appears, in milliseconds, after every earlier call's time.</param>
@@ -51,9 +60,9 @@ internal sealed class SupWriter(Stream stream, int videoWidth, int videoHeight)
     internal void Show(long timeMs, ReadOnlySpan<SupBitmap> bitmaps)
     {
         var frames = _quantizer.FrameCount;
-        if (frames > 0 && !HasSameWindows(bitmaps))
+        if (frames > 0 && !PgsWindow.Match(bitmaps, _windows.AsSpan(0, _windowCount)))
         {
-            Flush(timeMs);
+            End(timeMs);
         }
         else if (frames > 1 && StaysOnScreen(frames - 1, timeMs))
         {
@@ -69,11 +78,19 @@ internal sealed class SupWriter(Stream stream, int videoWidth, int videoHeight)
         }
 
         _times[_quantizer.FrameCount - 1] = timeMs;
-        _windowCount = bitmaps.Length;
-        for (var i = 0; i < bitmaps.Length; i++)
+        _windowCount = PgsWindow.Fill(bitmaps, _windows);
+    }
+
+    /// <summary>Writes everything held back. The next frame is in other windows, or shown by another writer.</summary>
+    /// <param name="timeMs">When the last frame disappears, in milliseconds.</param>
+    internal void End(long timeMs)
+    {
+        if (_quantizer.FrameCount > 0)
         {
-            _windows[i] = Window(bitmaps[i]);
+            Flush(timeMs);
         }
+
+        _groupSize = PgsQuantizer.MaxFrames;
     }
 
     /// <summary>Clears the screen and writes everything held back. Does nothing when nothing is shown.</summary>
@@ -85,13 +102,11 @@ internal sealed class SupWriter(Stream stream, int videoWidth, int videoHeight)
             return;
         }
 
-        Flush(timeMs);
-        PgsEncoder.WriteClearSet(stream, Pts(timeMs), videoWidth, videoHeight, _compositionNumber++, _windows.AsSpan(0, _windowCount));
+        End(timeMs);
+        PgsEncoder.WriteClearSet(stream, Pts(timeMs), videoWidth, videoHeight, CompositionNumber++, _windows.AsSpan(0, _windowCount));
     }
 
     private static long Pts(long timeMs) => timeMs * 90;
-
-    private static PgsWindow Window(SupBitmap bitmap) => new(bitmap.X, bitmap.Y, bitmap.Width, bitmap.Height);
 
     private static void EnsureLength(ref byte[] array, int length)
     {
@@ -99,17 +114,6 @@ internal sealed class SupWriter(Stream stream, int videoWidth, int videoHeight)
         {
             array = new byte[Math.Max(length, array.Length * 2)];
         }
-    }
-
-    private bool HasSameWindows(ReadOnlySpan<SupBitmap> bitmaps)
-    {
-        var same = bitmaps.Length == _windowCount;
-        for (var i = 0; same && i < bitmaps.Length; i++)
-        {
-            same = Window(bitmaps[i]) == _windows[i];
-        }
-
-        return same;
     }
 
     private bool StaysOnScreen(int frame, long untilMs) => untilMs - _times[frame] > MaxAnimationIntervalMs;
@@ -175,7 +179,7 @@ internal sealed class SupWriter(Stream stream, int videoWidth, int videoHeight)
             Pts(_times[first]),
             videoWidth,
             videoHeight,
-            _compositionNumber++,
+            CompositionNumber++,
             objects,
             _rle.AsSpan(0, rleLength),
             _quantizer.Palette(0));
@@ -189,7 +193,7 @@ internal sealed class SupWriter(Stream stream, int videoWidth, int videoHeight)
                 Pts(_times[first + frame]),
                 videoWidth,
                 videoHeight,
-                _compositionNumber++,
+                CompositionNumber++,
                 frame,
                 objects,
                 _quantizer.Palette(frame));

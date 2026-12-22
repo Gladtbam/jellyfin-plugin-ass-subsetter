@@ -109,6 +109,12 @@ public class AssToSupConverter
     /// <returns>The configured rate within the supported range.</returns>
     internal static int FrameRate(PluginConfiguration config) => Math.Clamp(config.AssToSupFrameRate, 10, 60);
 
+    // Two conversions can run at once next to playback, so each encodes on at most half of the processors. More than
+    // four encoders wait for the rendering. An encoder needs up to 13 bytes per pixel for a picture that fills the
+    // screen, over 100 MB in 4K, so two have to do above 1080p.
+    private static int EncoderCount(int videoWidth, int videoHeight)
+        => Math.Clamp(Environment.ProcessorCount / 2, 1, videoWidth * videoHeight > 1920 * 1088 ? 2 : 4);
+
     /// <summary>Reads the events of a libass track into a render timeline.</summary>
     /// <param name="trackHandle">An ASS_Track returned by libass.</param>
     /// <returns>The timeline, with timing and text exactly as libass parsed them.</returns>
@@ -222,8 +228,7 @@ public class AssToSupConverter
             }
 
             using var fileStream = new FileStream(outputSupPath, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16);
-            var writer = new SupWriter(fileStream, videoWidth, videoHeight);
-            using var queue = new SupEncodingQueue(writer, cancellationToken);
+            using var queue = new SupEncodingQueue(fileStream, videoWidth, videoHeight, EncoderCount(videoWidth, videoHeight), cancellationToken);
             foreach (var timeMs in timePoints)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -241,10 +246,8 @@ public class AssToSupConverter
                 queue.Add(timeMs, frame);
             }
 
-            queue.Complete();
-
-            // The last time point is the end of the last event, so this only guards against libass still drawing there.
-            writer.Clear(timeline.EndMs);
+            // The last time point is the end of the last event, so this only clears the screen if libass still draws there.
+            queue.Complete(timeline.EndMs);
             return true;
         }
         finally
