@@ -23,6 +23,10 @@ internal static class PgsEncoder
     private const byte SegmentTypeOds = 0x15; // Object Definition Segment
     private const byte SegmentTypeEnd = 0x80; // End of Display Set
 
+    // Composition states: an epoch start drops everything the decoder holds, a normal display set builds on it.
+    private const byte StateEpochStart = 0x80;
+    private const byte StateNormal = 0x00;
+
     // PGS magic number "PG"
     private const ushort PgsMagic = 0x5047;
 
@@ -145,7 +149,7 @@ internal static class PgsEncoder
     {
         var length = SegmentHeaderSize + PcsBaseSize + (objects.Length * PcsObjectSize)
             + SegmentHeaderSize + 1 + (objects.Length * WindowSize)
-            + SegmentHeaderSize + 2 + (paletteCount * PaletteEntrySize)
+            + GetPaletteSegmentLength(paletteCount)
             + SegmentHeaderSize;
         foreach (var obj in objects)
         {
@@ -189,17 +193,7 @@ internal static class PgsEncoder
         var length = 0;
 
         // PCS: epoch start, so the decoder needs no state from earlier display sets.
-        var pcs = Segment(destination, ref length, pts90, SegmentTypePcs, PcsBaseSize + (objects.Length * PcsObjectSize));
-        WritePcsBase(pcs, videoWidth, videoHeight, compositionNumber, 0x80, objects.Length);
-        for (var i = 0; i < objects.Length; i++)
-        {
-            var entry = pcs.Slice(PcsBaseSize + (i * PcsObjectSize), PcsObjectSize);
-            BinaryPrimitives.WriteUInt16BigEndian(entry, (ushort)i); // Object ID
-            entry[2] = (byte)i; // Window ID
-            entry[3] = 0x00; // Not cropped
-            BinaryPrimitives.WriteUInt16BigEndian(entry[4..], (ushort)objects[i].X);
-            BinaryPrimitives.WriteUInt16BigEndian(entry[6..], (ushort)objects[i].Y);
-        }
+        WritePcs(destination, ref length, pts90, videoWidth, videoHeight, compositionNumber, StateEpochStart, 0, objects);
 
         // WDS: one window per object, exactly covering it.
         var wds = Segment(destination, ref length, pts90, SegmentTypeWds, 1 + (objects.Length * WindowSize));
@@ -209,22 +203,7 @@ internal static class PgsEncoder
             WriteWindow(wds.Slice(1 + (i * WindowSize), WindowSize), i, new PgsWindow(objects[i].X, objects[i].Y, objects[i].Width, objects[i].Height));
         }
 
-        // PDS
-        var pds = Segment(destination, ref length, pts90, SegmentTypePds, 2 + (palette.Length * PaletteEntrySize));
-        pds[0] = 0x00; // Palette ID
-        pds[1] = 0x00; // Palette version
-        var bt709 = UsesBt709(videoHeight);
-        for (var i = 0; i < palette.Length; i++)
-        {
-            var rgba = palette[i];
-            RgbToYcbcr((byte)(rgba >> 24), (byte)(rgba >> 16), (byte)(rgba >> 8), bt709, out var y, out var cb, out var cr);
-            var entry = pds.Slice(2 + (i * PaletteEntrySize), PaletteEntrySize);
-            entry[0] = (byte)i;
-            entry[1] = y;
-            entry[2] = cr;
-            entry[3] = cb;
-            entry[4] = (byte)rgba; // Alpha (0 = transparent, 255 = opaque)
-        }
+        WritePalette(destination, ref length, pts90, videoHeight, 0, palette);
 
         // ODS, fragmented to fit the segment size limit
         for (var i = 0; i < objects.Length; i++)
@@ -232,6 +211,47 @@ internal static class PgsEncoder
             WriteObject(destination, ref length, pts90, i, objects[i], rleData.Slice(objects[i].RleOffset, objects[i].RleLength));
         }
 
+        Segment(destination, ref length, pts90, SegmentTypeEnd, 0);
+        return length;
+    }
+
+    /// <summary>Gets the byte length of the display set <see cref="WritePaletteUpdate"/> writes.</summary>
+    /// <param name="objectCount">The number of objects on screen.</param>
+    /// <param name="paletteCount">The number of palette entries.</param>
+    /// <returns>The length in bytes.</returns>
+    internal static int GetPaletteUpdateLength(int objectCount, int paletteCount)
+        => SegmentHeaderSize + PcsBaseSize + (objectCount * PcsObjectSize) + GetPaletteSegmentLength(paletteCount) + SegmentHeaderSize;
+
+    /// <summary>
+    ///     Writes a display set that shows the objects of the current epoch again, where they are, in a new palette.
+    /// </summary>
+    /// <remarks>
+    ///     The palette is complete and has an ID of its own in the epoch. libpgs, which plays PGS in browsers, uses the
+    ///     first palette it finds for an ID and does not merge later ones into it, while ffmpeg's decoder keeps what an
+    ///     earlier epoch left in the entries a new palette does not list.
+    /// </remarks>
+    /// <param name="destination">Receives the display set; at least <see cref="GetPaletteUpdateLength"/> bytes.</param>
+    /// <param name="pts90">Presentation timestamp in 90kHz ticks.</param>
+    /// <param name="videoWidth">Full video frame width.</param>
+    /// <param name="videoHeight">Full video frame height; it also picks the palette's colour matrix.</param>
+    /// <param name="compositionNumber">Sequence number for this composition.</param>
+    /// <param name="paletteId">The palette ID, 1-7: an epoch has eight palettes and its first display set uses 0.</param>
+    /// <param name="objects">The objects of the display set that started the epoch.</param>
+    /// <param name="palette">Straight RGBA palette entries; index 0 is transparent.</param>
+    /// <returns>The number of bytes written.</returns>
+    internal static int WritePaletteUpdate(
+        Span<byte> destination,
+        long pts90,
+        int videoWidth,
+        int videoHeight,
+        ushort compositionNumber,
+        int paletteId,
+        ReadOnlySpan<PgsObject> objects,
+        ReadOnlySpan<uint> palette)
+    {
+        var length = 0;
+        WritePcs(destination, ref length, pts90, videoWidth, videoHeight, compositionNumber, StateNormal, paletteId, objects);
+        WritePalette(destination, ref length, pts90, videoHeight, paletteId, palette);
         Segment(destination, ref length, pts90, SegmentTypeEnd, 0);
         return length;
     }
@@ -263,7 +283,7 @@ internal static class PgsEncoder
         var length = 0;
 
         // PCS with no composition objects, as a normal update within the epoch.
-        WritePcsBase(Segment(buffer, ref length, pts90, SegmentTypePcs, PcsBaseSize), videoWidth, videoHeight, compositionNumber, 0x00, 0);
+        WritePcs(buffer, ref length, pts90, videoWidth, videoHeight, compositionNumber, StateNormal, 0, []);
 
         var wds = Segment(buffer, ref length, pts90, SegmentTypeWds, 1 + (windows.Length * WindowSize));
         wds[0] = (byte)windows.Length;
@@ -317,16 +337,56 @@ internal static class PgsEncoder
         return data;
     }
 
-    private static void WritePcsBase(Span<byte> data, int videoWidth, int videoHeight, ushort compositionNumber, byte state, int objectCount)
+    private static int GetPaletteSegmentLength(int paletteCount) => SegmentHeaderSize + 2 + (paletteCount * PaletteEntrySize);
+
+    private static void WritePcs(
+        Span<byte> destination,
+        ref int length,
+        long pts90,
+        int videoWidth,
+        int videoHeight,
+        ushort compositionNumber,
+        byte state,
+        int paletteId,
+        ReadOnlySpan<PgsObject> objects)
     {
+        var data = Segment(destination, ref length, pts90, SegmentTypePcs, PcsBaseSize + (objects.Length * PcsObjectSize));
         BinaryPrimitives.WriteUInt16BigEndian(data, (ushort)videoWidth);
         BinaryPrimitives.WriteUInt16BigEndian(data[2..], (ushort)videoHeight);
         data[4] = 0x10; // Frame rate: 24fps in BD spec, but often ignored
         BinaryPrimitives.WriteUInt16BigEndian(data[5..], compositionNumber);
-        data[7] = state; // 0x80 = epoch start, 0x00 = normal
-        data[8] = 0x00; // Palette update flag
-        data[9] = 0x00; // Palette ID
-        data[10] = (byte)objectCount;
+        data[7] = state;
+        data[8] = paletteId == 0 ? (byte)0x00 : (byte)0x80; // Palette update flag: only the palette changes
+        data[9] = (byte)paletteId;
+        data[10] = (byte)objects.Length;
+        for (var i = 0; i < objects.Length; i++)
+        {
+            var entry = data.Slice(PcsBaseSize + (i * PcsObjectSize), PcsObjectSize);
+            BinaryPrimitives.WriteUInt16BigEndian(entry, (ushort)i); // Object ID
+            entry[2] = (byte)i; // Window ID
+            entry[3] = 0x00; // Not cropped
+            BinaryPrimitives.WriteUInt16BigEndian(entry[4..], (ushort)objects[i].X);
+            BinaryPrimitives.WriteUInt16BigEndian(entry[6..], (ushort)objects[i].Y);
+        }
+    }
+
+    private static void WritePalette(Span<byte> destination, ref int length, long pts90, int videoHeight, int paletteId, ReadOnlySpan<uint> palette)
+    {
+        var pds = Segment(destination, ref length, pts90, SegmentTypePds, 2 + (palette.Length * PaletteEntrySize));
+        pds[0] = (byte)paletteId;
+        pds[1] = 0x00; // Palette version
+        var bt709 = UsesBt709(videoHeight);
+        for (var i = 0; i < palette.Length; i++)
+        {
+            var rgba = palette[i];
+            RgbToYcbcr((byte)(rgba >> 24), (byte)(rgba >> 16), (byte)(rgba >> 8), bt709, out var y, out var cb, out var cr);
+            var entry = pds.Slice(2 + (i * PaletteEntrySize), PaletteEntrySize);
+            entry[0] = (byte)i;
+            entry[1] = y;
+            entry[2] = cr;
+            entry[3] = cb;
+            entry[4] = (byte)rgba; // Alpha (0 = transparent, 255 = opaque)
+        }
     }
 
     private static void WriteWindow(Span<byte> entry, int id, PgsWindow window)

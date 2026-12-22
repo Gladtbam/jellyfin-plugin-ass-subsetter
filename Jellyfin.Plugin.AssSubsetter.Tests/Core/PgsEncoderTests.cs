@@ -76,7 +76,7 @@ public sealed class PgsEncoderTests
     public void Quantize_ShouldNotDependOnEarlierFrames()
     {
         var random = new Random(20261205);
-        var recycled = new PgsFrameEncoder();
+        var recycled = new PgsQuantizer();
         var indexed = new byte[4096];
         for (var frame = 0; frame < 60; frame++)
         {
@@ -99,16 +99,18 @@ public sealed class PgsEncoderTests
             }
 
             var (expectedIndexed, expectedPalette) = Quantize(rgba);
-            var count = recycled.Quantize(rgba, indexed.AsSpan(0, pixels));
+            recycled.Clear();
+            Assert.True(recycled.TryAdd([new SupBitmap(0, 0, pixels, 1, rgba)]));
+            recycled.Quantize(0, 1, indexed.AsSpan(0, pixels));
 
-            Assert.Equal(expectedPalette, recycled.Palette(count).ToArray());
+            Assert.Equal(expectedPalette, recycled.Palette(0).ToArray());
             Assert.Equal(expectedIndexed, indexed[..pixels]);
             Assert.Equal(0u, expectedPalette[0]);
             for (var i = 0; i < pixels; i++)
             {
                 // Only transparent pixels take the transparent entry, and every index is in the palette.
                 Assert.Equal(rgba[(i * 4) + 3] == 0, expectedIndexed[i] == 0);
-                Assert.True(expectedIndexed[i] < count);
+                Assert.True(expectedIndexed[i] < recycled.PaletteCount);
             }
         }
     }
@@ -213,7 +215,7 @@ public sealed class PgsEncoderTests
         BinaryPrimitives.WriteUInt32BigEndian(pixels, color);
         using var stream = new MemoryStream();
 
-        new PgsFrameEncoder().WriteDisplaySet(stream, 0, 1920, height, [new SupBitmap(0, 0, 1, 1, pixels)], 0);
+        Write(stream, 1920, height, 0, [new SupBitmap(0, 0, 1, 1, pixels)]);
 
         var entry = ParseSegments(stream.ToArray()).Single(segment => segment.Type == 0x14).Data.AsSpan(2 + 5, 5);
         Assert.Equal(1, entry[0]);
@@ -231,13 +233,13 @@ public sealed class PgsEncoderTests
         byte[] bottom = [.. Pixel(0xFFD700FF), .. Pixel(0xFFD700FF), .. Pixel(0x000000FF)];
         using var stream = new MemoryStream();
 
-        new PgsFrameEncoder().WriteDisplaySet(stream, 900, 1920, 1080, [new SupBitmap(100, 40, 2, 2, top), new SupBitmap(300, 1000, 3, 1, bottom)], 7);
+        Write(stream, 1920, 1080, 10, [new SupBitmap(100, 40, 2, 2, top), new SupBitmap(300, 1000, 3, 1, bottom)]);
 
-        var segments = ParseSegments(stream.ToArray());
+        var segments = ParseSegments(stream.ToArray())[..^3];
         Assert.Equal<byte>([0x16, 0x17, 0x14, 0x15, 0x15, 0x80], segments.Select(segment => segment.Type));
         Assert.All(segments, segment => Assert.Equal(900u, segment.Pts));
         var pcs = segments[0].Data;
-        Assert.Equal((1920, 1080, 7, 0x80, 2), (Read16(pcs, 0), Read16(pcs, 2), Read16(pcs, 5), (int)pcs[7], (int)pcs[10]));
+        Assert.Equal((1920, 1080, 0, 0x80, 2), (Read16(pcs, 0), Read16(pcs, 2), Read16(pcs, 5), (int)pcs[7], (int)pcs[10]));
         Assert.Equal((0, 0, 100, 40), (Read16(pcs, 11), (int)pcs[13], Read16(pcs, 15), Read16(pcs, 17)));
         Assert.Equal((1, 1, 300, 1000), (Read16(pcs, 19), (int)pcs[21], Read16(pcs, 23), Read16(pcs, 25)));
         Assert.Equal([new PgsWindow(100, 40, 2, 2), new PgsWindow(300, 1000, 3, 1)], ParseWindows(segments[1].Data));
@@ -263,13 +265,9 @@ public sealed class PgsEncoderTests
     public void WriteClearSet_ShouldNameTheWindowsOfTheEpoch()
     {
         using var stream = new MemoryStream();
-        var encoder = new PgsFrameEncoder();
-        encoder.WriteDisplaySet(stream, 0, 1920, 1080, [new SupBitmap(10, 20, 2, 1, new byte[8]), new SupBitmap(30, 900, 1, 3, new byte[12])], 0);
-        var start = stream.Length;
+        Write(stream, 1920, 1080, 0, [new SupBitmap(10, 20, 2, 1, new byte[8]), new SupBitmap(30, 900, 1, 3, new byte[12])]);
 
-        encoder.WriteClearSet(stream, 9000, 1920, 1080, 1);
-
-        var segments = ParseSegments(stream.ToArray().AsSpan((int)start).ToArray());
+        var segments = ParseSegments(stream.ToArray())[^3..];
         Assert.Equal<byte>([0x16, 0x17, 0x80], segments.Select(segment => segment.Type));
         Assert.Equal((0x00, 0), ((int)segments[0].Data[7], (int)segments[0].Data[10]));
         Assert.Equal([new PgsWindow(10, 20, 2, 1), new PgsWindow(30, 900, 1, 3)], ParseWindows(segments[1].Data));
@@ -279,13 +277,13 @@ public sealed class PgsEncoderTests
     public void WriteDisplaySet_ShouldWriteTheDisplaySetInOneWrite()
     {
         using var stream = new CountingStream();
-        var encoder = new PgsFrameEncoder();
         var pixels = new byte[300 * 200 * 4];
         new Random(5).NextBytes(pixels);
 
-        encoder.WriteDisplaySet(stream, 0, 1920, 1080, [new SupBitmap(0, 0, 300, 200, pixels)], 0);
+        Write(stream, 1920, 1080, 0, [new SupBitmap(0, 0, 300, 200, pixels)]);
 
-        Assert.Equal(1, stream.Writes);
+        // One for the picture and one for the display set that clears it.
+        Assert.Equal(2, stream.Writes);
     }
 
     [Fact]
@@ -301,7 +299,7 @@ public sealed class PgsEncoderTests
         }
 
         using var stream = new MemoryStream();
-        new PgsFrameEncoder().WriteDisplaySet(stream, 0, 1920, 1080, [new SupBitmap(0, 0, Width, Height, pixels)], 0);
+        Write(stream, 1920, 1080, 0, [new SupBitmap(0, 0, Width, Height, pixels)]);
 
         var fragments = ParseSegments(stream.ToArray()).Where(segment => segment.Type == 0x15).ToList();
         Assert.Equal<byte>([0x80, 0x00, 0x40], fragments.Select(fragment => fragment.Data[3]));
@@ -315,10 +313,19 @@ public sealed class PgsEncoderTests
 
     private static (byte[] Indexed, uint[] Palette) Quantize(byte[] rgba)
     {
-        var encoder = new PgsFrameEncoder();
+        var quantizer = new PgsQuantizer();
         var indexed = new byte[rgba.Length / 4];
-        var count = encoder.Quantize(rgba, indexed);
-        return (indexed, encoder.Palette(count).ToArray());
+        Assert.True(quantizer.TryAdd([new SupBitmap(0, 0, indexed.Length, 1, rgba)]));
+        quantizer.Quantize(0, 1, indexed);
+        return (indexed, quantizer.Palette(0).ToArray());
+    }
+
+    // Writes one frame and the display set that clears it a second later.
+    private static void Write(Stream stream, int videoWidth, int videoHeight, long timeMs, ReadOnlySpan<SupBitmap> bitmaps)
+    {
+        var writer = new SupWriter(stream, videoWidth, videoHeight);
+        writer.Show(timeMs, bitmaps);
+        writer.Clear(timeMs + 1000);
     }
 
     private static void SetPixel(byte[] rgba, int width, int x, int y, byte r, byte g, byte b, byte a)
@@ -357,7 +364,7 @@ public sealed class PgsEncoderTests
 
     // Decodes PGS RLE, rejecting every code the format does not define: 00 8L CC below three pixels, the long forms
     // below 64 pixels, empty runs other than the end of line, and lines of the wrong length.
-    private static byte[] StrictRleDecode(ReadOnlySpan<byte> rle, int width, int height)
+    internal static byte[] StrictRleDecode(ReadOnlySpan<byte> rle, int width, int height)
     {
         var pixels = new byte[width * height];
         int offset = 0, x = 0, y = 0;
@@ -392,7 +399,7 @@ public sealed class PgsEncoderTests
         return pixels;
     }
 
-    private static (int R, int G, int B) FfmpegYcbcrToRgb(byte y1, byte cr1, byte cb1, bool bt709)
+    internal static (int R, int G, int B) FfmpegYcbcrToRgb(byte y1, byte cr1, byte cb1, bool bt709)
     {
         // libavcodec/pgssubdec.c: YUV_TO_RGB1_CCIR(_BT709) and YUV_TO_RGB2_CCIR from libavutil/colorspace.h.
         static int Fix(double x) => (int)((x * 1024) + 0.5);
@@ -433,11 +440,8 @@ public sealed class PgsEncoderTests
             base.Write(buffer, offset, count);
         }
 
-        public override void Write(ReadOnlySpan<byte> buffer)
-        {
-            Writes++;
-            base.Write(buffer);
-        }
+        // A derived MemoryStream hands spans on to the array overload, which would count them again.
+        public override void Write(ReadOnlySpan<byte> buffer) => Write(buffer.ToArray(), 0, buffer.Length);
 
         public override void WriteByte(byte value)
         {

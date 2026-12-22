@@ -4,14 +4,15 @@ using Jellyfin.Plugin.AssSubsetter.Core;
 namespace Jellyfin.Plugin.AssSubsetter.Benchmarks;
 
 /// <summary>
-///     Measures encoding one composed SUP frame: palette, RLE and the display set. Rendering and composition need
-///     libass, so they are left out; encoding is about two thirds of a static conversion.
+///     Measures encoding composed SUP frames: palettes, RLE and the display sets, for one frame and for eight in which
+///     it fades in. Rendering and composition need libass, so they are left out; encoding is about two thirds of a
+///     static conversion.
 /// </summary>
 [MemoryDiagnoser]
 public class SupEncodingBenchmarks
 {
-    private readonly PgsFrameEncoder _encoder = new();
-    private SupBitmap[] _bitmaps = [];
+    private readonly SupWriter _writer = new(Stream.Null, 1920, 1080);
+    private SupBitmap[][] _fade = [];
 
     /// <summary>Gets or sets the synthetic frame.</summary>
     [Params("Dialogue", "BlurredSign", "SignAndDialogue")]
@@ -23,17 +24,45 @@ public class SupEncodingBenchmarks
     {
         var dialogue = new SupBitmap(260, 930, 1400, 110, CreateDialogue(1400, 110));
         var sign = new SupBitmap(600, 80, 640, 220, CreateBlurredSign(640, 220));
-        _bitmaps = Frame switch
+        SupBitmap[] bitmaps = Frame switch
         {
             "Dialogue" => [dialogue],
             "BlurredSign" => [sign],
             _ => [sign, dialogue]
         };
+        _fade = [.. Enumerable.Range(1, 8).Select(step => bitmaps.Select(bitmap => bitmap with { Pixels = Faded(bitmap.Pixels, step) }).ToArray())];
     }
 
-    /// <summary>Encodes the frame as one display set.</summary>
+    /// <summary>Encodes the frame alone.</summary>
     [Benchmark]
-    public void WriteDisplaySet() => _encoder.WriteDisplaySet(Stream.Null, 90_000, 1920, 1080, _bitmaps, 0);
+    public void WriteFrame()
+    {
+        _writer.Show(0, _fade[^1]);
+        _writer.Clear(1000);
+    }
+
+    /// <summary>Encodes the eight frames of the fade.</summary>
+    [Benchmark]
+    public void WriteFade()
+    {
+        for (var i = 0; i < _fade.Length; i++)
+        {
+            _writer.Show(i * 40, _fade[i]);
+        }
+
+        _writer.Clear(_fade.Length * 40);
+    }
+
+    private static byte[] Faded(byte[] pixels, int step)
+    {
+        var faded = pixels.ToArray();
+        for (var i = 3; i < faded.Length; i += 4)
+        {
+            faded[i] = (byte)(faded[i] * step / 8);
+        }
+
+        return faded;
+    }
 
     // White strokes with a black anti-aliased outline: a few hundred colors, as libass draws plain dialogue.
     private static byte[] CreateDialogue(int width, int height)

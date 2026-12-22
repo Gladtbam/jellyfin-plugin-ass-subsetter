@@ -223,9 +223,7 @@ public class AssToSupConverter
 
             using var fileStream = new FileStream(outputSupPath, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16);
             var composer = new SupFrameComposer();
-            var encoder = new PgsFrameEncoder();
-            ushort compositionNumber = 0;
-            var visible = false;
+            var writer = new SupWriter(fileStream, videoWidth, videoHeight);
             foreach (var timeMs in timePoints)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -239,28 +237,18 @@ public class AssToSupConverter
                 }
 
                 var bitmaps = composer.Compose(imagePtr, videoWidth, videoHeight);
-                var pts90 = timeMs * 90; // Convert ms to 90kHz ticks
                 if (bitmaps.IsEmpty)
                 {
-                    if (visible)
-                    {
-                        encoder.WriteClearSet(fileStream, pts90, videoWidth, videoHeight, compositionNumber++);
-                        visible = false;
-                    }
-
-                    continue;
+                    writer.Clear(timeMs);
                 }
-
-                encoder.WriteDisplaySet(fileStream, pts90, videoWidth, videoHeight, bitmaps, compositionNumber++);
-                visible = true;
+                else
+                {
+                    writer.Show(timeMs, bitmaps);
+                }
             }
 
             // The last time point is the end of the last event, so this only guards against libass still drawing there.
-            if (visible)
-            {
-                encoder.WriteClearSet(fileStream, timeline.EndMs * 90, videoWidth, videoHeight, compositionNumber);
-            }
-
+            writer.Clear(timeline.EndMs);
             return true;
         }
         finally
