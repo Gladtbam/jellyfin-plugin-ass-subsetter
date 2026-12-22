@@ -43,6 +43,13 @@ jobs:
         with:
           languages: csharp
           queries: security-extended,security-and-quality
+          # The plugin is built on HarfBuzz and libass, so these two rules flag every native call it has to make.
+          config: |
+            query-filters:
+              - exclude:
+                  id: cs/unmanaged-code
+              - exclude:
+                  id: cs/call-to-unmanaged-code
 
       - name: Autobuild
         uses: github/codeql-action/autobuild@v4
