@@ -193,6 +193,31 @@ public sealed class SupWriterTests
         Assert.Equal(alone.Palette(0).ToArray(), quantizer.Palette(0).ToArray());
     }
 
+    [Fact]
+    public void Quantizer_ShouldNotMixUpColorsWithThoseOfEarlierFrames()
+    {
+        // The same colors follow each other in every frame and again after a clear, but not in the same places.
+        uint red = Color(255, 0, 0, 255), blue = Color(0, 0, 255, 255), white = Color(255, 255, 255, 255), green = Color(0, 255, 0, 255);
+        SupBitmap[] first = [Halves(red, blue), Halves(white, green), Halves(white, green)];
+        SupBitmap[] second = [Halves(blue, red), Halves(white, green), Halves(green, white)];
+        var quantizer = new PgsQuantizer();
+        foreach (var frames in new[] { first, second, first })
+        {
+            quantizer.Clear();
+            Assert.All(frames, frame => Assert.True(quantizer.TryAdd([frame])));
+
+            var indexed = new byte[Width * Height];
+            Assert.Equal(0, quantizer.Quantize(0, frames.Length, indexed));
+            for (var i = 0; i < frames.Length; i++)
+            {
+                var pixels = frames[i].Pixels;
+                Assert.Equal(
+                    Enumerable.Range(0, indexed.Length).Select(pixel => BinaryPrimitives.ReadUInt32BigEndian(pixels.AsSpan(pixel * 4))),
+                    indexed.Select(index => quantizer.Palette(i)[index]));
+            }
+        }
+    }
+
     private static uint Color(int r, int g, int b, int a) => ((uint)r << 24) | ((uint)g << 16) | ((uint)b << 8) | (uint)a;
 
     private static SupBitmap Bitmap(Func<int, int, uint> color)

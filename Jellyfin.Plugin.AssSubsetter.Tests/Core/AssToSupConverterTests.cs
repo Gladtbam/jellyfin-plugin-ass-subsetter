@@ -154,12 +154,7 @@ public sealed class AssToSupConverterTests : IDisposable
                 var width = random.Next(1, 40);
                 var height = random.Next(1, 30);
                 var stride = width + random.Next(0, 4);
-                var coverage = new byte[stride * height];
-                for (var i = 0; i < coverage.Length; i++)
-                {
-                    coverage[i] = random.Next(3) switch { 0 => 0, 1 => 255, _ => (byte)random.Next(256) };
-                }
-
+                var coverage = RandomCoverage(random, stride * height);
                 var alpha = random.Next(3) switch { 0 => 0u, 1 => 255u, _ => (uint)random.Next(256) };
                 var color = ((uint)random.Next(1 << 24) << 8) | alpha;
                 first = images.Add(random.Next(-20, 70), random.Next(-20, 55), width, height, stride, color, coverage, first);
@@ -202,6 +197,88 @@ public sealed class AssToSupConverterTests : IDisposable
         }
 
         Assert.True(splits > 20, $"Only {splits} frames were split.");
+    }
+
+    [Fact]
+    public async Task EncodingQueue_ShouldWriteWhatTheWriterWritesAlone()
+    {
+        var random = new Random(20261222);
+        using var expected = new MemoryStream();
+        using var actual = new MemoryStream();
+        var alone = new SupWriter(expected, 64, 48);
+        var composer = new SupFrameComposer();
+        var writer = new SupWriter(actual, 64, 48);
+        await WithinAMinute(() =>
+        {
+            using var queue = new SupEncodingQueue(writer, TestContext.Current.CancellationToken);
+            for (var frame = 0; frame < 300; frame++)
+            {
+                // Every fifth frame is empty and clears the screen; the others fade or move.
+                using var images = new AssImages();
+                var image = frame % 5 == 4
+                    ? IntPtr.Zero
+                    : images.Add(random.Next(3), 4, 40, 20, 40, 0x20C0FF00u + (uint)random.Next(200), RandomCoverage(random, 800));
+                var bitmaps = composer.Compose(image, 64, 48);
+                if (bitmaps.IsEmpty)
+                {
+                    alone.Clear(frame * 40);
+                }
+                else
+                {
+                    alone.Show(frame * 40, bitmaps);
+                }
+
+                var queued = queue.Take();
+                queued.Compose(image, 64, 48);
+                queue.Add(frame * 40, queued);
+            }
+
+            queue.Complete();
+        });
+
+        Assert.True(actual.Length > 0);
+        Assert.Equal(expected.ToArray(), actual.ToArray());
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(100)]
+    public async Task EncodingQueue_ShouldThrowTheErrorOfAFailedWrite(int frames)
+    {
+        using var stream = new MemoryStream([], writable: false);
+        await WithinAMinute(() => Assert.Throws<NotSupportedException>(() =>
+        {
+            using var images = new AssImages();
+            var image = images.Add(0, 0, 1, 1, 1, 0xFFFFFF00, [255]);
+            using var queue = new SupEncodingQueue(new SupWriter(stream, 64, 48), TestContext.Current.CancellationToken);
+            for (var frame = 0; frame < frames; frame++)
+            {
+                // Two frames each: the empty one makes the writer write what it holds back.
+                var shown = queue.Take();
+                shown.Compose(image, 64, 48);
+                queue.Add(frame * 80, shown);
+                var empty = queue.Take();
+                empty.Compose(IntPtr.Zero, 64, 48);
+                queue.Add((frame * 80) + 40, empty);
+            }
+
+            queue.Complete();
+        }));
+    }
+
+    [Fact]
+    public async Task EncodingQueue_ShouldStopWhenCancelled()
+    {
+        using var stream = new MemoryStream();
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        await WithinAMinute(() =>
+        {
+            using var queue = new SupEncodingQueue(new SupWriter(stream, 64, 48), cancellation.Token);
+            queue.Take();
+            cancellation.Cancel();
+            Assert.ThrowsAny<OperationCanceledException>(queue.Take);
+            Assert.ThrowsAny<OperationCanceledException>(queue.Complete);
+        });
     }
 
     [Fact]
@@ -426,6 +503,24 @@ public sealed class AssToSupConverterTests : IDisposable
 
     private static void Add(SupTimeline timeline, long start, long end, string text)
         => timeline.AddEvent(start, end - start, [], Encoding.UTF8.GetBytes(text));
+
+    // Fails instead of hanging the run when two threads wait for each other.
+    private static Task WithinAMinute(Action action)
+        => Task.Run(action, TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken);
+
+    // Runs of empty, solid and mixed coverage, some of them longer than what is blended in one go.
+    private static byte[] RandomCoverage(Random random, int length)
+    {
+        var coverage = new byte[length];
+        for (var i = 0; i < length;)
+        {
+            var run = Math.Min(random.Next(2) == 0 ? 1 : random.Next(1, 30), length - i);
+            coverage.AsSpan(i, run).Fill(random.Next(3) switch { 0 => 0, 1 => 255, _ => (byte)random.Next(256) });
+            i += run;
+        }
+
+        return coverage;
+    }
 
     private static byte[] Filled(int length) => Enumerable.Repeat((byte)255, length).ToArray();
 

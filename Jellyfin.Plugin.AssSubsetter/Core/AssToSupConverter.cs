@@ -222,8 +222,8 @@ public class AssToSupConverter
             }
 
             using var fileStream = new FileStream(outputSupPath, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16);
-            var composer = new SupFrameComposer();
             var writer = new SupWriter(fileStream, videoWidth, videoHeight);
+            using var queue = new SupEncodingQueue(writer, cancellationToken);
             foreach (var timeMs in timePoints)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -236,16 +236,12 @@ public class AssToSupConverter
                     continue;
                 }
 
-                var bitmaps = composer.Compose(imagePtr, videoWidth, videoHeight);
-                if (bitmaps.IsEmpty)
-                {
-                    writer.Clear(timeMs);
-                }
-                else
-                {
-                    writer.Show(timeMs, bitmaps);
-                }
+                var frame = queue.Take();
+                frame.Compose(imagePtr, videoWidth, videoHeight);
+                queue.Add(timeMs, frame);
             }
+
+            queue.Complete();
 
             // The last time point is the end of the last event, so this only guards against libass still drawing there.
             writer.Clear(timeline.EndMs);

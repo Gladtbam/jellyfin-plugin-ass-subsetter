@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace Jellyfin.Plugin.AssSubsetter.Core;
 
@@ -47,17 +48,16 @@ internal sealed class PgsQuantizer
     // without a limit one of them could be searched to its end again and again for short gaps in the other.
     private const int MaxEmptyStretch = 256;
 
-    // Median cut: the box ranges over _order, their weighted sums, and per-bin sums while a box is split.
+    // Median cut: the box ranges over _order, their weighted sums, and per-bin sums while a box is split. The sums are
+    // whole numbers far below 2^53, which a double holds exactly, and doubles are what processors multiply fastest.
     private readonly int[] _boxStart = new int[MaxVisibleColors];
     private readonly int[] _boxEnd = new int[MaxVisibleColors];
-    private readonly long[] _boxWeight = new long[MaxVisibleColors];
-    private readonly long[] _boxSums = new long[MaxVisibleColors * MaxChannels];
-    private readonly long[] _boxSquares = new long[MaxVisibleColors * MaxChannels];
+    private readonly double[] _boxWeight = new double[MaxVisibleColors];
+    private readonly double[] _boxSums = new double[MaxVisibleColors * MaxChannels];
+    private readonly double[] _boxSquares = new double[MaxVisibleColors * MaxChannels];
     private readonly double[] _boxErrors = new double[MaxVisibleColors];
-    private readonly int[] _binCounts = new int[Bins];
-    private readonly long[] _binWeights = new long[Bins];
-    private readonly long[] _binSums = new long[Bins * MaxChannels];
-    private readonly long[] _binSquares = new long[Bins * MaxChannels];
+    private readonly double[] _binWeights = new double[Bins];
+    private readonly double[] _binSums = new double[Bins * MaxChannels];
 
     private readonly uint[] _palettes = new uint[MaxPaletteColors * MaxFrames];
 
@@ -71,14 +71,17 @@ internal sealed class PgsQuantizer
     // Ids by parent and color: open addressing. A slot is in use when it carries the current stamp, so a new frame
     // starts without clearing the table.
     private int _slotBits = 12;
-    private ulong[] _slotKeys = new ulong[1 << 12];
-    private int[] _slotStamps = new int[1 << 12];
-    private int[] _slotIds = new int[1 << 12];
+    private Slot[] _slots = new Slot[1 << 12];
     private int _stamp;
+
+    // The last color each previous id was continued with, and the id that gave. Nearly every pixel of a line that fades
+    // continues its id as the one before did, which saves looking the pair up in the table.
+    private uint[] _lastColors = [];
+    private int[] _lastIds = [];
 
     // Scratch per combination: premultiplied coordinates, the order the boxes partition and the palette index.
     private int _channels = ColorChannels;
-    private byte[] _coords = [];
+    private float[] _coords = [];
     private int[] _order = [];
     private int[] _scratch = [];
     private byte[] _indexes = [];
@@ -137,6 +140,10 @@ internal sealed class PgsQuantizer
             limit = Math.Min(previous.Count + added, _levels[0].Count + (added * MaxAddedFactor));
         }
 
+        var continued = FrameCount == 0 ? 1 : _levels[FrameCount - 1].Count;
+        EnsureLength(ref _lastColors, continued);
+        EnsureLength(ref _lastIds, continued);
+        _lastIds.AsSpan(0, continued).Clear();
         var level = _levels[FrameCount];
         BeginLevel(level);
         var offset = 0;
@@ -249,7 +256,7 @@ internal sealed class PgsQuantizer
     {
         if (++_stamp == 0)
         {
-            Array.Clear(_slotStamps);
+            Array.Clear(_slots);
             _stamp = 1;
         }
 
@@ -289,7 +296,24 @@ internal sealed class PgsQuantizer
                 color = 0;
             }
 
-            var id = parent == 0 && color == 0 ? 0 : Intern(level, parent, color, end - i);
+            int id;
+            if (parent != 0 && _lastIds[parent] != 0 && _lastColors[parent] == color)
+            {
+                id = _lastIds[parent];
+                level.Weights[id] += end - i;
+                level.Pixels += end - i;
+            }
+            else if (parent != 0 || color != 0)
+            {
+                id = Intern(level, parent, color, end - i);
+                _lastIds[parent] = id;
+                _lastColors[parent] = color;
+            }
+            else
+            {
+                id = 0;
+            }
+
             if (level.Count > limit)
             {
                 return false;
@@ -310,61 +334,50 @@ internal sealed class PgsQuantizer
         return true;
     }
 
-    private int Slot(ulong key) => (int)((((uint)key ^ ((uint)(key >> 32) * 0x85EBCA6Bu)) * 0x9E3779B1u) >> (32 - _slotBits));
-
     // Returns the slot that holds the key, or the empty one where it belongs.
-    private int FindSlot(ulong key)
+    private ref Slot FindSlot(ulong key)
     {
-        var mask = (1 << _slotBits) - 1;
-        var slot = Slot(key);
-        while (_slotStamps[slot] == _stamp && _slotKeys[slot] != key)
+        var slots = _slots;
+        var mask = slots.Length - 1;
+        var index = (int)((((uint)key ^ ((uint)(key >> 32) * 0x85EBCA6Bu)) * 0x9E3779B1u) >> (32 - _slotBits));
+        while (slots[index].Stamp == _stamp && slots[index].Key != key)
         {
-            slot = (slot + 1) & mask;
+            index = (index + 1) & mask;
         }
 
-        return slot;
+        return ref slots[index];
     }
 
     private int Intern(Level level, int parent, uint color, long weight)
     {
         level.Pixels += weight;
         var key = ((ulong)(uint)parent << 32) | color;
-        var slot = FindSlot(key);
-        if (_slotStamps[slot] == _stamp)
+        ref var slot = ref FindSlot(key);
+        if (slot.Stamp == _stamp)
         {
-            var known = _slotIds[slot];
-            level.Weights[known] += weight;
-            return known;
+            level.Weights[slot.Id] += weight;
+            return slot.Id;
         }
 
-        if ((level.Count + 1) * 2 > _slotStamps.Length)
+        if ((level.Count + 1) * 2 > _slots.Length)
         {
             GrowTable(level);
-            slot = FindSlot(key);
+            slot = ref FindSlot(key);
         }
 
         var id = level.Add(parent, color, weight);
-        Occupy(slot, key, id);
+        slot = new Slot(key, _stamp, id);
         return id;
-    }
-
-    private void Occupy(int slot, ulong key, int id)
-    {
-        _slotStamps[slot] = _stamp;
-        _slotKeys[slot] = key;
-        _slotIds[slot] = id;
     }
 
     private void GrowTable(Level level)
     {
         _slotBits++;
-        _slotKeys = new ulong[1 << _slotBits];
-        _slotStamps = new int[1 << _slotBits];
-        _slotIds = new int[1 << _slotBits];
+        _slots = new Slot[1 << _slotBits];
         for (var id = 1; id < level.Count; id++)
         {
             var key = ((ulong)(uint)level.Parents[id] << 32) | level.Colors[id];
-            Occupy(FindSlot(key), key, id);
+            FindSlot(key) = new Slot(key, _stamp, id);
         }
     }
 
@@ -375,7 +388,6 @@ internal sealed class PgsQuantizer
         var level = _levels[last];
         EnsureLength(ref _coords, checked(level.Count * _channels));
         EnsureLength(ref _order, level.Count);
-        EnsureLength(ref _scratch, level.Count);
         var visible = 0;
         for (var i = 1; i < level.Count; i++)
         {
@@ -388,10 +400,10 @@ internal sealed class PgsQuantizer
                 var alpha = (int)(color & 0xFF);
                 seen |= color;
                 var coords = _coords.AsSpan((i * _channels) + ((frame - first) * ColorChannels), ColorChannels);
-                coords[0] = (byte)((((int)(color >> 24) * alpha) + 127) / 255);
-                coords[1] = (byte)((((int)((color >> 16) & 0xFF) * alpha) + 127) / 255);
-                coords[2] = (byte)((((int)((color >> 8) & 0xFF) * alpha) + 127) / 255);
-                coords[3] = (byte)alpha;
+                coords[0] = (((int)(color >> 24) * alpha) + 127) / 255;
+                coords[1] = (((int)((color >> 16) & 0xFF) * alpha) + 127) / 255;
+                coords[2] = (((int)((color >> 8) & 0xFF) * alpha) + 127) / 255;
+                coords[3] = alpha;
             }
 
             if (seen == 0)
@@ -426,6 +438,15 @@ internal sealed class PgsQuantizer
         var pixels = _ids.AsSpan(0, indexed.Length);
         for (var i = 0; i < pixels.Length; i++)
         {
+            if (pixels[i] == 0 && i + 1 < pixels.Length && pixels[i + 1] == 0)
+            {
+                var empty = pixels[i..].IndexOfAnyExcept(0);
+                empty = empty < 0 ? pixels.Length - i : empty;
+                indexed.Slice(i, empty).Clear();
+                i += empty - 1;
+                continue;
+            }
+
             indexed[i] = _idIndexes[pixels[i]];
         }
     }
@@ -441,14 +462,9 @@ internal sealed class PgsQuantizer
         for (var i = 0; i < count; i++)
         {
             var u = _order[i];
-            var weight = weights[u];
-            _boxWeight[0] += weight;
-            for (var c = 0; c < channels; c++)
-            {
-                long value = _coords[(u * channels) + c];
-                _boxSums[c] += weight * value;
-                _boxSquares[c] += weight * value * value;
-            }
+            _boxWeight[0] += weights[u];
+            AddWeighted(_boxSums.AsSpan(0, channels), u, weights[u]);
+            AddWeighted(_boxSquares.AsSpan(0, channels), u, weights[u], squared: true);
         }
 
         _boxErrors[0] = BoxError(0, 0, channels);
@@ -486,8 +502,7 @@ internal sealed class PgsQuantizer
         var offset = (box * _channels) + firstChannel;
         for (var c = offset; c < offset + channels; c++)
         {
-            double sum = _boxSums[c];
-            error += _boxSquares[c] - (sum * sum / _boxWeight[box]);
+            error += _boxSquares[c] - (_boxSums[c] * _boxSums[c] / _boxWeight[box]);
         }
 
         return error;
@@ -511,7 +526,7 @@ internal sealed class PgsQuantizer
                 error += BoxError(b, channel, ColorChannels);
             }
 
-            largest = Math.Max(largest, error / (ColorChannels * Math.Max(pixels, 1)));
+            largest = Math.Max(largest, error / ColorChannels / Math.Max(pixels, 1));
         }
 
         return largest;
@@ -528,7 +543,7 @@ internal sealed class PgsQuantizer
         var widest = -1.0;
         for (var c = 0; c < channels; c++)
         {
-            double sum = _boxSums[(box * channels) + c];
+            var sum = _boxSums[(box * channels) + c];
             var variance = _boxSquares[(box * channels) + c] - (sum * sum / weight);
             if (variance > widest)
             {
@@ -538,115 +553,116 @@ internal sealed class PgsQuantizer
         }
 
         // The bins are all zero between splits; only those from first to last are touched, and cleared again below.
+        var order = _order.AsSpan(start, end - start);
         var first = Bins;
         var last = -1;
-        for (var i = start; i < end; i++)
+        foreach (var u in order)
         {
-            var u = _order[i];
-            var bin = _coords[(u * channels) + axis];
-            var w = weights[u];
+            var bin = (int)_coords[(u * channels) + axis];
             first = Math.Min(first, bin);
             last = Math.Max(last, bin);
-            _binCounts[bin]++;
-            _binWeights[bin] += w;
-            for (var c = 0; c < channels; c++)
-            {
-                long value = _coords[(u * channels) + c];
-                _binSums[(bin * channels) + c] += w * value;
-                _binSquares[(bin * channels) + c] += w * value * value;
-            }
+            _binWeights[bin] += weights[u];
+            AddWeighted(_binSums.AsSpan(bin * channels, channels), u, weights[u]);
         }
 
-        // Pick the split between bins that maximizes sum²/weight on both sides, which minimizes their error.
-        Span<double> left = stackalloc double[MaxChannels];
-        var leftWeight = 0L;
-        var leftCount = 0;
+        // Pick the split between bins that maximizes sum²/weight on both sides, which minimizes their error. The last
+        // bin always stays on the right.
+        Span<double> left = stackalloc double[channels];
+        Span<double> bestLeft = stackalloc double[channels];
+        var sums = _boxSums.AsSpan(box * channels, channels);
+        var leftWeight = 0.0;
         var bestScore = double.NegativeInfinity;
-        var bestBin = -1;
-        var bestCount = 0;
-        for (var bin = first; bin <= last; bin++)
+        var bestWeight = 0.0;
+        var bestBin = first;
+        for (var bin = first; bin < last; bin++)
         {
-            if (_binCounts[bin] == 0)
+            if (_binWeights[bin] == 0)
             {
                 continue;
             }
 
-            leftCount += _binCounts[bin];
-            if (leftCount == end - start)
-            {
-                break;
-            }
-
             leftWeight += _binWeights[bin];
-            var score = 0.0;
-            for (var c = 0; c < channels; c++)
-            {
-                left[c] += _binSums[(bin * channels) + c];
-                var right = _boxSums[(box * channels) + c] - left[c];
-                score += (left[c] * left[c] / leftWeight) + (right * right / (weight - leftWeight));
-            }
-
+            var score = MoveLeft(left, _binSums.AsSpan(bin * channels, channels), sums, leftWeight, weight - leftWeight);
             if (score > bestScore)
             {
-                (bestScore, bestBin, bestCount) = (score, bin, leftCount);
+                (bestScore, bestWeight, bestBin) = (score, leftWeight, bin);
+                left.CopyTo(bestLeft);
             }
         }
 
-        // Counting sort of the range along the axis, so each side is contiguous.
-        var offset = start;
-        for (var bin = first; bin <= last; bin++)
+        // Bring the left side to the front. Swapping every time costs less than a branch that is hard to predict.
+        var leftCount = 0;
+        for (var i = 0; i < order.Length; i++)
         {
-            var binCount = _binCounts[bin];
-            _binCounts[bin] = offset;
-            offset += binCount;
+            var u = order[i];
+            order[i] = order[leftCount];
+            order[leftCount] = u;
+            leftCount += _coords[(u * channels) + axis] <= bestBin ? 1 : 0;
         }
 
-        for (var i = start; i < end; i++)
-        {
-            var u = _order[i];
-            _scratch[_binCounts[_coords[(u * channels) + axis]]++] = u;
-        }
-
-        _scratch.AsSpan(start, end - start).CopyTo(_order.AsSpan(start));
-
-        var middle = start + bestCount;
+        var middle = start + leftCount;
         _boxEnd[box] = middle;
         _boxStart[newBox] = middle;
         _boxEnd[newBox] = end;
-        _boxWeight[newBox] = weight;
+        _boxWeight[box] = bestWeight;
+        _boxWeight[newBox] = weight - bestWeight;
         for (var c = 0; c < channels; c++)
         {
-            _boxSums[(newBox * channels) + c] = _boxSums[(box * channels) + c];
-            _boxSquares[(newBox * channels) + c] = _boxSquares[(box * channels) + c];
+            _boxSums[(newBox * channels) + c] = sums[c] - bestLeft[c];
+            sums[c] = bestLeft[c];
         }
 
-        _boxWeight[box] = 0;
-        _boxSums.AsSpan(box * channels, channels).Clear();
-        _boxSquares.AsSpan(box * channels, channels).Clear();
-        for (var bin = first; bin <= bestBin; bin++)
+        // The squares are only needed per side: add up the smaller one and take it from the whole for the other.
+        var (small, large) = leftCount <= end - middle ? (box, newBox) : (newBox, box);
+        Span<double> squares = stackalloc double[channels];
+        squares.Clear();
+        foreach (var u in _order.AsSpan(_boxStart[small].._boxEnd[small]))
         {
-            _boxWeight[box] += _binWeights[bin];
-            for (var c = 0; c < channels; c++)
-            {
-                _boxSums[(box * channels) + c] += _binSums[(bin * channels) + c];
-                _boxSquares[(box * channels) + c] += _binSquares[(bin * channels) + c];
-            }
+            AddWeighted(squares, u, weights[u], squared: true);
         }
 
-        _boxWeight[newBox] -= _boxWeight[box];
         for (var c = 0; c < channels; c++)
         {
-            _boxSums[(newBox * channels) + c] -= _boxSums[(box * channels) + c];
-            _boxSquares[(newBox * channels) + c] -= _boxSquares[(box * channels) + c];
+            _boxSquares[(large * channels) + c] = _boxSquares[(box * channels) + c] - squares[c];
+            _boxSquares[(small * channels) + c] = squares[c];
         }
 
         _boxErrors[box] = BoxError(box, 0, channels);
         _boxErrors[newBox] = BoxError(newBox, 0, channels);
         var used = last - first + 1;
-        _binCounts.AsSpan(first, used).Clear();
         _binWeights.AsSpan(first, used).Clear();
         _binSums.AsSpan(first * channels, used * channels).Clear();
-        _binSquares.AsSpan(first * channels, used * channels).Clear();
+    }
+
+    // Moves a bin's sums to the left side and returns the sum²/weight of both sides, over all channels.
+    private static double MoveLeft(Span<double> left, ReadOnlySpan<double> bin, ReadOnlySpan<double> box, double leftWeight, double rightWeight)
+    {
+        var leftSquares = Vector128<double>.Zero;
+        var rightSquares = Vector128<double>.Zero;
+        for (var c = 0; c < box.Length; c += Vector128<double>.Count)
+        {
+            var moved = Vector128.Create<double>(left[c..]) + Vector128.Create(bin[c..]);
+            var rest = Vector128.Create(box[c..]) - moved;
+            moved.CopyTo(left[c..]);
+            leftSquares += moved * moved;
+            rightSquares += rest * rest;
+        }
+
+        return (Vector128.Sum(leftSquares) / leftWeight) + (Vector128.Sum(rightSquares) / rightWeight);
+    }
+
+    // Adds the coordinates of a combination, or their squares, times its weight to the sums.
+    private void AddWeighted(Span<double> sums, int combination, double weight, bool squared = false)
+    {
+        var coords = _coords.AsSpan(combination * _channels, sums.Length);
+        for (var c = 0; c < sums.Length; c += ColorChannels)
+        {
+            var values = Vector128.Create(coords[c..]);
+            var (low, high) = Vector128.Widen(squared ? values * values : values);
+            var target = sums.Slice(c, ColorChannels);
+            (Vector128.Create<double>(target) + (low * weight)).CopyTo(target);
+            (Vector128.Create<double>(target[2..]) + (high * weight)).CopyTo(target[2..]);
+        }
     }
 
     // Makes each box's entries the pixel-weighted mean of its colors, back in straight alpha.
@@ -655,16 +671,17 @@ internal sealed class PgsQuantizer
         var next = 1;
         for (var b = 0; b < boxes; b++)
         {
-            var weight = _boxWeight[b];
+            var weight = (long)_boxWeight[b];
             var seen = 0u;
             for (var channel = 0; channel < _channels; channel += ColorChannels)
             {
                 var sums = _boxSums.AsSpan((b * _channels) + channel, ColorChannels);
-                var alpha = (sums[3] + (weight / 2)) / weight;
+                var alphaSum = (long)sums[3];
+                var alpha = (alphaSum + (weight / 2)) / weight;
                 var color = (uint)alpha;
                 for (var c = 0; alpha > 0 && c < 3; c++)
                 {
-                    var straight = Math.Min(((sums[c] * 255) + (sums[3] / 2)) / sums[3], 255);
+                    var straight = Math.Min((((long)sums[c] * 255) + (alphaSum / 2)) / alphaSum, 255);
                     color |= (uint)straight << (24 - (c * 8));
                 }
 
@@ -682,6 +699,8 @@ internal sealed class PgsQuantizer
 
         PaletteCount = next;
     }
+
+    private readonly record struct Slot(ulong Key, int Stamp, int Id);
 
     // The combinations of colors up to one frame, by id: the color in that frame (big-endian RGBA, zero when
     // transparent), the id up to the frame before, and the number of pixels. Id 0 is never written and stays zero.

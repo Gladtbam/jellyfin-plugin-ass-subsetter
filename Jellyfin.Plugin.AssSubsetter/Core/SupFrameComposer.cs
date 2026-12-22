@@ -1,4 +1,6 @@
 using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Jellyfin.Plugin.AssSubsetter.Native;
 
 namespace Jellyfin.Plugin.AssSubsetter.Core;
@@ -22,22 +24,27 @@ internal sealed unsafe class SupFrameComposer
     private Rect[] _suffix = new Rect[64];
     private int[] _prefixEnd = new int[64];
     private byte[] _groups = new byte[64];
+    private int _bitmapCount;
+
+    /// <summary>
+    ///     Gets the regions of the last composed frame in no particular order, empty when nothing visible is on screen.
+    ///     The next call reuses their pixel buffers.
+    /// </summary>
+    internal ReadOnlySpan<SupBitmap> Bitmaps => _bitmaps.AsSpan(0, _bitmapCount);
 
     /// <summary>Composes one rendered frame.</summary>
     /// <param name="firstImage">The first image of the libass image list.</param>
     /// <param name="width">The frame width that clips the layers.</param>
     /// <param name="height">The frame height that clips the layers.</param>
     /// <param name="allowSplit">Whether the layers may be split into two regions.</param>
-    /// <returns>
-    ///     The composed regions in no particular order, empty when nothing visible is on screen. Their pixel buffers
-    ///     are reused by the next call.
-    /// </returns>
+    /// <returns>The composed regions, which are <see cref="Bitmaps"/>.</returns>
     internal ReadOnlySpan<SupBitmap> Compose(nint firstImage, int width, int height, bool allowSplit = true)
     {
+        _bitmapCount = 0;
         var count = CollectLayers(firstImage, width, height);
         if (count == 0)
         {
-            return [];
+            return Bitmaps;
         }
 
         var union = _layers[0].Bounds;
@@ -50,12 +57,14 @@ internal sealed unsafe class SupFrameComposer
         {
             _groups.AsSpan(0, count).Clear();
             _bitmaps[0] = ComposeRegion(0, union, count);
-            return _bitmaps.AsSpan(0, 1);
+            _bitmapCount = 1;
+            return Bitmaps;
         }
 
         _bitmaps[0] = ComposeRegion(0, first, count);
         _bitmaps[1] = ComposeRegion(1, second, count);
-        return _bitmaps.AsSpan(0, 2);
+        _bitmapCount = 2;
+        return Bitmaps;
     }
 
     private static void BlendLayer(byte* canvas, Rect region, Layer layer)
@@ -63,6 +72,8 @@ internal sealed unsafe class SupFrameComposer
         var image = (LibassNative.AssImage*)layer.Image;
         int r = (byte)(image->_color >> 24), g = (byte)(image->_color >> 16), b = (byte)(image->_color >> 8);
         var baseAlpha = 255 - (int)(image->_color & 0xFF); // ASS alpha is inverted
+        ReadOnlySpan<byte> solid = [(byte)r, (byte)g, (byte)b, 255];
+        var opaque = MemoryMarshal.Read<uint>(solid);
         var regionWidth = region.X1 - region.X0;
         var columns = layer.Bounds.X1 - layer.Bounds.X0;
         for (var y = layer.Bounds.Y0; y < layer.Bounds.Y1; y++)
@@ -74,6 +85,12 @@ internal sealed unsafe class SupFrameComposer
                 int coverage = coverageRow[x];
                 if (coverage == 0)
                 {
+                    // Glyph boxes are mostly empty, so look at the next pixels eight at a time.
+                    while (x + 8 < columns && Unsafe.ReadUnaligned<ulong>(coverageRow + x + 1) == 0)
+                    {
+                        x += 8;
+                    }
+
                     continue;
                 }
 
@@ -87,7 +104,19 @@ internal sealed unsafe class SupFrameComposer
                 int dstA = pixel[3];
 
                 // Over an empty pixel, or with full alpha, the blend below yields exactly the layer color.
-                if (dstA == 0 || alpha == 255)
+                if (alpha == 255)
+                {
+                    Unsafe.WriteUnaligned(pixel, opaque);
+                    while (x + 8 < columns && Unsafe.ReadUnaligned<ulong>(coverageRow + x + 1) == ulong.MaxValue)
+                    {
+                        new Span<uint>(row + ((x + 1) * 4), 8).Fill(opaque);
+                        x += 8;
+                    }
+
+                    continue;
+                }
+
+                if (dstA == 0)
                 {
                     pixel[0] = (byte)r;
                     pixel[1] = (byte)g;
