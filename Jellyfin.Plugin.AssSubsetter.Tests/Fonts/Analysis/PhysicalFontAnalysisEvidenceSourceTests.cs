@@ -19,6 +19,66 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     private static readonly string[] _nativeLoaderNames = ["skia", "harfbuzz", "freetype", "libass"];
 
     [Fact]
+    public void AppendOutline_ShouldTellOutlinesApartExactlyAsTheirSvgTextDoes()
+    {
+        // The noise of scaling, a step the text shows, other curves through the same points, an outline closed by a line
+        // or without one, and long ones that differ only at their start or near their end.
+        SKPath[] outlines =
+        [
+            Outline(path => path.LineTo(172, -1910)),
+            Outline(path => path.LineTo(172, -1910.00012f)),
+            Outline(path => path.LineTo(172, -1910.01f)),
+            Outline(path => path.LineTo(172, 0)),
+            Outline(path => path.LineTo(172, -0f)),
+            Outline(path => path.LineTo(1234567, -0.00001234567f)),
+            Outline(path => path.LineTo(1234568, -0.00001234568f)),
+            Outline(path => path.LineTo(0.1234567f, 99999.96f)),
+            Outline(path => path.LineTo(0.1234568f, 100000)),
+            Outline(path => path.CubicTo(10, 20, 30, 40, 50, 60)),
+            Outline(path => { path.LineTo(10, 20); path.LineTo(30, 40); path.LineTo(50, 60); }),
+            Outline(path => { path.QuadTo(10, 20, 30, 40); path.LineTo(50, 60); }),
+            Outline(path => { path.LineTo(10, 20); path.LineTo(30, 40); path.Close(); }),
+            Outline(path => { path.LineTo(10, 20); path.LineTo(30, 40); path.LineTo(0, 0); path.Close(); }),
+            Outline(path => { path.LineTo(10, 20); path.LineTo(30, 40); path.LineTo(0, 0); }),
+            Outline(path => Zigzag(path, 500, 7)),
+            Outline(path => Zigzag(path, 500, 7.000001f)),
+            Outline(path => Zigzag(path, 500, 8)),
+            Outline(path => Zigzag(path, 501, 7)),
+            Outline(path => { path.LineTo(3, 5); Zigzag(path, 500, 7); }),
+            Outline(path => { path.LineTo(3, 6); Zigzag(path, 500, 7); })
+        ];
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var texts = outlines.Select(path => path.ToSvgPathData()).ToArray();
+        var hashes = outlines.Select(path =>
+        {
+            PhysicalFontAnalysisEvidenceSource.AppendOutline(path, hash);
+            return Convert.ToHexString(hash.GetHashAndReset());
+        }).ToArray();
+
+        Assert.Equal(texts.Select(text => Array.IndexOf(texts, text)), hashes.Select(value => Array.IndexOf(hashes, value)));
+        Assert.True(texts.Distinct().Count() < texts.Length);
+        Array.ForEach(outlines, path => path.Dispose());
+
+        static SKPath Outline(Action<SKPath> draw)
+        {
+            var path = new SKPath();
+            path.MoveTo(0, 0);
+            draw(path);
+            return path;
+        }
+
+        static void Zigzag(SKPath path, int lines, float last)
+        {
+            for (var line = 0; line < lines; line++)
+            {
+                path.LineTo(line, line % 2);
+            }
+
+            path.LineTo(last, 0);
+        }
+    }
+
+    [Fact]
     public void DeepEvidenceKey_ShouldNotDependOnRuntimeOrHostKernel()
     {
         // A runtime or kernel update would otherwise invalidate every cached result and re-analyse the whole library.

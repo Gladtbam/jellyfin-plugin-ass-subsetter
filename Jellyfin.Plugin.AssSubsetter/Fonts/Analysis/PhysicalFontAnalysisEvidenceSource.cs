@@ -27,7 +27,7 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
     // evidence keeps the names the inspector decoded, so a new inspection version is part of it.
     internal static readonly string DeepEvidenceKey = string.Join(
         '|',
-        "deep-v14",
+        "deep-v15",
         "inspection-" + FontFaceInspector.InspectionVersion.ToString(CultureInfo.InvariantCulture),
         RuntimeInformation.ProcessArchitecture,
         typeof(SKTypeface).Assembly.GetName().Version,
@@ -683,10 +683,71 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
         using var glyphPath = font.GetGlyphPath(glyph);
         if (glyphPath is not null)
         {
-            hash.AppendData(Encoding.UTF8.GetBytes(glyphPath.ToSvgPathData()));
+            AppendOutline(glyphPath, hash);
         }
 
         return hash.GetHashAndReset();
+    }
+
+    /// <summary>
+    ///     Hashes an outline verb by verb. It walks the path and rounds the coordinates as Skia does to write SVG path
+    ///     data, so two outlines hash alike exactly when that text is the same; formatting the text took most of the
+    ///     time a glyph needs.
+    /// </summary>
+    /// <param name="path">The outline.</param>
+    /// <param name="hash">Receives the outline.</param>
+    internal static void AppendOutline(SKPath path, IncrementalHash hash)
+    {
+        using var verbs = path.CreateIterator(forceClose: false);
+        Span<SKPoint> points = stackalloc SKPoint[4];
+        Span<byte> buffer = stackalloc byte[1024];
+        var length = 0;
+        for (var verb = verbs.Next(points); verb != SKPathVerb.Done; verb = verbs.Next(points))
+        {
+            // Every verb but a move repeats the point the one before it ended at.
+            var added = verb switch
+            {
+                SKPathVerb.Move => points[..1],
+                SKPathVerb.Line => points[1..2],
+                SKPathVerb.Quad => points[1..3],
+                SKPathVerb.Conic => points[1..3],
+                SKPathVerb.Cubic => points[1..4],
+                _ => []
+            };
+            if (length + 1 + MemoryMarshal.AsBytes(points).Length > buffer.Length)
+            {
+                hash.AppendData(buffer[..length]);
+                length = 0;
+            }
+
+            buffer[length++] = (byte)verb;
+            foreach (var coordinate in MemoryMarshal.Cast<SKPoint, float>(added))
+            {
+                BitConverter.TryWriteBytes(buffer[length..], RoundCoordinate(coordinate));
+                length += sizeof(float);
+            }
+
+            if (verb == SKPathVerb.Conic)
+            {
+                BitConverter.TryWriteBytes(buffer[length..], verbs.ConicWeight());
+                length += sizeof(float);
+            }
+        }
+
+        hash.AppendData(buffer[..length]);
+    }
+
+    // Six significant digits. The digits after them hold the noise of scaling a Face to its em, which differs between
+    // Faces that hold the same outline.
+    private static float RoundCoordinate(float value)
+    {
+        if (float.IsInteger(value) && Math.Abs(value) < 1_000_000)
+        {
+            return value;
+        }
+
+        var scale = Math.Pow(10, 5 - Math.Floor(Math.Log10(Math.Abs((double)value))));
+        return (float)(Math.Round(value * scale) / scale);
     }
 
     private static FontRetentionQualityEvidence BuildQuality(
