@@ -1596,7 +1596,7 @@ public sealed class FontQuarantineManagerTests
     public async Task QuarantineAsync_ShouldNotBeStoppedByAnotherBatchsDamagedManifest()
     {
         var fixture = await QuarantineFixture.CreateAsync(sameVolume: true);
-        var store = new DamagedManifestStore((InMemoryQuarantineManifestStore)fixture.ManifestStore);
+        var store = new DamagedManifestStore(fixture.ManifestStore);
         var manager = new FontQuarantineManager(
             fixture.Repository,
             new FontMaintenanceCoordinator(),

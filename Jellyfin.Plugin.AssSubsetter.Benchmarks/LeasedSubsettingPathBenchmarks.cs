@@ -1,6 +1,5 @@
 using System.Security.Cryptography;
 using BenchmarkDotNet.Attributes;
-using Jellyfin.Plugin.AssSubsetter.Configuration;
 using Jellyfin.Plugin.AssSubsetter.Core;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
@@ -92,7 +91,6 @@ public class LeasedSubsettingPathBenchmarks : IAsyncDisposable
         var ass = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default," + face.FamilyName
             + ",20\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Default,!";
         await File.WriteAllTextAsync(_assPath, ass).ConfigureAwait(false);
-        var configuration = new PluginConfiguration();
         var parser = new AssDocumentParser();
         _directProcessor = new AssProcessor(
             (_, _, _) => Task.FromResult<FontFileLease?>(new FontFileLease(_fontPath, 0, () => ValueTask.CompletedTask)),
