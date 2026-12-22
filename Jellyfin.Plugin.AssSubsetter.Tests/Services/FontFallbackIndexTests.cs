@@ -144,6 +144,6 @@ public sealed class FontFallbackIndexTests
         => new(0, path, 0, path, "Regular", [path], weight, width, 0, isItalic, isFixedPitch, technology, 0, preferred)
         {
             ContentHash = System.IO.Path.GetFileNameWithoutExtension(path).ToUpperInvariant(),
-            UnicodeCoverage = coverage
+            UnicodeCoverage = [.. coverage]
         };
 }

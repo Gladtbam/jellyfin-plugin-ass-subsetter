@@ -261,7 +261,7 @@ public sealed class RuntimeFontIndex
             var style = primary.StyleKey(descriptor, requestedWeight);
             primary = ordered
                 .TakeWhile(candidate => candidate.StyleKey(descriptor, requestedWeight) == style)
-                .MinBy(candidate => candidate.Face.UnicodeCoverage.Count == 0 ? 0 : characters.Count(character => !UnicodeRange.Covers(candidate.Face.UnicodeCoverage, character)))!;
+                .MinBy(candidate => candidate.Face.UnicodeCoverage.Count == 0 ? 0 : characters.Count(character => !candidate.Face.UnicodeCoverage.Contains(character)))!;
         }
 
         return new FontSelection(Supplement(primary, ordered, characters, sameFamilyOnly, requestedWeight));
@@ -286,12 +286,12 @@ public sealed class RuntimeFontIndex
         var primaryCharacters = new List<uint>(characters.Length);
         foreach (var character in characters)
         {
-            var supplier = UnicodeRange.Covers(primary.Face.UnicodeCoverage, character)
+            var supplier = primary.Face.UnicodeCoverage.Contains(character)
                 ? null
                 : ordered.FirstOrDefault(candidate => !ReferenceEquals(candidate, primary)
                     && candidate.Face.UnicodeCoverage.Count > 0
                     && (family is null || candidate.Family == family)
-                    && UnicodeRange.Covers(candidate.Face.UnicodeCoverage, character));
+                    && candidate.Face.UnicodeCoverage.Contains(character));
             if (supplier is null)
             {
                 // Characters no Face covers stay with the primary, where HarfBuzz simply finds no glyph.

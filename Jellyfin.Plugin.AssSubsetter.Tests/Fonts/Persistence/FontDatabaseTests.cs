@@ -283,7 +283,7 @@ public sealed class FontDatabaseTests
                         StyleName = "Regular",
                         Names = ["Family " + index],
                         NameRecords = [new OpenTypeNameRecord(3, 1, 0x409, 1, "Family " + index)],
-                        UnicodeCoverage = coverage,
+                        UnicodeCoverage = [.. coverage],
                         Technology = "TrueType"
                     }
                 ]

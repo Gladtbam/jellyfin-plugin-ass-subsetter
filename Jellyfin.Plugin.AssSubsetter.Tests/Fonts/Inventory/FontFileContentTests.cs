@@ -36,17 +36,19 @@ public sealed class FontFileContentTests : IDisposable
         using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.Asynchronous);
 
         Assert.Equal(SHA256.HashData(data), await FontFileContent.ReadHashAsync(handle, length, TestContext.Current.CancellationToken));
-        Assert.Equal(data, await FontFileContent.ReadAllAsync(handle, length, TestContext.Current.CancellationToken));
+        var read = new byte[length];
+        Assert.True(await FontFileContent.ReadAllAsync(handle, read, TestContext.Current.CancellationToken));
+        Assert.Equal(data, read);
     }
 
     [Fact]
-    public async Task ReadAll_ShouldReturnNullWhenTheFileIsShorterThanItsRecordedSize()
+    public async Task ReadAll_ShouldTellWhenTheFileIsShorterThanItsRecordedSize()
     {
         var path = Path.Join(_root, "font.ttf");
         await File.WriteAllBytesAsync(path, [1, 2, 3], TestContext.Current.CancellationToken);
         using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.Asynchronous);
 
-        Assert.Null(await FontFileContent.ReadAllAsync(handle, 4, TestContext.Current.CancellationToken));
+        Assert.False(await FontFileContent.ReadAllAsync(handle, new byte[4], TestContext.Current.CancellationToken));
     }
 
     public void Dispose()

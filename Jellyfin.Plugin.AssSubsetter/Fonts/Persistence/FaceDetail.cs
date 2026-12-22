@@ -14,7 +14,7 @@ internal sealed record FaceDetail(
     IReadOnlyList<FontVariationAxis> Axes,
     IReadOnlyList<FontNamedInstance> Instances,
     IReadOnlyList<OpenTypeNameRecord> NameRecords,
-    IReadOnlyList<UnicodeRange> Coverage)
+    UnicodeRangeCollection Coverage)
 {
     /// <summary>Gets the details of a Face that has none stored.</summary>
     internal static FaceDetail Empty { get; } = new([], [], [], [], []);

@@ -47,22 +47,49 @@ internal static class SkiaFaceLoader
     internal static SKData Wrap(byte[] data)
     {
         ArgumentNullException.ThrowIfNull(data);
-        var pin = GCHandle.Alloc(data, GCHandleType.Pinned);
+        return Wrap(data, data.Length, null);
+    }
+
+    /// <summary>Wraps a lent font file for Skia without copying it; its array stays on loan until Skia releases the data.</summary>
+    /// <param name="file">The font file.</param>
+    /// <returns>The Skia view of the file.</returns>
+    internal static SKData Wrap(FontBuffers.Loan file)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        return Wrap(file.Array, file.Memory.Length, file.Hold());
+    }
+
+    private static SKData Wrap(byte[] data, int length, FontBuffers.Loan? loan)
+    {
+        var held = new HeldBytes(data, loan);
         try
         {
-            return SKData.Create(pin.AddrOfPinnedObject(), data.Length, static (_, context) => ((GCHandle)context).Free(), pin)
+            return SKData.Create(held.Address, length, static (_, context) => ((HeldBytes)context).Release(), held)
                 ?? throw new InvalidOperationException("Skia could not wrap the font bytes.");
         }
         catch
         {
-            if (pin.IsAllocated)
-            {
-                pin.Free();
-            }
-
+            held.Release();
             throw;
         }
     }
 
     private static bool OpensByIndex(OpenTypeFace face) => face.FaceIndex == 0 || !OperatingSystem.IsMacOS();
+
+    // What Skia reads the bytes from: a pinned array, and the loan it may be under.
+    private sealed class HeldBytes(byte[] data, FontBuffers.Loan? loan)
+    {
+        private GCHandle _pin = GCHandle.Alloc(data, GCHandleType.Pinned);
+
+        internal nint Address => _pin.AddrOfPinnedObject();
+
+        internal void Release()
+        {
+            if (_pin.IsAllocated)
+            {
+                _pin.Free();
+                loan?.Dispose();
+            }
+        }
+    }
 }

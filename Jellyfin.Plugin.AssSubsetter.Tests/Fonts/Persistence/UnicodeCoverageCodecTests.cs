@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 
 namespace Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Persistence;
@@ -17,9 +18,9 @@ public sealed class UnicodeCoverageCodecTests
             BinaryPrimitives.WriteUInt32BigEndian(encoded.AsSpan((index * 8) + 4, 4), scalar);
         }
 
-        _ = UnicodeCoverageCodec.Decode([0, 0, 0, 1, 0, 0, 0, 1]);
+        _ = UnicodeCoverageCodec.Decode([0, 0, 0, 1, 0, 0, 0, 1], new CoveragePages());
         var before = GC.GetAllocatedBytesForCurrentThread();
-        var ranges = UnicodeCoverageCodec.Decode(encoded);
+        var ranges = UnicodeCoverageCodec.Decode(encoded, new CoveragePages());
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         Assert.Equal(RangeCount, ranges.Count);

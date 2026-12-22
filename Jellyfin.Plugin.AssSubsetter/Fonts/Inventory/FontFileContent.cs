@@ -41,14 +41,11 @@ internal static class FontFileContent
 
     /// <summary>Reads the whole file behind a handle.</summary>
     /// <param name="handle">The open file.</param>
-    /// <param name="size">The length the file had when opened.</param>
+    /// <param name="data">Receives the bytes; as long as the file was when opened.</param>
     /// <param name="cancellationToken">Cancels the read.</param>
-    /// <returns>The bytes, or <see langword="null"/> when the file ends before its length, which means it changed while being read.</returns>
-    internal static async Task<byte[]?> ReadAllAsync(SafeFileHandle handle, int size, CancellationToken cancellationToken)
-    {
-        var data = GC.AllocateUninitializedArray<byte>(size);
-        return await ReadAsync(handle, data, cancellationToken).ConfigureAwait(false) == size ? data : null;
-    }
+    /// <returns><see langword="false"/> when the file ends before its length, which means it changed while being read.</returns>
+    internal static async Task<bool> ReadAllAsync(SafeFileHandle handle, Memory<byte> data, CancellationToken cancellationToken)
+        => await ReadAsync(handle, data, cancellationToken).ConfigureAwait(false) == data.Length;
 
     /// <summary>Hashes the whole file behind a handle without holding it in memory.</summary>
     /// <param name="handle">The open file.</param>
@@ -79,14 +76,14 @@ internal static class FontFileContent
         return hash.GetHashAndReset();
     }
 
-    private static async Task<int> ReadAsync(SafeFileHandle handle, byte[] data, CancellationToken cancellationToken)
+    private static async Task<int> ReadAsync(SafeFileHandle handle, Memory<byte> data, CancellationToken cancellationToken)
     {
         var offset = 0;
         try
         {
             while (offset < data.Length)
             {
-                var read = await RandomAccess.ReadAsync(handle, data.AsMemory(offset), offset, cancellationToken).ConfigureAwait(false);
+                var read = await RandomAccess.ReadAsync(handle, data[offset..], offset, cancellationToken).ConfigureAwait(false);
                 if (read == 0)
                 {
                     break;

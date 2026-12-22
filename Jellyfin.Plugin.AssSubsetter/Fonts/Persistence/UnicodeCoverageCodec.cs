@@ -1,6 +1,6 @@
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
-using System.Collections.Generic;
 using System.IO;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 
@@ -9,38 +9,47 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 /// <summary>Encodes normalized inclusive cmap ranges as eight bytes per range.</summary>
 internal static class UnicodeCoverageCodec
 {
-    public static byte[] Encode(IReadOnlyList<UnicodeRange> ranges)
+    public static byte[] Encode(UnicodeRangeCollection coverage)
     {
-        var bytes = new byte[checked(ranges.Count * 8)];
-        for (var index = 0; index < ranges.Count; index++)
+        var bytes = new byte[checked(coverage.Count * 8)];
+        var offset = 0;
+        foreach (var range in coverage)
         {
-            BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(index * 8, 4), ranges[index].Start);
-            BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan((index * 8) + 4, 4), ranges[index].End);
+            BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(offset, 4), range.Start);
+            BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(offset + 4, 4), range.End);
+            offset += 8;
         }
 
         return bytes;
     }
 
-    public static IReadOnlyList<UnicodeRange> Decode(byte[] bytes)
+    public static UnicodeRangeCollection Decode(byte[] bytes, CoveragePages pages)
     {
         if (bytes.Length == 0 || bytes.Length % 8 != 0)
         {
             throw new InvalidDataException("Unicode coverage has an invalid encoded length.");
         }
 
-        var ranges = new UnicodeRange[bytes.Length / 8];
-        for (var index = 0; index < ranges.Length; index++)
+        var count = bytes.Length / 8;
+        var ranges = ArrayPool<UnicodeRange>.Shared.Rent(count);
+        try
         {
-            var start = BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(index * 8, 4));
-            var end = BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan((index * 8) + 4, 4));
-            if (start > end || end > 0x10FFFF || (index > 0 && start <= ranges[index - 1].End))
+            for (var index = 0; index < count; index++)
             {
-                throw new InvalidDataException("Unicode coverage contains an invalid or overlapping range.");
+                ranges[index] = new UnicodeRange(
+                    BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan(index * 8, 4)),
+                    BinaryPrimitives.ReadUInt32BigEndian(bytes.AsSpan((index * 8) + 4, 4)));
             }
 
-            ranges[index] = new UnicodeRange(start, end);
+            return UnicodeRangeCollection.Create(ranges.AsSpan(0, count), pages);
         }
-
-        return ranges;
+        catch (ArgumentException exception)
+        {
+            throw new InvalidDataException("Unicode coverage contains an invalid or overlapping range.", exception);
+        }
+        finally
+        {
+            ArrayPool<UnicodeRange>.Shared.Return(ranges);
+        }
     }
 }

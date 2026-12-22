@@ -498,7 +498,7 @@ public class AssProcessor
         var uncovered = new HashSet<uint>(plan.Uncovered);
         foreach (var character in unembedded.Where(character => !assigned.Any(characters => characters.Contains(character))))
         {
-            var index = Array.FindIndex([.. plan.Parts], part => UnicodeRange.Covers(part.Face.UnicodeCoverage, character));
+            var index = Array.FindIndex([.. plan.Parts], part => part.Face.UnicodeCoverage.Contains(character));
             if (index < 0)
             {
                 uncovered.Add(character);

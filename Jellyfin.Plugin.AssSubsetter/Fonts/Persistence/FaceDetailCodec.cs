@@ -60,13 +60,14 @@ internal static class FaceDetailCodec
     /// <param name="instancesJson">The named instances.</param>
     /// <param name="nameRecordsJson">The name records.</param>
     /// <param name="coverage">The encoded coverage, or null when it was not read.</param>
+    /// <param name="pages">The pages the coverage shares with that of the other Faces decoded with them.</param>
     /// <returns>The decoded details.</returns>
-    internal static FaceDetail Decode(string namesJson, string axesJson, string instancesJson, string nameRecordsJson, byte[]? coverage) => new(
+    internal static FaceDetail Decode(string namesJson, string axesJson, string instancesJson, string nameRecordsJson, byte[]? coverage, CoveragePages pages) => new(
         Deserialize<string>(namesJson),
         Deserialize<FontVariationAxis>(axesJson),
         Deserialize<FontNamedInstance>(instancesJson),
         Deserialize<OpenTypeNameRecord>(nameRecordsJson),
-        coverage is null || coverage.Length == 0 ? [] : UnicodeCoverageCodec.Decode(coverage));
+        coverage is null || coverage.Length == 0 ? [] : UnicodeCoverageCodec.Decode(coverage, pages));
 
     private static T[] Deserialize<T>(string json) => JsonSerializer.Deserialize<T[]>(json) ?? [];
 

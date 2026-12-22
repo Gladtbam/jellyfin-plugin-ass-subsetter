@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
+using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Fixtures;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Persistence;
 using SkiaSharp;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -71,6 +72,32 @@ public sealed class FontInventoryScannerTests : IDisposable
         Assert.Equal(paths, scan.PublicationSnapshot!.Files.Select(file => file.Path));
         Assert.Equal(values.Order(), values);
         Assert.Equal(100d, values[^1]);
+    }
+
+    [Fact]
+    public async Task StageAsync_ShouldNotReadPastAFileIntoTheOneReadBeforeIt()
+    {
+        // One file at a time, so that the cut file is read over the whole one, whose last bytes would complete it.
+        var token = TestContext.Current.CancellationToken;
+        Directory.CreateDirectory(_root);
+        var whole = GeneratedAnalysisFont.Create();
+        var cut = whole[..^16];
+        await File.WriteAllBytesAsync(Path.Join(_root, "a.ttf"), whole, token);
+        await File.WriteAllBytesAsync(Path.Join(_root, "b.ttf"), cut, token);
+        var repository = new InMemoryFontRepository();
+        using var scanner = new FontInventoryScanner(
+            repository,
+            () => new FontDirectoryPolicyResolver(_root, null, null, false),
+            new PlatformPhysicalFileIdentityProvider(),
+            NullLogger<FontInventoryScanner>.Instance,
+            fileConcurrency: () => 1);
+
+        var scan = await scanner.StageAsync(cancellationToken: token);
+
+        var files = (await repository.LoadInventoryAsync(scan.GenerationId, token)).OrderBy(file => file.Path, StringComparer.Ordinal).ToArray();
+
+        Assert.Equal([SHA256.HashData(whole), SHA256.HashData(cut)], files.Select(file => file.Sha256.ToArray()));
+        Assert.Equal([FontFileHealth.Healthy, FontFileHealth.Unclassifiable], files.Select(file => file.Health));
     }
 
     [Theory]
@@ -204,7 +231,7 @@ public sealed class FontInventoryScannerTests : IDisposable
             StyleName = "Regular",
             Names = ["Large"],
             NameRecords = [new OpenTypeNameRecord(3, 1, 0x409, 1, "Large")],
-            UnicodeCoverage = coverage,
+            UnicodeCoverage = [.. coverage],
             Technology = "TrueType"
         };
         List<FontFileRecord> files =
@@ -228,7 +255,7 @@ public sealed class FontInventoryScannerTests : IDisposable
         Assert.Equal(input, FontInventoryInputComparer.Capture([.. Enumerable.Reverse(files)], policy, "v1"));
         UnicodeRange[] widened = [.. coverage];
         widened[^1] = widened[^1] with { End = widened[^1].End + 1 };
-        List<FontFileRecord> changed = [.. files[..^1], files[^1] with { Faces = [face with { UnicodeCoverage = widened }] }];
+        List<FontFileRecord> changed = [.. files[..^1], files[^1] with { Faces = [face with { UnicodeCoverage = [.. widened] }] }];
         Assert.NotEqual(input.InventoryFingerprint, FontInventoryInputComparer.Capture(changed, policy, "v1").InventoryFingerprint);
         changed = [.. files[..^1], files[^1] with { Faces = [face with { NameRecords = [new OpenTypeNameRecord(3, 1, 0x409, 1, "Larger")] }] }];
         Assert.NotEqual(input.InventoryFingerprint, FontInventoryInputComparer.Capture(changed, policy, "v1").InventoryFingerprint);

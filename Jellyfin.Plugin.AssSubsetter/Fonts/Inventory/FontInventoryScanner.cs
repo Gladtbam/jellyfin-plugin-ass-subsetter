@@ -270,6 +270,7 @@ public sealed class FontInventoryScanner : IDisposable
         var records = new FontFileRecord[observedFiles.Length];
         var reusedCount = 0;
         var verifiedCount = 0;
+        var memory = new ScanMemory(new FontBuffers(), new CoveragePages());
         await ForEachObservedFileAsync(observedFiles.Length, ObserveAtIndexAsync, progress, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -287,7 +288,7 @@ public sealed class FontInventoryScanner : IDisposable
         {
             var observed = observedFiles[index];
             reusable.TryGetValue(observed.PhysicalIdentity, out var existing);
-            (var record, var reused, var verified) = await ObserveFileAsync(observed, existing, mustVerify, policy, token).ConfigureAwait(false);
+            (var record, var reused, var verified) = await ObserveFileAsync(observed, existing, mustVerify, policy, memory, token).ConfigureAwait(false);
             records[index] = record;
             if (reused)
             {
@@ -500,7 +501,7 @@ public sealed class FontInventoryScanner : IDisposable
     // The file is opened once, and its length, modification time and, on Windows, identity are read from that handle,
     // so a symbolic link is described by its target, and the bytes read are the ones the metadata describes.
     private async Task<(FontFileRecord Record, bool Reused, bool Verified)> ObserveFileAsync(
-        ObservedFile observed, FontFileRecord? existing, Func<FontFileRecord, bool> mustVerify, FontDirectoryPolicyResolver policy, CancellationToken cancellationToken)
+        ObservedFile observed, FontFileRecord? existing, Func<FontFileRecord, bool> mustVerify, FontDirectoryPolicyResolver policy, ScanMemory memory, CancellationToken cancellationToken)
     {
         if (observed.IdentityError is not null)
         {
@@ -559,29 +560,30 @@ public sealed class FontInventoryScanner : IDisposable
                 return (CreateUnclassifiable(observed, size, modified, ReadOnlyMemory<byte>.Empty, $"The file is {size} bytes, more than the inventory can read."), false, verified);
             }
 
-            byte[]? data;
+            using var file = memory.Files.Rent((int)size);
+            bool complete;
             try
             {
-                data = await FontFileContent.ReadAllAsync(handle, (int)size, cancellationToken).ConfigureAwait(false);
+                complete = await FontFileContent.ReadAllAsync(handle, file.Memory, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
                 return Unreadable(observed, existing, exception);
             }
 
-            if (data is null)
+            if (!complete)
             {
                 throw new IOException("Font changed while being scanned: " + observed.Path);
             }
 
-            var hash = SHA256.HashData(data);
+            var hash = SHA256.HashData(file.Memory.Span);
             EnsureObservationStable(observed, handle, size, modified);
             if (streamedHash is not null && !streamedHash.AsSpan().SequenceEqual(hash))
             {
                 throw new IOException("Font changed while being scanned: " + observed.Path);
             }
 
-            var record = InspectFile(observed, policy, data, hash, size, modified, cancellationToken);
+            var record = InspectFile(observed, policy, file, memory.Pages, hash, size, modified, cancellationToken);
             return (record, false, verified);
         }
     }
@@ -874,19 +876,21 @@ public sealed class FontInventoryScanner : IDisposable
     private FontFileRecord InspectFile(
         ObservedFile observed,
         FontDirectoryPolicyResolver policy,
-        byte[] data,
+        FontBuffers.Loan file,
+        CoveragePages pages,
         byte[] hash,
         long size,
         DateTimeOffset modified,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        byte[]? suitcaseFont;
         OpenTypeContainer container;
         try
         {
             // A Mac font suitcase is read as the SFNT or TTC of its sfnt resources; its hash stays the file's own.
-            data = MacFontSuitcase.Standardize(data);
-            container = OpenTypeFontReader.Read(data);
+            suitcaseFont = MacFontSuitcase.ReadFont(file.Memory);
+            container = OpenTypeFontReader.Read(suitcaseFont ?? file.Memory);
         }
         catch (InvalidDataException exception)
         {
@@ -898,7 +902,7 @@ public sealed class FontInventoryScanner : IDisposable
         // releases its last reference instead of copied.
         var faces = new List<FontFaceRecord>(container.Faces.Count);
         var errors = new List<(int FaceIndex, string Error)>();
-        using (var skiaData = SkiaFaceLoader.Wrap(data))
+        using (var skiaData = suitcaseFont is null ? SkiaFaceLoader.Wrap(file) : SkiaFaceLoader.Wrap(suitcaseFont))
         {
             foreach (var face in container.Faces)
             {
@@ -918,7 +922,7 @@ public sealed class FontInventoryScanner : IDisposable
                     StyleName = inspected.StyleName,
                     Names = inspected.Names,
                     NameRecords = inspected.NameRecords,
-                    UnicodeCoverage = inspected.UnicodeCoverage,
+                    UnicodeCoverage = UnicodeRangeCollection.Create([.. inspected.UnicodeCoverage], pages),
 
                     // Axes that share a tag cannot be pinned or stored one by one, so the Face is kept as static.
                     VariationAxes = FontNamedInstanceReader.HasDistinctTags(inspected.VariationAxes) ? inspected.VariationAxes : [],
@@ -1054,6 +1058,9 @@ public sealed class FontInventoryScanner : IDisposable
         => [.. source.Faces.Select(face => face with { Id = 0, RetentionScore = 0, IsRuntimePreferred = (policy & FontDirectoryPolicy.Preferred) != 0 })];
 
     private static string NormalizePath(string path) => FontPathComparison.Key(Path.GetFullPath(path));
+
+    // What the inspections of one scan share.
+    private sealed record ScanMemory(FontBuffers Files, CoveragePages Pages);
 
     private sealed record Observation(
         IReadOnlyList<FontFileRecord> Records, int ReusedCount, int VerifiedCount, IReadOnlyList<string> CarriedPaths, IReadOnlyList<string> VanishedLinks);

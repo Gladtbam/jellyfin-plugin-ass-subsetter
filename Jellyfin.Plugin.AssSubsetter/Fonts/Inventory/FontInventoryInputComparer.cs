@@ -179,15 +179,15 @@ public static class FontInventoryInputComparer
     }
 
     // The bytes UnicodeCoverageCodec stores the coverage as, eight per range, written without building the array.
-    private static void WriteCoverage(BinaryWriter writer, IReadOnlyList<UnicodeRange> coverage)
+    private static void WriteCoverage(BinaryWriter writer, UnicodeRangeCollection coverage)
     {
         writer.Write(checked(coverage.Count * 8));
-        Span<byte> range = stackalloc byte[8];
-        for (var index = 0; index < coverage.Count; index++)
+        Span<byte> bytes = stackalloc byte[8];
+        foreach (var range in coverage)
         {
-            BinaryPrimitives.WriteUInt32BigEndian(range, coverage[index].Start);
-            BinaryPrimitives.WriteUInt32BigEndian(range[4..], coverage[index].End);
-            writer.Write(range);
+            BinaryPrimitives.WriteUInt32BigEndian(bytes, range.Start);
+            BinaryPrimitives.WriteUInt32BigEndian(bytes[4..], range.End);
+            writer.Write(bytes);
         }
     }
 

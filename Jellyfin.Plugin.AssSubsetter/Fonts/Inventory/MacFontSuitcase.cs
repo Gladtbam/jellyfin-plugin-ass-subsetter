@@ -39,8 +39,13 @@ internal static class MacFontSuitcase
     internal static byte[] Standardize(byte[] data)
     {
         ArgumentNullException.ThrowIfNull(data);
-        return ReadFonts(data) is { } fonts && Combine(fonts) is { } font ? font : data;
+        return ReadFont(data) ?? data;
     }
+
+    /// <summary>Reads the font a suitcase holds.</summary>
+    /// <param name="data">The bytes of the file.</param>
+    /// <returns>A new SFNT or TTC, or <see langword="null"/> when the file is no suitcase that can be read.</returns>
+    internal static byte[]? ReadFont(ReadOnlyMemory<byte> data) => ReadFonts(data) is { } fonts ? Combine(fonts) : null;
 
     /// <summary>Whether a file that is no SFNT or TTC/OTC font is a resource fork, as FreeType checks one.</summary>
     /// <param name="data">The whole file.</param>
@@ -87,9 +92,9 @@ internal static class MacFontSuitcase
 
     // The sfnt resources in the order of their IDs, or null when the file is no suitcase or its sfnt references cannot
     // be read. Only the first type entry for sfnt is read, as FreeType reads it.
-    private static List<ReadOnlyMemory<byte>>? ReadFonts(byte[] data)
+    private static List<ReadOnlyMemory<byte>>? ReadFonts(ReadOnlyMemory<byte> data)
     {
-        var span = data.AsSpan();
+        var span = data.Span;
         if (IsFont(span) || !FindTypeList(span, out var dataOffset, out var typeList) || typeList + 2 > data.Length)
         {
             return null;
@@ -141,7 +146,7 @@ internal static class MacFontSuitcase
                     return null;
                 }
 
-                fonts.Add((id, data.AsMemory((int)resource + 4, length)));
+                fonts.Add((id, data.Slice((int)resource + 4, length)));
             }
 
             return [.. fonts.OrderBy(font => font.Id).Select(font => font.Data)];

@@ -186,12 +186,13 @@ public sealed partial class SqliteFontRepository
         var links = context.Set<FontFaceDetailRow>().Where(link => faceIds.Contains(link.FaceId));
         var detailRows = context.Set<FaceDetailRow>().Where(detail => links.Select(link => link.DetailId).Contains(detail.Id));
         var decoded = new Dictionary<long, FaceDetail>();
+        var pages = new CoveragePages();
         if (includeCoverage)
         {
             var rows = detailRows.Select(detail => new { detail.Id, detail.NamesJson, detail.AxesJson, detail.InstancesJson, detail.NameRecordsJson, detail.Coverage });
             await foreach (var row in rows.AsAsyncEnumerable().WithCancellation(cancellationToken).ConfigureAwait(false))
             {
-                decoded.Add(row.Id, FaceDetailCodec.Decode(row.NamesJson, row.AxesJson, row.InstancesJson, row.NameRecordsJson, row.Coverage));
+                decoded.Add(row.Id, FaceDetailCodec.Decode(row.NamesJson, row.AxesJson, row.InstancesJson, row.NameRecordsJson, row.Coverage, pages));
             }
         }
         else
@@ -199,7 +200,7 @@ public sealed partial class SqliteFontRepository
             var rows = detailRows.Select(detail => new { detail.Id, detail.NamesJson, detail.AxesJson, detail.InstancesJson, detail.NameRecordsJson });
             await foreach (var row in rows.AsAsyncEnumerable().WithCancellation(cancellationToken).ConfigureAwait(false))
             {
-                decoded.Add(row.Id, FaceDetailCodec.Decode(row.NamesJson, row.AxesJson, row.InstancesJson, row.NameRecordsJson, null));
+                decoded.Add(row.Id, FaceDetailCodec.Decode(row.NamesJson, row.AxesJson, row.InstancesJson, row.NameRecordsJson, null, pages));
             }
         }
 

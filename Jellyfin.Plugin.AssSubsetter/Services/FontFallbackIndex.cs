@@ -33,9 +33,8 @@ internal sealed class FontFallbackIndex
 
     // A Windows symbol cmap is recorded as covering 0x20-0xFF too (see FontFaceInspector), so a dingbat font would
     // otherwise look like a complete Latin font. Ordinary text fonts map almost nothing in this private-use block.
-    private const uint SymbolBlockStart = 0xF020;
-    private const uint SymbolBlockEnd = 0xF0FF;
     private const int SymbolBlockThreshold = 32;
+    private static readonly uint[] _symbolBlock = [.. Enumerable.Range(0xF020, 0xE0).Select(character => (uint)character)];
 
     private static readonly string[] _outlineTechnologies = ["TrueType", "OpenType CFF", "OpenType CFF2"];
 
@@ -46,7 +45,7 @@ internal sealed class FontFallbackIndex
     /// <param name="faces">The published runtime Faces.</param>
     internal FontFallbackIndex(IEnumerable<RuntimeFontFace> faces)
     {
-        Candidate[] candidates = [.. faces.Where(IsUsable).Select(face => new Candidate(face, CoverageSize(face.UnicodeCoverage)))];
+        Candidate[] candidates = [.. faces.Where(IsUsable).Select(face => new Candidate(face, face.UnicodeCoverage.CharacterCount))];
 
         // A plain upright text face first, then any upright face, then the rest. Within a tier the preferred copy
         // of a font wins, then the weight and width nearest regular, then the broadest coverage, which favours the
@@ -88,7 +87,7 @@ internal sealed class FontFallbackIndex
             // A Face without recorded coverage is assumed complete, as the runtime index assumes.
             foreach (var part in selection.Parts.Where(part => part.Face.UnicodeCoverage.Count > 0))
             {
-                result.UnionWith(part.Characters.Where(character => !UnicodeRange.Covers(part.Face.UnicodeCoverage, character)));
+                result.UnionWith(part.Characters.Where(character => !part.Face.UnicodeCoverage.Contains(character)));
             }
         }
 
@@ -142,7 +141,7 @@ internal sealed class FontFallbackIndex
                         continue;
                     }
 
-                    var count = CountCovered(candidate.Face.UnicodeCoverage, remaining);
+                    var count = candidate.Face.UnicodeCoverage.CountOf(remaining);
                     if (count == 0)
                     {
                         continue;
@@ -163,8 +162,8 @@ internal sealed class FontFallbackIndex
                 }
 
                 var coverage = best.Face.UnicodeCoverage;
-                parts.Add(new FontSelectionPart(best.Face, [.. remaining.Where(character => UnicodeRange.Covers(coverage, character))]));
-                remaining = [.. remaining.Where(character => !UnicodeRange.Covers(coverage, character))];
+                parts.Add(new FontSelectionPart(best.Face, [.. remaining.Where(coverage.Contains)]));
+                remaining = [.. remaining.Where(character => !coverage.Contains(character))];
                 live.Remove(best);
                 pool = live;
             }
@@ -172,52 +171,6 @@ internal sealed class FontFallbackIndex
 
         return new FontFallbackPlan(parts, remaining);
     }
-
-    // Walks the shorter list and binary-searches the longer: a CJK Face has hundreds of ranges against a few
-    // missing characters, while a missing font's whole text meets Latin Faces of a few ranges.
-    private static int CountCovered(IReadOnlyList<UnicodeRange> ranges, uint[] characters)
-    {
-        var count = 0;
-        if (characters.Length <= ranges.Count)
-        {
-            foreach (var character in characters)
-            {
-                count += UnicodeRange.Covers(ranges, character) ? 1 : 0;
-            }
-
-            return count;
-        }
-
-        foreach (var range in ranges)
-        {
-            count += LowerBound(characters, range.End + 1UL) - LowerBound(characters, range.Start);
-        }
-
-        return count;
-    }
-
-    private static int LowerBound(uint[] characters, ulong value)
-    {
-        var low = 0;
-        var high = characters.Length;
-        while (low < high)
-        {
-            var middle = low + ((high - low) / 2);
-            if (characters[middle] < value)
-            {
-                low = middle + 1;
-            }
-            else
-            {
-                high = middle;
-            }
-        }
-
-        return low;
-    }
-
-    private static long CoverageSize(IReadOnlyList<UnicodeRange> ranges)
-        => ranges.Sum(range => (long)range.End - range.Start + 1);
 
     private static bool IsUsable(RuntimeFontFace face)
     {
@@ -235,13 +188,7 @@ internal sealed class FontFallbackIndex
             return false;
         }
 
-        var symbols = 0L;
-        foreach (var range in face.UnicodeCoverage.Where(range => range.End >= SymbolBlockStart && range.Start <= SymbolBlockEnd))
-        {
-            symbols += (long)Math.Min(range.End, SymbolBlockEnd) - Math.Max(range.Start, SymbolBlockStart) + 1;
-        }
-
-        return symbols < SymbolBlockThreshold;
+        return face.UnicodeCoverage.CountOf(_symbolBlock) < SymbolBlockThreshold;
     }
 
     private static int Tier(RuntimeFontFace face)
@@ -255,5 +202,5 @@ internal sealed class FontFallbackIndex
         return upright ? 1 : 2;
     }
 
-    private sealed record Candidate(RuntimeFontFace Face, long Size);
+    private sealed record Candidate(RuntimeFontFace Face, int Size);
 }

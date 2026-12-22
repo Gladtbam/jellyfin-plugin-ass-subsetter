@@ -43,7 +43,7 @@ public sealed record RuntimeFontFace(
     public IReadOnlyList<OpenTypeNameRecord> NameRecords { get; init; } = [];
 
     /// <summary>Gets ordinary Unicode scalar coverage; empty means coverage was unavailable or no scalar mappings were recorded.</summary>
-    public IReadOnlyList<UnicodeRange> UnicodeCoverage { get; init; } = [];
+    public UnicodeRangeCollection UnicodeCoverage { get; init; } = [];
 
     /// <summary>Gets the variation axes in fvar order; empty for a static Face or one inspected before axes were recorded.</summary>
     public IReadOnlyList<FontVariationAxis> VariationAxes { get; init; } = [];

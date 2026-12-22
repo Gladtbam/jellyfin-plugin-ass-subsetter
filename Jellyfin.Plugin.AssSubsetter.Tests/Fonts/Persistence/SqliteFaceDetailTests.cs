@@ -108,7 +108,7 @@ public sealed partial class SqliteFontRepositoryTests
         ]
     };
 
-    private static void AssertDetails(FontFaceRecord expected, FontFaceRecord actual, IReadOnlyList<UnicodeRange> coverage)
+    private static void AssertDetails(FontFaceRecord expected, FontFaceRecord actual, UnicodeRangeCollection coverage)
     {
         Assert.Equal(expected.Names, actual.Names);
         Assert.Equal(expected.NameRecords, actual.NameRecords);

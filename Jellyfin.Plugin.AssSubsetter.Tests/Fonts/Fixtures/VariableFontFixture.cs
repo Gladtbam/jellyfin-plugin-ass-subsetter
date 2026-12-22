@@ -24,7 +24,7 @@ internal static class VariableFontFixture
         id, path, face.FaceIndex, face.FamilyName, face.StyleName, face.Names, face.Weight, face.Width, face.Slant, face.IsItalic, face.IsFixedPitch, face.Technology, 0, false)
     {
         NameRecords = face.NameRecords,
-        UnicodeCoverage = face.UnicodeCoverage,
+        UnicodeCoverage = [.. face.UnicodeCoverage],
         VariationAxes = face.VariationAxes,
         NamedInstances = face.NamedInstances
     };
