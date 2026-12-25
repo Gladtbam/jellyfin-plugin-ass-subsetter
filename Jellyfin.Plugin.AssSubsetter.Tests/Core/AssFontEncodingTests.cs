@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using Jellyfin.Plugin.AssSubsetter.Core;
+using Jellyfin.Plugin.AssSubsetter.Core.Script;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 using Microsoft.Extensions.Logging.Abstractions;
 using SkiaSharp;
@@ -24,7 +25,7 @@ public sealed class AssFontEncodingTests
             random.NextBytes(data);
             using var writer = new StringWriter { NewLine = newLine };
 
-            await AssProcessor.WriteEncodedFontAsync(writer, data, TestContext.Current.CancellationToken);
+            await AssFontSection.WriteFontAsync(writer, data, TestContext.Current.CancellationToken);
 
             var encoded = writer.ToString();
             Assert.Equal(PreviousEncoding(data, newLine), encoded);

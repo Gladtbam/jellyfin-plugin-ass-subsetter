@@ -4,10 +4,12 @@ using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Runtime;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Scanning;
 using Jellyfin.Plugin.AssSubsetter.ScheduledTasks;
 using Jellyfin.Plugin.AssSubsetter.Services;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Persistence;
-using Jellyfin.Plugin.AssSubsetter.Tests.Services;
+using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Runtime;
 using MediaBrowser.Controller;
 using MediaBrowser.Model.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -534,7 +536,7 @@ public sealed partial class FontMaintenanceTaskTests
 
         var missing = await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Quarantine, 0, new InlineProgress(_ => { }), CancellationToken.None);
 
-        var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generationId = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await repository.WriteInventoryAsync(generationId, [File(10, generationId)], CancellationToken.None);
 
         await repository.PublishAnalysisAsync(Analysis(generationId), CancellationToken.None);
@@ -551,7 +553,7 @@ public sealed partial class FontMaintenanceTaskTests
     public async Task ScheduledQuarantine_SynthesizeAndExecuteOneCurrentRequest()
     {
         var repository = new InMemoryFontRepository();
-        var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generationId = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await repository.WriteInventoryAsync(generationId, [File(10, generationId)], CancellationToken.None);
         var analysis = await repository.PublishAnalysisAsync(
             Analysis(generationId) with
@@ -753,7 +755,7 @@ public sealed partial class FontMaintenanceTaskTests
 
     private static async Task<AnalysisBatch> PublishOneQuarantineCandidateAsync(InMemoryFontRepository repository)
     {
-        var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generationId = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await repository.WriteInventoryAsync(generationId, [File(10, generationId)], CancellationToken.None);
         return await repository.PublishAnalysisAsync(
             Analysis(generationId) with

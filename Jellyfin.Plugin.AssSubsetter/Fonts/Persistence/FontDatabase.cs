@@ -3,7 +3,6 @@ using System.Globalization;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 

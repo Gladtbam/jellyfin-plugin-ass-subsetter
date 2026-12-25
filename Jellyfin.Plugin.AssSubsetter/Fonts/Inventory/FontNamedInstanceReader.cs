@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 

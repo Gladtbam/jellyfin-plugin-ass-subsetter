@@ -4,9 +4,9 @@ using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
-using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Persistence;
 using Jellyfin.Plugin.AssSubsetter.Models;
-using Jellyfin.Plugin.AssSubsetter.Services;
+using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Persistence;
+using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Runtime;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -141,10 +141,10 @@ public sealed class FontQuarantineManagerTests
             Items = [Assert.Single(manifest.Items) with { Status = durableStatus }]
         }, CancellationToken.None);
         var coordinator = new FontMaintenanceCoordinator();
-        using var libraryFixture = new Tests.Services.RuntimeFontLibraryFixture(fixture.Repository, coordinator);
+        using var libraryFixture = new RuntimeFontLibraryFixture(fixture.Repository, coordinator);
         var library = libraryFixture.Library;
         var readiness = new FontCatalogReadiness();
-        using var startup = Tests.Services.RuntimeFontLibraryFixture.CreateStartupService(
+        using var startup = RuntimeFontLibraryFixture.CreateStartupService(
             library,
             fixture.Repository,
             new FileRenameManifestStore(Path.Join(Path.GetTempPath(), "rename-test-" + Guid.NewGuid().ToString("N"))),
@@ -156,7 +156,7 @@ public sealed class FontQuarantineManagerTests
         Assert.True(await readiness.WaitAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken));
 
         Assert.False(coordinator.IsPathAvailable(fixture.SourcePath));
-        Assert.NotEqual(fixture.SourcePath, (await Tests.Services.RuntimeFontLibraryFixture.LookupAsync(library, new FontDescriptor("Family", null, false, false)))?.Path);
+        Assert.NotEqual(fixture.SourcePath, (await RuntimeFontLibraryFixture.LookupAsync(library, new FontDescriptor("Family", null, false, false)))?.Path);
     }
 
     [Fact]
@@ -177,9 +177,9 @@ public sealed class FontQuarantineManagerTests
             addedPathWasLeased |= coordinator.IsInUse(addedPath);
             return [++reads == 1 ? manifest with { Items = [initial] } : manifest];
         });
-        using var libraryFixture = new Tests.Services.RuntimeFontLibraryFixture(fixture.Repository, coordinator);
+        using var libraryFixture = new RuntimeFontLibraryFixture(fixture.Repository, coordinator);
         var readiness = new FontCatalogReadiness();
-        using var startup = Tests.Services.RuntimeFontLibraryFixture.CreateStartupService(
+        using var startup = RuntimeFontLibraryFixture.CreateStartupService(
             libraryFixture.Library,
             fixture.Repository,
             new FileRenameManifestStore(Path.Join(Path.GetTempPath(), "rename-test-" + Guid.NewGuid().ToString("N"))),
@@ -1966,9 +1966,9 @@ public sealed class FontQuarantineManagerTests
         var coordinator = new FontMaintenanceCoordinator();
         var normalizer = new Mock<IFontFilenameNormalizationExecutor>();
         normalizer.Setup(item => item.ReconcileAsync(It.IsAny<CancellationToken>())).Returns<CancellationToken>(async token => await fixture.Manager.ReconcileAsync(token));
-        using var libraryFixture = new Tests.Services.RuntimeFontLibraryFixture(fixture.Repository, coordinator);
+        using var libraryFixture = new RuntimeFontLibraryFixture(fixture.Repository, coordinator);
         var readiness = new FontCatalogReadiness();
-        using var startup = Tests.Services.RuntimeFontLibraryFixture.CreateStartupService(
+        using var startup = RuntimeFontLibraryFixture.CreateStartupService(
             libraryFixture.Library,
             fixture.Repository,
             new FileRenameManifestStore(Path.Join(Path.GetTempPath(), "rename-test-" + Guid.NewGuid().ToString("N"))),
@@ -1995,9 +1995,9 @@ public sealed class FontQuarantineManagerTests
         var coordinator = new FontMaintenanceCoordinator();
         var normalizer = new Mock<IFontFilenameNormalizationExecutor>();
         normalizer.Setup(item => item.ReconcileAsync(It.IsAny<CancellationToken>())).Returns<CancellationToken>(async token => await fixture.Manager.ReconcileAsync(token));
-        using var libraryFixture = new Tests.Services.RuntimeFontLibraryFixture(fixture.Repository, coordinator);
+        using var libraryFixture = new RuntimeFontLibraryFixture(fixture.Repository, coordinator);
         var readiness = new FontCatalogReadiness();
-        using var startup = Tests.Services.RuntimeFontLibraryFixture.CreateStartupService(
+        using var startup = RuntimeFontLibraryFixture.CreateStartupService(
             libraryFixture.Library,
             fixture.Repository,
             new FileRenameManifestStore(Path.Join(Path.GetTempPath(), "rename-test-" + Guid.NewGuid().ToString("N"))),
@@ -2036,9 +2036,9 @@ public sealed class FontQuarantineManagerTests
         try
         {
             var coordinator = new FontMaintenanceCoordinator();
-            using var libraryFixture = new Tests.Services.RuntimeFontLibraryFixture(fixture.Repository, coordinator);
+            using var libraryFixture = new RuntimeFontLibraryFixture(fixture.Repository, coordinator);
             var readiness = new FontCatalogReadiness();
-            using var startup = Tests.Services.RuntimeFontLibraryFixture.CreateStartupService(
+            using var startup = RuntimeFontLibraryFixture.CreateStartupService(
                 libraryFixture.Library,
                 fixture.Repository,
                 new FileRenameManifestStore(Path.Join(Path.GetTempPath(), "rename-test-" + Guid.NewGuid().ToString("N"))),
@@ -2068,9 +2068,9 @@ public sealed class FontQuarantineManagerTests
         Assert.NotNull(Assert.Single(Assert.Single(await fixture.ManifestStore.LoadAllAsync(CancellationToken.None)).Items).QuarantinePath);
         await fixture.Manager.RestoreAsync(restoreRequest, CancellationToken.None);
         var coordinator = new FontMaintenanceCoordinator();
-        using var libraryFixture = new Tests.Services.RuntimeFontLibraryFixture(fixture.Repository, coordinator);
+        using var libraryFixture = new RuntimeFontLibraryFixture(fixture.Repository, coordinator);
         var readiness = new FontCatalogReadiness();
-        using var startup = Tests.Services.RuntimeFontLibraryFixture.CreateStartupService(
+        using var startup = RuntimeFontLibraryFixture.CreateStartupService(
             libraryFixture.Library,
             fixture.Repository,
             new FileRenameManifestStore(Path.Join(Path.GetTempPath(), "rename-test-" + Guid.NewGuid().ToString("N"))),
@@ -2197,7 +2197,7 @@ public sealed class FontQuarantineManagerTests
             FontReplacementDirection replacementDirection = FontReplacementDirection.LeftReplacesRight)
         {
             var repository = new InMemoryFontRepository();
-            var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+            var generationId = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
             var sourcePath = Path.Join(Path.GetTempPath(), "font-source", "duplicate.ttf");
             var secondSourcePath = Path.Join(Path.GetTempPath(), "font-source", "duplicate-2.ttf");
             var retainedPath = Path.Join(Path.GetTempPath(), "font-retained", "retained.ttf");

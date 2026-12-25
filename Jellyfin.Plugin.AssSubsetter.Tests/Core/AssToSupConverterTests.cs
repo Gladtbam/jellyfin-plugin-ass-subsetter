@@ -3,6 +3,8 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
 using Jellyfin.Plugin.AssSubsetter.Core;
+using Jellyfin.Plugin.AssSubsetter.Core.Script;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 using Jellyfin.Plugin.AssSubsetter.Models;
 using Jellyfin.Plugin.AssSubsetter.Native;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Fixtures;

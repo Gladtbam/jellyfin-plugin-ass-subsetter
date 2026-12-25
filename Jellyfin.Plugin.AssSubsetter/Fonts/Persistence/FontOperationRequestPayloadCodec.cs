@@ -3,8 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
-using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
-using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.Naming;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Naming;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 

@@ -1,5 +1,4 @@
 using System;
-using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
@@ -32,8 +31,8 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
         RuntimeInformation.ProcessArchitecture,
         typeof(SKTypeface).Assembly.GetName().Version,
         HarfBuzzSubsetNative.GetNativeVersion(),
-        FreeTypeFontVerifier.IsAvailable,
-        FreeTypeFontVerifier.NativeVersion,
+        FreeTypeNative.IsAvailable,
+        FreeTypeNative.NativeVersion,
         LibassFontVerifier.IsAvailable,
         LibassFontVerifier.NativeVersion);
 
@@ -333,9 +332,9 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
             // The gates are recomputed from the stored verification so a changed rule applies to cached evidence.
             var verification = quality.Quality.Verification;
             var mappingVerified = verification.TryGetValue("skia", out var skia) && skia == FontVerificationStatus.Passed;
-            var functionalError = FunctionalVerificationError(verification);
+            var functionalError = FontVerificationRules.FunctionalError(verification);
             var functional = mappingVerified && functionalError is null;
-            var loads = mappingVerified && LoadVerificationError(verification) is null;
+            var loads = mappingVerified && FontVerificationRules.LoadError(verification) is null;
 
             // Glyph evidence is only ever compared for functionally verified Faces.
             var hasRequiredEvidence = !functional
@@ -415,7 +414,7 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
                 }
 
                 var inspected = FontFaceInspector.Inspect(sourceFace);
-                var fingerprints = FontFingerprintBuilder.BuildFace(sourceFace);
+                var fingerprints = FontFingerprintBuilder.BuildFace(sourceFace, inspected);
                 if (!inspected.IsClassifiable || !fingerprints.IsSemanticEvidenceComplete || !fingerprints.StrictFingerprint.Span.SequenceEqual(record.StrictFingerprint.Span))
                 {
                     AddUnclassifiableFace(
@@ -436,7 +435,7 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
                 var (checkedData, checkedFace) = copy is null ? (data, sourceFace) : (copy, OpenTypeFontReader.Read(copy).Faces[0]);
                 var includeFingerprints = glyphIndexes?.Contains(record.FaceIndex) != false;
                 using var copySkiaData = copy is null ? null : SkiaFaceLoader.Wrap(copy);
-                var mapping = ValidateMappings(
+                var mapping = GlyphEvidenceReader.Read(
                     copySkiaData ?? skiaData,
                     checkedFace,
                     inspected,
@@ -452,9 +451,9 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
                 }
 
                 verifications[verificationKey] = verification;
-                var verificationError = FunctionalVerificationError(verification);
+                var verificationError = FontVerificationRules.FunctionalError(verification);
                 var classifiable = mapping is not null && verificationError is null;
-                var loads = mapping is not null && LoadVerificationError(verification) is null;
+                var loads = mapping is not null && FontVerificationRules.LoadError(verification) is null;
                 analysisFaces.Add(new FontFaceEvidence
                 {
                     FaceId = record.Id,
@@ -488,7 +487,7 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
                     record.Id,
                     inspected.Technology,
                     true,
-                    BuildQuality(inspected, identity, classifiable, verification)));
+                    FontVerificationRules.Quality(inspected, identity, classifiable, verification)));
             }
 
             return new FileEvidence(analysisFaces, RetentionFile(file, retentionFaces));
@@ -497,44 +496,6 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
         {
             return Unclassifiable(file, exception.Message);
         }
-    }
-
-    /// <summary>
-    /// The relaxed gate for the copy that stays when exact-content duplicates are merged: Skia and HarfBuzz must load
-    /// the Face and no verifier that ran may have failed. FreeType or libass reporting Unknown because they are not
-    /// installed, and a layout table the validator cannot parse, are accepted.
-    /// </summary>
-    private static string? LoadVerificationError(IReadOnlyDictionary<string, FontVerificationStatus> verification)
-    {
-        string[] required = ["skia", "harfbuzz"];
-        string[] checks = ["skia", "harfbuzz", "freetype", "libass", "layout", "vertical", "color", "axes"];
-        var failures = required
-            .Where(check => (verification.TryGetValue(check, out var status) ? status : FontVerificationStatus.Unknown) != FontVerificationStatus.Passed)
-            .Concat(checks.Where(check => verification.TryGetValue(check, out var status) && status == FontVerificationStatus.Failed))
-            .Distinct(StringComparer.Ordinal)
-            .Select(check => check + "=" + (verification.TryGetValue(check, out var status) ? status : FontVerificationStatus.Unknown))
-            .ToArray();
-        return failures.Length == 0 ? null : "Load verification failed: " + string.Join(", ", failures) + ".";
-    }
-
-    private static string? FunctionalVerificationError(IReadOnlyDictionary<string, FontVerificationStatus> verification)
-    {
-        string[] requiredNative = ["skia", "harfbuzz", "freetype", "libass"];
-        string[] capabilities = ["layout", "vertical", "color", "axes"];
-        var failures = new List<string>();
-        foreach (var check in requiredNative.Concat(capabilities))
-        {
-            var status = verification.TryGetValue(check, out var value)
-                ? value
-                : FontVerificationStatus.Unknown;
-            if (status != FontVerificationStatus.Passed
-                && !(capabilities.Contains(check, StringComparer.Ordinal) && status == FontVerificationStatus.NotApplicable))
-            {
-                failures.Add($"{check}={status}");
-            }
-        }
-
-        return failures.Count == 0 ? null : "Functional verification incomplete: " + string.Join(", ", failures) + ".";
     }
 
     private static string SemanticDiagnostic(OpenTypeFace sourceFace, InspectedFontFace inspected, FontFaceFingerprints fingerprints, FontFaceRecord record)
@@ -554,270 +515,6 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
         return inspected.IsMappingComplete
             ? "Complete semantic parsing could not be verified."
             : "OpenType cmap mappings are incomplete or unsupported.";
-    }
-
-    private static MappingEvidence? ValidateMappings(
-        SKData data,
-        OpenTypeFace face,
-        InspectedFontFace inspected,
-        bool includeFingerprints,
-        CancellationToken cancellationToken,
-        out string? error)
-    {
-        var variations = new Dictionary<ulong, ReadOnlyMemory<byte>>();
-        var variationGlyphs = new Dictionary<ulong, ushort>();
-        error = null;
-        using var typeface = SkiaFaceLoader.Open(data, face);
-        if (typeface is null)
-        {
-            error = "Skia could not open this Face.";
-            return null;
-        }
-
-        if (!inspected.IsMappingComplete)
-        {
-            error = "OpenType cmap mappings are incomplete or unsupported.";
-            return null;
-        }
-
-        float emSize = inspected.UnitsPerEm > 0 ? inspected.UnitsPerEm : 1000;
-        using var font = new SKFont(typeface, emSize);
-        using var paint = new SKPaint();
-        using var glyphHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var vertical = VerticalMetrics.Read(face);
-        var glyphCache = new Dictionary<ushort, (ReadOnlyMemory<byte> Fingerprint, bool IsBlank)>();
-        var characters = new Dictionary<uint, ReadOnlyMemory<byte>>();
-        var blankCharacters = new HashSet<uint>();
-        var scalarCount = inspected.UnicodeCoverage.Sum(range => (long)range.End - range.Start + 1);
-        if (scalarCount > int.MaxValue / 2)
-        {
-            error = "OpenType cmap coverage is too large.";
-            return null;
-        }
-
-        var glyphMap = new byte[scalarCount * 2];
-        var glyphOffset = 0;
-        foreach (var range in inspected.UnicodeCoverage)
-        {
-            for (var codePoint = range.Start; codePoint <= range.End; codePoint++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var glyph = typeface.GetGlyph(checked((int)codePoint));
-                if (!inspected.UnicodeMappings.TryGetValue(codePoint, out var parsedGlyph) || glyph == 0 || glyph != parsedGlyph)
-                {
-                    error = $"U+{codePoint:X4}: Skia glyph {glyph} differs from OpenType cmap glyph {parsedGlyph}.";
-                    return null;
-                }
-
-                BinaryPrimitives.WriteUInt16BigEndian(glyphMap.AsSpan(glyphOffset, 2), glyph);
-                glyphOffset += 2;
-                if (includeFingerprints)
-                {
-                    (var fingerprint, var isBlank) = GetFingerprint(glyph);
-                    characters.Add(codePoint, fingerprint);
-                    if (isBlank)
-                    {
-                        blankCharacters.Add(codePoint);
-                    }
-                }
-
-                if (codePoint == uint.MaxValue)
-                {
-                    break;
-                }
-            }
-        }
-
-        foreach (var mapping in inspected.VariationMappings)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var glyph = mapping.GlyphId ?? typeface.GetGlyph(checked((int)mapping.CodePoint));
-            if (glyph == 0 || glyph >= typeface.GlyphCount)
-            {
-                error = $"U+{mapping.CodePoint:X4} variation selector U+{mapping.Selector:X4}: glyph {glyph} is outside the Skia glyph range.";
-                return null;
-            }
-
-            var key = ((ulong)mapping.Selector << 21) | mapping.CodePoint;
-            variationGlyphs[key] = glyph;
-            if (includeFingerprints)
-            {
-                variations.Add(key, GetFingerprint(glyph).Fingerprint);
-            }
-        }
-
-        return new MappingEvidence(characters, blankCharacters, variations, glyphMap, variationGlyphs, includeFingerprints ? FingerprintUnencodedGlyphs() : null);
-
-        ReadOnlyMemory<byte> FingerprintUnencodedGlyphs()
-        {
-            using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            Span<byte> id = stackalloc byte[2];
-            for (var glyph = 0; glyph < typeface.GlyphCount; glyph++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (glyphCache.ContainsKey((ushort)glyph))
-                {
-                    continue;
-                }
-
-                BinaryPrimitives.WriteUInt16BigEndian(id, (ushort)glyph);
-                digest.AppendData(id);
-                digest.AppendData(FingerprintGlyph(font, paint, (ushort)glyph, vertical, glyphHash).Fingerprint.Span);
-            }
-
-            return digest.GetHashAndReset();
-        }
-
-        (ReadOnlyMemory<byte> Fingerprint, bool IsBlank) GetFingerprint(ushort glyph)
-        {
-            if (!glyphCache.TryGetValue(glyph, out var fingerprint))
-            {
-                fingerprint = FingerprintGlyph(font, paint, glyph, vertical, glyphHash);
-                glyphCache.Add(glyph, fingerprint);
-            }
-
-            return fingerprint;
-        }
-    }
-
-    private static (ReadOnlyMemory<byte> Fingerprint, bool IsBlank) FingerprintGlyph(SKFont font, SKPaint paint, ushort glyph, VerticalMetrics vertical, IncrementalHash hash)
-    {
-        Span<ushort> glyphs = [glyph];
-        Span<float> widths = stackalloc float[1];
-        Span<SKRect> bounds = stackalloc SKRect[1];
-        font.GetGlyphWidths(glyphs, widths, bounds, paint);
-        Span<byte> metrics = stackalloc byte[20];
-        BinaryPrimitives.WriteInt32LittleEndian(metrics[..4], BitConverter.SingleToInt32Bits(widths[0]));
-        BinaryPrimitives.WriteInt32LittleEndian(metrics.Slice(4, 4), BitConverter.SingleToInt32Bits(bounds[0].Left));
-        BinaryPrimitives.WriteInt32LittleEndian(metrics.Slice(8, 4), BitConverter.SingleToInt32Bits(bounds[0].Top));
-        BinaryPrimitives.WriteInt32LittleEndian(metrics.Slice(12, 4), BitConverter.SingleToInt32Bits(bounds[0].Right));
-        BinaryPrimitives.WriteInt32LittleEndian(metrics.Slice(16, 4), BitConverter.SingleToInt32Bits(bounds[0].Bottom));
-        hash.AppendData(metrics);
-
-        // Skia measures glyphs horizontally only; vertical subtitles use the vmtx advance and top side bearing.
-        Span<byte> verticalMetrics = stackalloc byte[4];
-        if (vertical.TryGet(glyph, verticalMetrics))
-        {
-            hash.AppendData(verticalMetrics);
-        }
-
-        using var glyphPath = font.GetGlyphPath(glyph);
-        if (glyphPath is not null)
-        {
-            AppendOutline(glyphPath, hash);
-        }
-
-        return (hash.GetHashAndReset(), bounds[0].Width <= 0 || bounds[0].Height <= 0);
-    }
-
-    /// <summary>
-    ///     Hashes an outline verb by verb. It walks the path and rounds the coordinates as Skia does to write SVG path
-    ///     data, so two outlines hash alike exactly when that text is the same; formatting the text took most of the
-    ///     time a glyph needs.
-    /// </summary>
-    /// <param name="path">The outline.</param>
-    /// <param name="hash">Receives the outline.</param>
-    internal static void AppendOutline(SKPath path, IncrementalHash hash)
-    {
-        using var verbs = path.CreateIterator(forceClose: false);
-        Span<SKPoint> points = stackalloc SKPoint[4];
-        Span<byte> buffer = stackalloc byte[1024];
-        var length = 0;
-        for (var verb = verbs.Next(points); verb != SKPathVerb.Done; verb = verbs.Next(points))
-        {
-            // Every verb but a move repeats the point the one before it ended at.
-            var added = verb switch
-            {
-                SKPathVerb.Move => points[..1],
-                SKPathVerb.Line => points[1..2],
-                SKPathVerb.Quad => points[1..3],
-                SKPathVerb.Conic => points[1..3],
-                SKPathVerb.Cubic => points[1..4],
-                _ => []
-            };
-            if (length + 1 + MemoryMarshal.AsBytes(points).Length > buffer.Length)
-            {
-                hash.AppendData(buffer[..length]);
-                length = 0;
-            }
-
-            buffer[length++] = (byte)verb;
-            foreach (var coordinate in MemoryMarshal.Cast<SKPoint, float>(added))
-            {
-                BitConverter.TryWriteBytes(buffer[length..], RoundCoordinate(coordinate));
-                length += sizeof(float);
-            }
-
-            if (verb == SKPathVerb.Conic)
-            {
-                BitConverter.TryWriteBytes(buffer[length..], verbs.ConicWeight());
-                length += sizeof(float);
-            }
-        }
-
-        hash.AppendData(buffer[..length]);
-    }
-
-    // Six significant digits. The digits after them hold the noise of scaling a Face to its em, which differs between
-    // Faces that hold the same outline.
-    private static float RoundCoordinate(float value)
-    {
-        if (float.IsInteger(value) && Math.Abs(value) < 1_000_000)
-        {
-            return value;
-        }
-
-        var scale = Math.Pow(10, 5 - Math.Floor(Math.Log10(Math.Abs((double)value))));
-        return (float)(Math.Round(value * scale) / scale);
-    }
-
-    private static FontRetentionQualityEvidence BuildQuality(
-        InspectedFontFace inspected,
-        FontIdentityEvidence identity,
-        bool characterEvidenceComplete,
-        Dictionary<string, FontVerificationStatus> verification)
-    {
-        var signals = new HashSet<FontQualitySignal>
-        {
-            FontQualitySignal.ValidTables,
-            FontQualitySignal.CompatibleTechnology
-        };
-        Add(signals, FontQualitySignal.CommonGlyphContentCorrect, characterEvidenceComplete);
-        Add(signals, FontQualitySignal.CoverageComplete, characterEvidenceComplete);
-        Add(signals, FontQualitySignal.ValidCmap, inspected.ValidCmapCount > 0);
-        Add(signals, FontQualitySignal.ValidChecksums, verification["checksums"] == FontVerificationStatus.Passed);
-        Add(signals, FontQualitySignal.LayoutComplete, verification["layout"] == FontVerificationStatus.Passed);
-        Add(signals, FontQualitySignal.ColorGlyphsComplete, verification["color"] == FontVerificationStatus.Passed);
-        Add(signals, FontQualitySignal.VariationAxesComplete, verification["axes"] == FontVerificationStatus.Passed);
-        Add(
-            signals,
-            FontQualitySignal.StableNativeLoaders,
-            verification["skia"] == FontVerificationStatus.Passed
-            && verification["harfbuzz"] == FontVerificationStatus.Passed
-            && verification["freetype"] == FontVerificationStatus.Passed
-            && verification["libass"] == FontVerificationStatus.Passed);
-        Add(signals, FontQualitySignal.VerticalMetricsComplete, verification["vertical"] == FontVerificationStatus.Passed);
-        Add(signals, FontQualitySignal.EmbeddingRights, verification["embeddingRights"] == FontVerificationStatus.Passed);
-        Add(signals, FontQualitySignal.VariationSelectorsComplete, characterEvidenceComplete && inspected.IsMappingComplete && inspected.VariationMappings.Count > 0);
-        Add(signals, FontQualitySignal.ReliableVersion, identity.Version.IsReliable);
-        Add(signals, FontQualitySignal.ConsistentVersionSources, identity.Version.IsReliable && identity.Version.Sources.Count > 1);
-        Add(signals, FontQualitySignal.CoherentVendor, identity.VendorId is not null);
-        Add(signals, FontQualitySignal.PostScriptName, identity.PostScriptName is not null);
-        Add(signals, FontQualitySignal.TypographicNames, identity.FamilyNameId == 16 && identity.SubfamilyNameId == 17);
-        Add(signals, FontQualitySignal.WwsNames, identity.FamilyNameId == 21 && identity.SubfamilyNameId == 22);
-        Add(signals, FontQualitySignal.LegacyNames, identity.FamilyNameId == 1 && identity.SubfamilyNameId == 2);
-        Add(signals, FontQualitySignal.FullName, identity.FullName is not null);
-        Add(signals, FontQualitySignal.UniqueId, identity.UniqueId is not null);
-        Add(signals, FontQualitySignal.AliasesComplete, inspected.Names.Count > 0);
-        return new FontRetentionQualityEvidence(signals, identity.Version.Value) { Verification = verification };
-    }
-
-    private static void Add(HashSet<FontQualitySignal> signals, FontQualitySignal signal, bool condition)
-    {
-        if (condition)
-        {
-            signals.Add(signal);
-        }
     }
 
     private static FileEvidence Unclassifiable(FontFileRecord file, string reason)
@@ -922,61 +619,6 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
         };
     }
 
-    /// <summary>A Face's vmtx entries. Glyphs past the long entries keep the last advance, as FreeType reads them.</summary>
-    private readonly struct VerticalMetrics
-    {
-        private static readonly uint _vheaTag = OpenTypeTag.FromString("vhea");
-        private static readonly uint _vmtxTag = OpenTypeTag.FromString("vmtx");
-        private readonly ReadOnlyMemory<byte> _vmtx;
-        private readonly int _longMetrics;
-
-        private VerticalMetrics(ReadOnlyMemory<byte> vmtx, int longMetrics)
-        {
-            _vmtx = vmtx;
-            _longMetrics = longMetrics;
-        }
-
-        /// <summary>Reads the vertical metrics, or none when the Face has no usable vhea and vmtx.</summary>
-        public static VerticalMetrics Read(OpenTypeFace face)
-        {
-            if (!face.Tables.TryGetValue(_vheaTag, out var vhea)
-                || vhea.Length < 36
-                || !face.Tables.TryGetValue(_vmtxTag, out var vmtx))
-            {
-                return default;
-            }
-
-            var longMetrics = BinaryPrimitives.ReadUInt16BigEndian(vhea.Data.Span.Slice(34, 2));
-            return longMetrics == 0 || longMetrics * 4L > vmtx.Length ? default : new VerticalMetrics(vmtx.Data, longMetrics);
-        }
-
-        /// <summary>Writes a glyph's advance height and top side bearing, big-endian as vmtx stores them.</summary>
-        public bool TryGet(ushort glyph, Span<byte> destination)
-        {
-            if (_longMetrics == 0)
-            {
-                return false;
-            }
-
-            var entries = _vmtx.Span;
-            if (glyph < _longMetrics)
-            {
-                entries.Slice(glyph * 4, 4).CopyTo(destination);
-                return true;
-            }
-
-            var bearing = (_longMetrics * 4) + ((glyph - _longMetrics) * 2);
-            if (bearing + 2 > entries.Length)
-            {
-                return false;
-            }
-
-            entries.Slice((_longMetrics - 1) * 4, 2).CopyTo(destination);
-            entries.Slice(bearing, 2).CopyTo(destination[2..]);
-            return true;
-        }
-    }
-
     private readonly record struct VerificationKey(long FileId, int FaceIndex, bool Mapped);
 
     // One analysis run's inventory, with what the run learned that the durable cache does not keep. Files no Face of
@@ -989,14 +631,6 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
         public IReadOnlyDictionary<VerificationKey, Dictionary<string, FontVerificationStatus>> LastLoadVerifications { get; set; } =
             new Dictionary<VerificationKey, Dictionary<string, FontVerificationStatus>>();
     }
-
-    private sealed record MappingEvidence(
-        Dictionary<uint, ReadOnlyMemory<byte>> Characters,
-        HashSet<uint> BlankCharacters,
-        Dictionary<ulong, ReadOnlyMemory<byte>> Variations,
-        byte[] GlyphMap,
-        Dictionary<ulong, ushort> VariationGlyphs,
-        ReadOnlyMemory<byte>? UnencodedGlyphs);
 
     private sealed record FileEvidence(
         IReadOnlyList<FontFaceEvidence> Faces,

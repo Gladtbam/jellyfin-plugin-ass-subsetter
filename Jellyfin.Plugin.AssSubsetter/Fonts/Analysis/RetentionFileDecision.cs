@@ -1,3 +1,5 @@
+using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
+
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 
 /// <summary>Reports one retained or quarantine-candidate physical-file decision.</summary>

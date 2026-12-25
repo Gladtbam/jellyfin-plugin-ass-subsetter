@@ -578,7 +578,7 @@ public sealed class FontRelationshipClassifier
         IEnumerable<FontSemanticGroup> groups)
         => groups.All(group => SemanticGroupEqual(left, right, group));
 
-    private static bool SemanticGroupEqual(FontFaceEvidence left, FontFaceEvidence right, FontSemanticGroup group)
+    internal static bool SemanticGroupEqual(FontFaceEvidence left, FontFaceEvidence right, FontSemanticGroup group)
     {
         var hasLeft = left.SemanticFingerprints.TryGetValue(group, out var leftValue);
         var hasRight = right.SemanticFingerprints.TryGetValue(group, out var rightValue);

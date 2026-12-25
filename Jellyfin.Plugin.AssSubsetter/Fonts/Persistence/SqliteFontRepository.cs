@@ -9,7 +9,6 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
-using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Microsoft.Data.Sqlite;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;

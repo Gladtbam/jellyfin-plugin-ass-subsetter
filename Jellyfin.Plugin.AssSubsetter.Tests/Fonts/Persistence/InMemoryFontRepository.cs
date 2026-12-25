@@ -1,7 +1,5 @@
 using System.Text.Json;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
-using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
-using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 
 namespace Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Persistence;
@@ -9,7 +7,7 @@ namespace Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Persistence;
 internal sealed class InMemoryFontRepository : IFontRepository
 {
     private readonly Lock _sync = new();
-    private readonly Dictionary<long, Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot> _inputs = [];
+    private readonly Dictionary<long, FontAnalysisInputSnapshot> _inputs = [];
     private readonly Dictionary<long, IReadOnlyList<FontFileRecord>> _generations = [];
     private readonly HashSet<long> _buildingGenerations = [];
     private readonly Dictionary<long, DateTimeOffset> _generationCreatedUtc = [];
@@ -284,7 +282,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
         }
     }
 
-    public Task<long> BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot input, IReadOnlyList<string> changeReasons, CancellationToken cancellationToken)
+    public Task<long> BeginGenerationAsync(FontAnalysisInputSnapshot input, IReadOnlyList<string> changeReasons, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)

@@ -1,8 +1,11 @@
 using Jellyfin.Plugin.AssSubsetter.Configuration;
 using Jellyfin.Plugin.AssSubsetter.Core;
+using Jellyfin.Plugin.AssSubsetter.Core.Script;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Runtime;
 using Jellyfin.Plugin.AssSubsetter.Services;
+using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Runtime;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -85,9 +88,9 @@ public sealed class SelectiveSubtitleCacheTests
             var missing = await Seed();
             await AssertHit(missing);
             var selected = new RuntimeFontFace(1, "old.ttf", 0, "Example", "Regular", ["Example"], 400, 5, 0, false, false, "TrueType", 0, true)
-            { ContentHash = "ABCD", UnicodeCoverage = [new Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.UnicodeRange(65, 65)] };
+            { ContentHash = "ABCD", UnicodeCoverage = [new UnicodeRange(65, 65)] };
             // It covers none of the text, so not even a SUP's fallback draws with it.
-            var unrelated = selected with { FaceId = 2, FamilyName = "Unrelated", Names = ["Unrelated"], ContentHash = "FFFF", UnicodeCoverage = [new Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.UnicodeRange(90, 90)] };
+            var unrelated = selected with { FaceId = 2, FamilyName = "Unrelated", Names = ["Unrelated"], ContentHash = "FFFF", UnicodeCoverage = [new UnicodeRange(90, 90)] };
             faces = [unrelated];
             await library.LoadPublishedSnapshotAsync(null, TestContext.Current.CancellationToken);
             await AssertHit(missing);
@@ -151,8 +154,8 @@ public sealed class SelectiveSubtitleCacheTests
             var none = await Publish();
             Assert.True(await Hits(none));
             var fallback = new RuntimeFontFace(1, "fallback.ttf", 0, "Fallback", "Regular", ["Fallback"], 400, 5, 0, false, false, "TrueType", 0, false)
-            { ContentHash = "ABCD", UnicodeCoverage = [new Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.UnicodeRange(65, 65)] };
-            var unrelated = fallback with { FaceId = 2, Path = "unrelated.ttf", ContentHash = "FFFF", UnicodeCoverage = [new Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.UnicodeRange(90, 90)] };
+            { ContentHash = "ABCD", UnicodeCoverage = [new UnicodeRange(65, 65)] };
+            var unrelated = fallback with { FaceId = 2, Path = "unrelated.ttf", ContentHash = "FFFF", UnicodeCoverage = [new UnicodeRange(90, 90)] };
 
             // A Face of another family that covers the text is what the SUP now draws it with: a new entry.
             var drawn = await Publish(fallback, unrelated);
@@ -240,7 +243,7 @@ public sealed class SelectiveSubtitleCacheTests
             var selected = new RuntimeFontFace(1, fontPath, 0, "Example", "Regular", ["Example"], 400, 5, 0, false, false, "TrueType", 0, true)
             {
                 ContentHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)),
-                UnicodeCoverage = [new Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.UnicodeRange(65, 65)]
+                UnicodeCoverage = [new UnicodeRange(65, 65)]
             };
             var unrelated = selected with { FaceId = 2, FamilyName = "Unrelated", Names = ["Unrelated"] };
             faces = [unrelated];
@@ -293,7 +296,7 @@ public sealed class SelectiveSubtitleCacheTests
             }
 
             var missing = await Identity();
-            var selected = new RuntimeFontFace(1, "old.ttf", 0, "Example", "Regular", ["Example"], 400, 5, 0, false, false, "TrueType", 0, true) { ContentHash = "ABCD", UnicodeCoverage = [new Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.UnicodeRange(65, 65)] };
+            var selected = new RuntimeFontFace(1, "old.ttf", 0, "Example", "Regular", ["Example"], 400, 5, 0, false, false, "TrueType", 0, true) { ContentHash = "ABCD", UnicodeCoverage = [new UnicodeRange(65, 65)] };
             faces = [selected];
             var present = await Identity();
             Assert.NotEqual(missing, present);
@@ -335,7 +338,7 @@ public sealed class SelectiveSubtitleCacheTests
                 await File.WriteAllTextAsync(info.ArgumentList[^1], "output", token);
                 if (fontChange)
                 {
-                    faces = [new RuntimeFontFace(1, "resolved.ttf", 0, "Example", "Regular", ["Example"], 400, 5, 0, false, false, "TrueType", 0, true) { ContentHash = "ABCD", UnicodeCoverage = [new Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.UnicodeRange(65, 65)] }];
+                    faces = [new RuntimeFontFace(1, "resolved.ttf", 0, "Example", "Regular", ["Example"], 400, 5, 0, false, false, "TrueType", 0, true) { ContentHash = "ABCD", UnicodeCoverage = [new UnicodeRange(65, 65)] }];
                     await library.LoadPublishedSnapshotAsync(null, token);
                 }
                 else

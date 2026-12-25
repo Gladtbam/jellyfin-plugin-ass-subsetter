@@ -3,11 +3,12 @@ using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Runtime;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Scanning;
 using Jellyfin.Plugin.AssSubsetter.Models;
-using Jellyfin.Plugin.AssSubsetter.Services;
-using Jellyfin.Plugin.AssSubsetter.Tests.Services;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Fixtures;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Persistence;
+using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Runtime;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Maintenance;
@@ -24,7 +25,7 @@ public sealed class FontMaintenanceRuntimeTests
         try
         {
             var repository = new InMemoryFontRepository();
-            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
             var identity = new PlatformPhysicalFileIdentityProvider();
             var data = GeneratedAnalysisFont.Create();
             var sourcePath = Path.Join(root, "a.ttf");

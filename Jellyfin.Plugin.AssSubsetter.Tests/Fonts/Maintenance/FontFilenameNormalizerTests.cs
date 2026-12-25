@@ -1,13 +1,14 @@
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
-using Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Persistence;
-using Jellyfin.Plugin.AssSubsetter.Services;
-using System.Text.Json;
-using System.Security.Cryptography;
-using System.Runtime.InteropServices;
+using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Runtime;
 
 namespace Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Maintenance;
 
@@ -487,10 +488,10 @@ public class FontFilenameNormalizerTests
         await Assert.ThrowsAsync<SimulatedCrashException>(() => fixture.Normalizer.ExecuteAsync(request, CancellationToken.None));
 
         var restartedCoordinator = new FontMaintenanceCoordinator();
-        using var libraryFixture = new Jellyfin.Plugin.AssSubsetter.Tests.Services.RuntimeFontLibraryFixture(fixture.Repository, restartedCoordinator);
+        using var libraryFixture = new RuntimeFontLibraryFixture(fixture.Repository, restartedCoordinator);
         var library = libraryFixture.Library;
         var readiness = new FontCatalogReadiness();
-        using var startup = Tests.Services.RuntimeFontLibraryFixture.CreateStartupService(
+        using var startup = RuntimeFontLibraryFixture.CreateStartupService(
             library,
             fixture.Repository,
             fixture.Manifests,
@@ -520,10 +521,10 @@ public class FontFilenameNormalizerTests
         await Assert.ThrowsAsync<SimulatedCrashException>(() => fixture.Normalizer.RollbackAsync(rollback, CancellationToken.None));
 
         var restartedCoordinator = new FontMaintenanceCoordinator();
-        using var libraryFixture = new Jellyfin.Plugin.AssSubsetter.Tests.Services.RuntimeFontLibraryFixture(fixture.Repository, restartedCoordinator);
+        using var libraryFixture = new RuntimeFontLibraryFixture(fixture.Repository, restartedCoordinator);
         var library = libraryFixture.Library;
         var readiness = new FontCatalogReadiness();
-        using var startup = Tests.Services.RuntimeFontLibraryFixture.CreateStartupService(
+        using var startup = RuntimeFontLibraryFixture.CreateStartupService(
             library,
             fixture.Repository,
             fixture.Manifests,

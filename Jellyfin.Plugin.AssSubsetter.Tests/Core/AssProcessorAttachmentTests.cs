@@ -1,8 +1,10 @@
 using Jellyfin.Plugin.AssSubsetter.Core;
+using Jellyfin.Plugin.AssSubsetter.Core.Script;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 using Jellyfin.Plugin.AssSubsetter.Models;
+using Jellyfin.Plugin.AssSubsetter.Native;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Fixtures;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Inventory;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -167,9 +169,9 @@ public sealed class AssProcessorAttachmentTests
             Assert.Contains("fpgm", tags);
             Assert.Contains("prep", tags);
             Assert.Contains("cvt ", tags);
-            if (FreeTypeFontVerifier.IsAvailable)
+            if (FreeTypeNative.IsAvailable)
             {
-                Assert.True(FreeTypeFontVerifier.IsTricky(subset, 0));
+                Assert.True(FreeTypeNative.IsTricky(subset, 0));
             }
         }
         finally
@@ -220,9 +222,9 @@ public sealed class AssProcessorAttachmentTests
             var face = OpenTypeFontReader.Read(subset).Faces[0];
             Assert.Equal(0x4E2DU, Assert.Single(FontFaceInspector.Inspect(face).UnicodeMappings).Key);
             Assert.Equal(legacy, face.Tables.ContainsKey(OpenTypeTag.FromString("fpgm")));
-            if (FreeTypeFontVerifier.IsAvailable)
+            if (FreeTypeNative.IsAvailable)
             {
-                Assert.Equal(legacy, FreeTypeFontVerifier.IsTricky(subset, 0));
+                Assert.Equal(legacy, FreeTypeNative.IsTricky(subset, 0));
             }
         }
         finally

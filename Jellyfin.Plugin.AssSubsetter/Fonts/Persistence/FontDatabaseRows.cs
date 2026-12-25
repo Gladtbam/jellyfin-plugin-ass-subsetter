@@ -1,3 +1,5 @@
+using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
+
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 
 // Flat rows are private to the adapter; related table definitions remain together.

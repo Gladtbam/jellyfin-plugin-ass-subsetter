@@ -1,7 +1,7 @@
 using System.Buffers.Binary;
-using Jellyfin.Plugin.AssSubsetter.Core;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
+using Jellyfin.Plugin.AssSubsetter.Native;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Fixtures;
 
 namespace Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Analysis;
@@ -76,7 +76,7 @@ public sealed class FontQualityVerifierTests
         var result = Verify(GeneratedAnalysisFont.Create())["freetype"];
 
         Assert.Equal(
-            FreeTypeFontVerifier.IsAvailable ? FontVerificationStatus.Passed : FontVerificationStatus.Unknown,
+            FreeTypeNative.IsAvailable ? FontVerificationStatus.Passed : FontVerificationStatus.Unknown,
             result);
     }
 

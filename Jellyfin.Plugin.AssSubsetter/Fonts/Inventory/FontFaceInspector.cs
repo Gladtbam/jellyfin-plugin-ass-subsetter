@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using SkiaSharp;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;

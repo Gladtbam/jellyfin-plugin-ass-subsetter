@@ -1,12 +1,11 @@
-using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.Naming;
 using System.Reflection;
 using System.Text.Json;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Api;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Naming;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
-using Jellyfin.Plugin.AssSubsetter.Services;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Persistence;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -488,7 +487,7 @@ public sealed class FontManagementControllerTests
 
     private static async Task<long> SeedCurrentAnalysisAsync(InMemoryFontRepository repository, IReadOnlyList<long> candidateFileIds, IReadOnlyList<long>? inventoryFileIds = null)
     {
-        var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generationId = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         FontFileRecord[] files =
         [
             .. (inventoryFileIds ?? candidateFileIds).Select(fileId => new FontFileRecord

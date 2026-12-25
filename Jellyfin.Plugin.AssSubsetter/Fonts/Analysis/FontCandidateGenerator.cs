@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Text;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 
@@ -27,7 +26,6 @@ public static class FontCandidateGenerator
             AddDigestBucket(buckets, "H:" + face.FaceIndex.ToString(CultureInfo.InvariantCulture) + ':', face.FileHash, face.FaceId);
             AddDigestBucket(buckets, "S:", face.StrictFingerprint, face.FaceId);
             AddIdentityBuckets(buckets, face);
-            AddCoverageBucket(buckets, face);
         }
 
         long bucketPairCount = 0;
@@ -84,27 +82,6 @@ public static class FontCandidateGenerator
         {
             AddValueBucket(buckets, "N:", name, string.Empty, face.FaceId);
         }
-    }
-
-    private static void AddCoverageBucket(Dictionary<string, List<long>> buckets, FontFaceEvidence face)
-    {
-        var identity = face.Identity.FamilyName ?? face.Identity.PrimaryIdentity;
-        if (identity is null || face.UnicodeCoverage.Count == 0)
-        {
-            return;
-        }
-
-        var signature = new StringBuilder(identity.Length + (face.UnicodeCoverage.Count * 20));
-        signature.Append("C:").Append(identity).Append('|').Append(face.Technology).Append('|');
-        foreach (var range in face.UnicodeCoverage)
-        {
-            signature.Append(range.Start.ToString("X", CultureInfo.InvariantCulture))
-                .Append('-')
-                .Append(range.End.ToString("X", CultureInfo.InvariantCulture))
-                .Append(',');
-        }
-
-        AddBucket(buckets, signature.ToString(), face.FaceId);
     }
 
     private static void AddName(HashSet<string> names, string? value, string? subfamily)

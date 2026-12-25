@@ -1,5 +1,6 @@
 using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
+using Jellyfin.Plugin.AssSubsetter.Native;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Fixtures;
 
 namespace Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Inventory;
@@ -38,11 +39,11 @@ public sealed class FreeTypeTrickyFontsTests
     [Fact]
     public void IsTricky_ShouldReadFreeTypesFaceFlag()
     {
-        Assert.SkipUnless(FreeTypeFontVerifier.IsAvailable, "FreeType is not installed.");
+        Assert.SkipUnless(FreeTypeNative.IsAvailable, "FreeType is not installed.");
 
-        Assert.True(FreeTypeFontVerifier.IsTricky(Named("SHAREDFAMILY-DFKai-SB"), 0));
-        Assert.False(FreeTypeFontVerifier.IsTricky(Named("SHAREDFAMILY"), 0));
-        Assert.False(FreeTypeFontVerifier.IsTricky([], 0));
+        Assert.True(FreeTypeNative.IsTricky(Named("SHAREDFAMILY-DFKai-SB"), 0));
+        Assert.False(FreeTypeNative.IsTricky(Named("SHAREDFAMILY"), 0));
+        Assert.False(FreeTypeNative.IsTricky([], 0));
     }
 
     internal static byte[] Named(string family, Action<SortedDictionary<string, byte[]>>? modify = null)

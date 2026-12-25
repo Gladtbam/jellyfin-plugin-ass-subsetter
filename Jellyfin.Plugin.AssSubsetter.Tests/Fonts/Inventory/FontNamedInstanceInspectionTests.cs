@@ -1,4 +1,6 @@
+using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Runtime;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Fixtures;
 using static Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Fixtures.VariableFontFixture;
 

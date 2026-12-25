@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 
@@ -340,7 +341,7 @@ public sealed class FontDuplicateAnalyzer
                     or FontRelationshipKind.PostScriptNameConflict
                     or FontRelationshipKind.CrossNameConflict
                         ? Enum.GetValues<FontSemanticGroup>()
-                            .Where(group => !SameSemanticGroup(left, right, group))
+                            .Where(group => !FontRelationshipClassifier.SemanticGroupEqual(left, right, group))
                             .Select(group => group.ToString())
                             .ToArray()
                         : []
@@ -355,13 +356,6 @@ public sealed class FontDuplicateAnalyzer
             EvidenceVersion = CurrentEvidenceVersion,
             EvidenceJson = evidenceJson
         };
-    }
-
-    private static bool SameSemanticGroup(FontFaceEvidence left, FontFaceEvidence right, FontSemanticGroup group)
-    {
-        var leftHas = left.SemanticFingerprints.TryGetValue(group, out var leftHash);
-        var rightHas = right.SemanticFingerprints.TryGetValue(group, out var rightHash);
-        return leftHas == rightHas && (!leftHas || leftHash.Span.SequenceEqual(rightHash.Span));
     }
 
     private static FontFaceAnalysisRecord[] BuildFaceScores(

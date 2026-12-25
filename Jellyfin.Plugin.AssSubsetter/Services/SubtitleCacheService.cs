@@ -4,6 +4,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
 using Jellyfin.Plugin.AssSubsetter.Core;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Runtime;
 using Jellyfin.Plugin.AssSubsetter.Helpers;
 using Jellyfin.Plugin.AssSubsetter.Models;
 using Microsoft.Extensions.Hosting;

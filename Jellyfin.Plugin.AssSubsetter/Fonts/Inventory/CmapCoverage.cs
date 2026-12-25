@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 

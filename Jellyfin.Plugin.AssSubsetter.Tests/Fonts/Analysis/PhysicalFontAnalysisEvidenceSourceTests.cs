@@ -6,7 +6,9 @@ using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Runtime;
 using Jellyfin.Plugin.AssSubsetter.Models;
+using Jellyfin.Plugin.AssSubsetter.Native;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Fixtures;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Persistence;
 using Moq;
@@ -51,7 +53,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
         var texts = outlines.Select(path => path.ToSvgPathData()).ToArray();
         var hashes = outlines.Select(path =>
         {
-            PhysicalFontAnalysisEvidenceSource.AppendOutline(path, hash);
+            GlyphEvidenceReader.AppendOutline(path, hash);
             return Convert.ToHexString(hash.GetHashAndReset());
         }).ToArray();
 
@@ -100,14 +102,14 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     {
         var parts = PhysicalFontAnalysisEvidenceSource.DeepEvidenceKey.Split('|');
 
-        if (FreeTypeFontVerifier.IsAvailable)
+        if (FreeTypeNative.IsAvailable)
         {
-            Assert.Matches(@"^\d+\.\d+\.\d+$", FreeTypeFontVerifier.NativeVersion);
-            Assert.Contains(FreeTypeFontVerifier.NativeVersion, parts);
+            Assert.Matches(@"^\d+\.\d+\.\d+$", FreeTypeNative.NativeVersion);
+            Assert.Contains(FreeTypeNative.NativeVersion, parts);
         }
         else
         {
-            Assert.Null(FreeTypeFontVerifier.NativeVersion);
+            Assert.Null(FreeTypeNative.NativeVersion);
         }
 
         if (LibassFontVerifier.IsAvailable)
@@ -538,7 +540,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
         {
             var file = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create());
             var repository = new InMemoryFontRepository();
-            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
             await repository.WriteInventoryAsync(generation, [file with { GenerationId = generation }], TestContext.Current.CancellationToken);
 
             var deep = await new PhysicalFontAnalysisEvidenceSource(repository).LoadFilesAsync(generation, [file.Id], TestContext.Current.CancellationToken);
@@ -685,7 +687,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             var left = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create());
             var right = await WriteDataAsync(root, "right.ttf", GeneratedAnalysisFont.Create());
             var repository = new InMemoryFontRepository();
-            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
             await repository.WriteInventoryAsync(generation,
                 [left with { GenerationId = generation }, right with { GenerationId = generation }],
                 TestContext.Current.CancellationToken);
@@ -711,7 +713,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
         {
             var file = await WriteDataAsync(root, "font.ttf", GeneratedAnalysisFont.Create());
             var repository = new InMemoryFontRepository();
-            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
             await repository.WriteInventoryAsync(generation, [file with { GenerationId = generation }], TestContext.Current.CancellationToken);
             var source = new PhysicalFontAnalysisEvidenceSource(repository);
             IFontAnalysisEvidenceSource analysisSource = source;
@@ -784,12 +786,12 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
                 reads++;
                 return await File.ReadAllBytesAsync(path, token);
             });
-            var firstGeneration = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var firstGeneration = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
             await repository.WriteInventoryAsync(firstGeneration, [file with { GenerationId = firstGeneration }], TestContext.Current.CancellationToken);
             var first = await source.LoadFilesAsync(firstGeneration, [file.Id], TestContext.Current.CancellationToken);
             Assert.True(first.Faces[0].IsDeepEvidenceComplete);
 
-            var secondGeneration = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var secondGeneration = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
             var reboundFace = file.Faces[0] with
             {
                 Id = 3,
@@ -1055,7 +1057,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
                 reads++;
                 return await File.ReadAllBytesAsync(path, token);
             });
-            var firstGeneration = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var firstGeneration = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
             await repository.WriteInventoryAsync(firstGeneration, [file with { GenerationId = firstGeneration }], TestContext.Current.CancellationToken);
             await source.LoadFilesAsync(firstGeneration, [file.Id], TestContext.Current.CancellationToken);
 
@@ -1063,7 +1065,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             changed[16] ^= 1;
             await File.WriteAllBytesAsync(file.Path, changed, TestContext.Current.CancellationToken);
             File.SetLastWriteTimeUtc(file.Path, file.ModifiedUtc.UtcDateTime);
-            var secondGeneration = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var secondGeneration = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
             var changedRecord = file with
             {
                 Id = 3,
@@ -1099,7 +1101,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             corrupted[16] ^= 1;
             var left = await WriteDataAsync(root, "left.ttf", corrupted);
             var right = await WriteDataAsync(root, "right.ttf", GeneratedAnalysisFont.Create());
-            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
             var modified = left.ModifiedUtc;
             await repository.WriteInventoryAsync(generation,
                 [left with { GenerationId = generation, DirectoryPolicy = FontDirectoryPolicy.Custom | FontDirectoryPolicy.Protected }, right with { GenerationId = generation, DirectoryPolicy = FontDirectoryPolicy.Custom, ModifiedUtc = modified }], TestContext.Current.CancellationToken);
@@ -1175,7 +1177,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             await repository.InitializeAsync(token);
             var preferred = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create());
             var newer = await WriteDataAsync(root, "right.ttf", GeneratedAnalysisFont.Create());
-            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], token);
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
             await repository.WriteInventoryAsync(generation,
             [
                 preferred with { GenerationId = generation, DirectoryPolicy = FontDirectoryPolicy.Custom | FontDirectoryPolicy.Preferred },
@@ -1235,7 +1237,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
 
             var file = await WriteDataAsync(root, "left.ttf", data);
             var repository = new InMemoryFontRepository();
-            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
             await repository.WriteInventoryAsync(generation, [file with { GenerationId = generation }], TestContext.Current.CancellationToken);
             await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, TestContext.Current.CancellationToken);
 
@@ -1287,7 +1289,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             var left = await WriteDataAsync(root, "left.ttf", GeneratedAnalysisFont.Create());
             var right = await WriteDataAsync(root, "right.ttf", GeneratedAnalysisFont.Create(modify: tables => BinaryPrimitives.WriteUInt16BigEndian(tables[table].AsSpan(offset), value)));
             var repository = new InMemoryFontRepository();
-            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
             await repository.WriteInventoryAsync(generation, [left with { GenerationId = generation }, right with { GenerationId = generation }], TestContext.Current.CancellationToken);
             await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, TestContext.Current.CancellationToken);
             var deep = await SourceWithPassingExternalNativeChecks(repository).LoadFilesAsync(generation, [1, 2], TestContext.Current.CancellationToken);
@@ -1376,7 +1378,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             var left = await WriteDataAsync(root, "left.ttf", original);
             var right = await WriteDataAsync(root, "right.ttf", changed);
             var repository = new InMemoryFontRepository();
-            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
             await repository.WriteInventoryAsync(generation, [left with { GenerationId = generation }, right with { GenerationId = generation }], TestContext.Current.CancellationToken);
             await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, SummaryJson = "{\"faceScores\":[]}" }, TestContext.Current.CancellationToken);
             var deep = await SourceWithPassingExternalNativeChecks(repository).LoadFilesAsync(generation, [1, 2], TestContext.Current.CancellationToken);
@@ -1407,7 +1409,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
         try
         {
             var repository = new InMemoryFontRepository();
-            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
             var left = await WriteFileAsync(root, "left.ttf", true, replacementGlyph);
             var right = await WriteFileAsync(root, "right.ttf", false, 2);
             await repository.WriteInventoryAsync(generation, [left with { GenerationId = generation }, right with { GenerationId = generation }], TestContext.Current.CancellationToken);
@@ -1455,7 +1457,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
             var pair = await WriteDataAsync(root, "left.ttc", collection);
             var single = await WriteDataAsync(root, "right.ttf", alone);
             var repository = new InMemoryFontRepository();
-            var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], token);
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
             await repository.WriteInventoryAsync(generation, [pair with { GenerationId = generation }, single with { GenerationId = generation }], token);
 
             var deep = await SourceWithPassingExternalNativeChecks(repository).LoadFilesAsync(generation, [pair.Id, single.Id], token);
@@ -1487,7 +1489,7 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     private static async Task<FontDeepAnalysisEvidence> CompleteCacheFixtureAsync(FontFileRecord file)
     {
         var repository = new InMemoryFontRepository();
-        var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
+        var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], TestContext.Current.CancellationToken);
         await repository.WriteInventoryAsync(generation, [file with { GenerationId = generation }], TestContext.Current.CancellationToken);
         var deep = await new PhysicalFontAnalysisEvidenceSource(repository).LoadFilesAsync(generation, [file.Id], TestContext.Current.CancellationToken);
         // Emulate durable complete evidence whose verification can be independently inconsistent.

@@ -1,7 +1,7 @@
 using System.Globalization;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
-using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.Naming;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Naming;
 
 namespace Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Maintenance;
 

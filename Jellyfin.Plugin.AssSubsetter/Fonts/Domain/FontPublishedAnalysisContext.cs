@@ -1,5 +1,3 @@
-using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
-
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 
 /// <summary>Immutable FontPublishedAnalysisContext data for current rename candidates.</summary>

@@ -6,13 +6,13 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
+using Jellyfin.Plugin.AssSubsetter.Core.Script;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Runtime;
 using Jellyfin.Plugin.AssSubsetter.Models;
 using Jellyfin.Plugin.AssSubsetter.Native;
-using Jellyfin.Plugin.AssSubsetter.Services;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.AssSubsetter.Core;
@@ -108,7 +108,7 @@ public class AssProcessor
             await using (writer.ConfigureAwait(false))
             {
                 await writer.WriteAsync(artifact.AssContent.AsMemory(), cancellationToken).ConfigureAwait(false);
-                await AppendEncodedFontsAsync(writer, artifact.Fonts, cancellationToken).ConfigureAwait(false);
+                await AssFontSection.AppendAsync(writer, artifact.Fonts, cancellationToken).ConfigureAwait(false);
             }
 
             if (_logger.IsEnabled(LogLevel.Information))
@@ -180,169 +180,38 @@ public class AssProcessor
                 return new SubsetArtifact(originalContent, []);
             }
 
-            var fontNameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var fontPrefixMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-
             // Variants of one family are taken together, so prefixes and attachments follow the family order.
             FontRequest[] requests = [.. usedChars.GroupBy(pair => pair.Key.FontName, StringComparer.OrdinalIgnoreCase).SelectMany(group => group).Select(pair => new FontRequest(pair.Key, pair.Value))];
             var acquisition = await _acquireFonts(requests, withFallback, cancellationToken).ConfigureAwait(false);
             await using var acquisitionScope = acquisition.ConfigureAwait(false);
-            // FreeType runs the hinting programs of the "tricky" fonts, which assemble their glyphs, even when libass
-            // asks for no hinting, and it knows most of them by a name in their family name. The new family name keeps
-            // that name after the random prefix, so the subset is still recognised.
-            var trickNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            for (var index = 0; index < requests.Length; index++)
-            {
-                foreach (var part in acquisition.Selections[index]?.Parts ?? [])
-                {
-                    if (FreeTypeTrickyFonts.Match(part.Face) is { } trick && FreeTypeTrickyFonts.CanFollowFamilyName(trick))
-                    {
-                        trickNames.TryAdd(requests[index].Descriptor.FontName, trick);
-                    }
-                }
-            }
-
-            // Text the script names no font for cannot be pointed at a new family name, so its subset keeps the old one.
-            if (requests.Any(request => string.Equals(request.Descriptor.FontName, AssScriptReader.UnnamedFamily, StringComparison.OrdinalIgnoreCase))
-                && AssDocumentParser.DrawsUnnamedFont(originalContent, cancellationToken))
-            {
-                fontPrefixMap[AssScriptReader.UnnamedFamily] = AssScriptReader.UnnamedFamily;
-            }
-
-            var units = new List<SubsetUnit>();
-            for (var index = 0; index < requests.Length; index++)
-            {
-                var descriptor = requests[index].Descriptor;
-                var fontName = descriptor.FontName;
-                if (!fontPrefixMap.TryGetValue(fontName, out var newPrefix))
-                {
-                    newPrefix = trickNames.TryGetValue(fontName, out var trickName) ? _generateFontPrefix() + "-" + trickName : _generateFontPrefix();
-                    fontPrefixMap[fontName] = newPrefix;
-                }
-
-                if (acquisition.Selections[index] is not { } selection)
-                {
-                    _logger.LogWarning("[AssSubsetter] Could not find physical font file for '{FontName}' (Variant requested: {Desc}). Skipping.", fontName, descriptor);
-                    continue;
-                }
-
-                // Supplementary Faces join the primary under its new family name, where libass looks for the glyphs the
-                // primary lacks.
-                var weight = descriptor.Weight;
-                foreach (var part in selection.Parts)
-                {
-                    units.Add(new SubsetUnit(units.Count, fontName, newPrefix, FontAcquisition.PathKey(part.Face.Path), part.Face.FaceIndex, weight, part.Face.Instance, part.Characters, FreeTypeTrickyFonts.Match(part.Face) is not null));
-                }
-            }
-
-            // A request is checked against the cache identity as soon as every file it uses has been read, before
-            // the work of subsetting them.
-            var pendingChecks = Enumerable.Range(0, requests.Length).ToList();
-            var readPaths = new HashSet<string>(FontPathComparison.Comparer);
-            void CheckReadRequests()
-            {
-                if (_dependencyObserver is null)
-                {
-                    return;
-                }
-
-                foreach (var index in pendingChecks.ToArray())
-                {
-                    var selection = acquisition.Selections[index];
-                    if (selection is null || selection.Parts.All(part => readPaths.Contains(FontAcquisition.PathKey(part.Face.Path))))
-                    {
-                        _dependencyObserver.ObserveRequest(requests[index], selection);
-                        pendingChecks.Remove(index);
-                    }
-                }
-            }
-
-            CheckReadRequests();
+            var units = PlanSubsets(requests, acquisition, originalContent, cancellationToken);
+            var reads = new ReadRequests(_dependencyObserver, requests, acquisition);
+            reads.CheckComplete();
 
             // Fallback files are read first and kept: their subsets wait for the characters a failed subset leaves
             // undrawn. A file that a request uses as well is not read again below, because its lease is gone.
-            var fallbackFiles = await ReadFallbackFilesAsync(acquisition, readPaths, cancellationToken).ConfigureAwait(false);
-            CheckReadRequests();
+            var fallbackFiles = await ReadFallbackFilesAsync(acquisition, reads, cancellationToken).ConfigureAwait(false);
             if (withFallback)
             {
                 _dependencyObserver?.ObserveFallback(acquisition.Fallback);
             }
 
-            var unembedded = new SortedSet<uint>();
-
             // Each file is read once, however many requests and Faces use it, and released as soon as it is read.
+            var unembedded = new SortedSet<uint>();
             var keepKerning = AssScriptReader.ReadKerning(originalContent);
-            var subsets = new List<(int Order, string FontName, string Prefix, byte[] Data)>();
+            var subsets = new List<Subset>();
             foreach (var file in units.GroupBy(unit => unit.Path, FontPathComparison.Comparer).OrderBy(file => file.Key, FontPathComparison.Comparer))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var fontData = fallbackFiles.TryGetValue(file.Key, out var fallbackData) ? fallbackData : await File.ReadAllBytesAsync(file.Key, cancellationToken).ConfigureAwait(false);
                 await acquisition.ReleaseAsync(file.Key).ConfigureAwait(false);
-                _dependencyObserver?.ObserveFile(file.Key, fontData);
-                readPaths.Add(file.Key);
-                CheckReadRequests();
+                reads.Observe(file.Key, fontData);
 
                 // The file's own bytes are what the dependencies record; a Mac font suitcase is subset from its sfnt resources.
-                fontData = MacFontSuitcase.Standardize(fontData);
-
-                // Every request of a static Face, and the requests that pin a variable Face to the same instance, share
-                // one subset of the union of their characters.
-                var instances = new Dictionary<(int FaceIndex, int Weight), IReadOnlyList<KeyValuePair<uint, float>>>();
-                IReadOnlyList<KeyValuePair<uint, float>> InstanceOf(SubsetUnit unit)
-                {
-                    // Lookup chose this instance by name or style, so every axis goes where the instance puts it.
-                    if (unit.Instance is { } instance)
-                    {
-                        return [.. instance.Coordinates.Select(location => new KeyValuePair<uint, float>(location.Tag, location.Value))];
-                    }
-
-                    // A Face published before its instances were recorded is pinned by the requested weight alone.
-                    if (!instances.TryGetValue((unit.FaceIndex, unit.Weight), out var locations))
-                    {
-                        locations = HarfBuzzSubsetNative.ResolveAxisLocations(fontData, (uint)unit.FaceIndex, unit.Weight);
-                        instances.Add((unit.FaceIndex, unit.Weight), locations);
-                    }
-
-                    return locations;
-                }
-
-                // Instances that share coordinates draw the same outlines but can still declare different styles.
-                static string StyleOf(SubsetUnit unit)
-                    => unit.Instance is { } instance ? string.Create(CultureInfo.InvariantCulture, $"{instance.Weight}/{instance.Width}/{instance.IsItalic}") : string.Empty;
-
-                foreach (var group in file.GroupBy(unit => (unit.Prefix, unit.FaceIndex, Instance: string.Join(',', InstanceOf(unit).Select(location => string.Create(CultureInfo.InvariantCulture, $"{location.Key}={location.Value}"))), Style: StyleOf(unit))))
-                {
-                    var first = group.First();
-                    uint[] characters = [.. group.SelectMany(unit => unit.Characters).Distinct().Order()];
-                    if (_logger.IsEnabled(LogLevel.Debug))
-                    {
-                        _logger.LogDebug("[AssSubsetter] Subsetting font '{FontName}' from {Path} (Face {FaceIndex}) ({Count} characters)...", first.FontName, file.Key, first.FaceIndex, characters.Length);
-                    }
-
-                    var options = new HarfBuzzSubsetOptions(InstanceOf(first), keepKerning)
-                    {
-                        InstanceStyle = first.Instance is { } instance ? new HarfBuzzInstanceStyle(instance.Weight, instance.Width, instance.IsItalic) : null,
-
-                        // Where FreeType is installed it also knows the tricky fonts by their hinting tables' checksums.
-                        KeepHinting = group.Any(unit => unit.Tricky) || FreeTypeFontVerifier.IsTricky(fontData, first.FaceIndex)
-                    };
-                    var subsetData = HarfBuzzSubsetNative.SubsetFont(fontData, (uint)first.FaceIndex, characters, options, _logger);
-                    if (subsetData == null || subsetData.Length == 0)
-                    {
-                        unembedded.UnionWith(characters);
-                        continue;
-                    }
-
-                    var rewrittenData = FontNameRewriter.RenameFontFamily(subsetData, first.Prefix, TypographicFamily(fontData, first.FaceIndex, first.Prefix));
-                    if (rewrittenData is null)
-                    {
-                        unembedded.UnionWith(characters);
-                    }
-
-                    subsets.Add((group.Min(unit => unit.Order), first.FontName, first.Prefix, rewrittenData ?? subsetData));
-                }
+                SubsetFile(file, MacFontSuitcase.Standardize(fontData), keepKerning, subsets, unembedded);
             }
 
+            var fontNameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var attachments = new List<SubsetFontAttachment>(subsets.Count);
             foreach (var subset in subsets.OrderBy(subset => subset.Order))
             {
@@ -375,97 +244,122 @@ public class AssProcessor
         }
     }
 
-    private static async Task AppendEncodedFontsAsync(TextWriter writer, IReadOnlyList<SubsetFontAttachment> fonts, CancellationToken cancellationToken)
+    // Lists the Faces each request draws from, and gives every family its new name.
+    private List<SubsetUnit> PlanSubsets(FontRequest[] requests, FontAcquisition acquisition, string content, CancellationToken cancellationToken)
     {
-        if (fonts.Count == 0)
+        // FreeType runs the hinting programs of the "tricky" fonts, which assemble their glyphs, even when libass
+        // asks for no hinting, and it knows most of them by a name in their family name. The new family name keeps
+        // that name after the random prefix, so the subset is still recognised.
+        var trickNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        for (var index = 0; index < requests.Length; index++)
         {
-            return;
-        }
-
-        await writer.WriteLineAsync().ConfigureAwait(false);
-        await writer.WriteLineAsync("[Fonts]").ConfigureAwait(false);
-
-        foreach (var font in fonts)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            await writer.WriteLineAsync($"fontname: {font.FileName}").ConfigureAwait(false);
-            await WriteEncodedFontAsync(writer, font.Data, cancellationToken).ConfigureAwait(false);
-            await writer.WriteLineAsync().ConfigureAwait(false);
-        }
-    }
-
-    /// <summary>
-    ///     Writes font binary data in the ASS [Fonts] encoding: every 3 bytes become 4 characters of 6 bits plus 33, a
-    ///     final 1 or 2 bytes become 2 or 3 characters, and each line holds 80 characters, the encoding of 60 bytes.
-    /// </summary>
-    /// <remarks>
-    ///     Encodes straight into a reused buffer of whole lines instead of building a string per line, so a multi-megabyte
-    ///     font costs a few writes and no per-line allocations.
-    /// </remarks>
-    /// <param name="writer">Receives the encoded lines, each ended with its <see cref="TextWriter.NewLine" />.</param>
-    /// <param name="fileData">The font file.</param>
-    /// <param name="cancellationToken">Cancels the writes.</param>
-    /// <returns>A task that completes when every line is written.</returns>
-    internal static async Task WriteEncodedFontAsync(TextWriter writer, ReadOnlyMemory<byte> fileData, CancellationToken cancellationToken)
-    {
-        // A line holds 80 characters, the encoding of 60 bytes, as Aegisub writes them.
-        const int EncodedFontLineBytes = 60;
-
-        // Each write covers whole lines, so EncodeFontLines never has to continue a line across writes.
-        const int LinesPerWrite = 512;
-        const int BytesPerWrite = LinesPerWrite * EncodedFontLineBytes;
-        const int LineChars = EncodedFontLineBytes / 3 * 4;
-        var newLine = writer.NewLine;
-        var buffer = System.Buffers.ArrayPool<char>.Shared.Rent(LinesPerWrite * (LineChars + newLine.Length));
-        try
-        {
-            for (var offset = 0; offset < fileData.Length; offset += BytesPerWrite)
+            foreach (var part in acquisition.Selections[index]?.Parts ?? [])
             {
-                var block = fileData.Slice(offset, Math.Min(BytesPerWrite, fileData.Length - offset));
-                var length = EncodeFontLines(block.Span, buffer, newLine);
-                await writer.WriteAsync(buffer.AsMemory(0, length), cancellationToken).ConfigureAwait(false);
-            }
-        }
-        finally
-        {
-            System.Buffers.ArrayPool<char>.Shared.Return(buffer);
-        }
-    }
-
-    // Only the font's last line can end with a short group, because every other line is a whole number of groups.
-    private static int EncodeFontLines(ReadOnlySpan<byte> source, Span<char> destination, string newLine)
-    {
-        const int EncodedFontLineBytes = 60;
-        var written = 0;
-        while (!source.IsEmpty)
-        {
-            var line = source[..Math.Min(EncodedFontLineBytes, source.Length)];
-            source = source[line.Length..];
-            for (var index = 0; index < line.Length; index += 3)
-            {
-                var remaining = line.Length - index;
-                var value = (line[index] << 16) | (remaining > 1 ? line[index + 1] << 8 : 0) | (remaining > 2 ? line[index + 2] : 0);
-                destination[written++] = (char)(((value >> 18) & 0x3F) + 33);
-                destination[written++] = (char)(((value >> 12) & 0x3F) + 33);
-                if (remaining > 1)
+                if (FreeTypeTrickyFonts.Match(part.Face) is { } trick && FreeTypeTrickyFonts.CanFollowFamilyName(trick))
                 {
-                    destination[written++] = (char)(((value >> 6) & 0x3F) + 33);
-                }
-
-                if (remaining > 2)
-                {
-                    destination[written++] = (char)((value & 0x3F) + 33);
+                    trickNames.TryAdd(requests[index].Descriptor.FontName, trick);
                 }
             }
-
-            newLine.CopyTo(destination[written..]);
-            written += newLine.Length;
         }
 
-        return written;
+        // Text the script names no font for cannot be pointed at a new family name, so its subset keeps the old one.
+        var prefixes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (requests.Any(request => string.Equals(request.Descriptor.FontName, AssScriptReader.UnnamedFamily, StringComparison.OrdinalIgnoreCase))
+            && AssDocumentParser.DrawsUnnamedFont(content, cancellationToken))
+        {
+            prefixes[AssScriptReader.UnnamedFamily] = AssScriptReader.UnnamedFamily;
+        }
+
+        var units = new List<SubsetUnit>();
+        for (var index = 0; index < requests.Length; index++)
+        {
+            var descriptor = requests[index].Descriptor;
+            var fontName = descriptor.FontName;
+            if (!prefixes.TryGetValue(fontName, out var prefix))
+            {
+                prefix = trickNames.TryGetValue(fontName, out var trickName) ? _generateFontPrefix() + "-" + trickName : _generateFontPrefix();
+                prefixes[fontName] = prefix;
+            }
+
+            if (acquisition.Selections[index] is not { } selection)
+            {
+                _logger.LogWarning("[AssSubsetter] Could not find physical font file for '{FontName}' (Variant requested: {Desc}). Skipping.", fontName, descriptor);
+                continue;
+            }
+
+            // Supplementary Faces join the primary under its new family name, where libass looks for the glyphs the
+            // primary lacks.
+            foreach (var part in selection.Parts)
+            {
+                units.Add(new SubsetUnit(units.Count, fontName, prefix, FontAcquisition.PathKey(part.Face.Path), part.Face.FaceIndex, descriptor.Weight, part.Face.Instance, part.Characters, FreeTypeTrickyFonts.Match(part.Face) is not null));
+            }
+        }
+
+        return units;
     }
 
-    private async Task<Dictionary<string, byte[]>> ReadFallbackFilesAsync(FontAcquisition acquisition, HashSet<string> readPaths, CancellationToken cancellationToken)
+    // Subsets every Face the units draw from one file, and collects the characters that could not be embedded.
+    private void SubsetFile(IGrouping<string, SubsetUnit> file, byte[] fontData, bool keepKerning, List<Subset> subsets, SortedSet<uint> unembedded)
+    {
+        // Every request of a static Face, and the requests that pin a variable Face to the same instance, share
+        // one subset of the union of their characters.
+        var instances = new Dictionary<(int FaceIndex, int Weight), IReadOnlyList<KeyValuePair<uint, float>>>();
+        foreach (var group in file.GroupBy(unit => (unit.Prefix, unit.FaceIndex, Instance: string.Join(',', InstanceOf(unit).Select(location => string.Create(CultureInfo.InvariantCulture, $"{location.Key}={location.Value}"))), Style: StyleOf(unit))))
+        {
+            var first = group.First();
+            uint[] characters = [.. group.SelectMany(unit => unit.Characters).Distinct().Order()];
+            if (_logger.IsEnabled(LogLevel.Debug))
+            {
+                _logger.LogDebug("[AssSubsetter] Subsetting font '{FontName}' from {Path} (Face {FaceIndex}) ({Count} characters)...", first.FontName, file.Key, first.FaceIndex, characters.Length);
+            }
+
+            var options = new HarfBuzzSubsetOptions(InstanceOf(first), keepKerning)
+            {
+                InstanceStyle = first.Instance is { } instance ? new HarfBuzzInstanceStyle(instance.Weight, instance.Width, instance.IsItalic) : null,
+
+                // Where FreeType is installed it also knows the tricky fonts by their hinting tables' checksums.
+                KeepHinting = group.Any(unit => unit.Tricky) || FreeTypeNative.IsTricky(fontData, first.FaceIndex)
+            };
+            var subsetData = HarfBuzzSubsetNative.SubsetFont(fontData, (uint)first.FaceIndex, characters, options, _logger);
+            if (subsetData == null || subsetData.Length == 0)
+            {
+                unembedded.UnionWith(characters);
+                continue;
+            }
+
+            var rewrittenData = FontNameRewriter.RenameFontFamily(subsetData, first.Prefix, TypographicFamily(fontData, first.FaceIndex, first.Prefix));
+            if (rewrittenData is null)
+            {
+                unembedded.UnionWith(characters);
+            }
+
+            subsets.Add(new Subset(group.Min(unit => unit.Order), first.FontName, first.Prefix, rewrittenData ?? subsetData));
+        }
+
+        IReadOnlyList<KeyValuePair<uint, float>> InstanceOf(SubsetUnit unit)
+        {
+            // Lookup chose this instance by name or style, so every axis goes where the instance puts it.
+            if (unit.Instance is { } instance)
+            {
+                return [.. instance.Coordinates.Select(location => new KeyValuePair<uint, float>(location.Tag, location.Value))];
+            }
+
+            // A Face published before its instances were recorded is pinned by the requested weight alone.
+            if (!instances.TryGetValue((unit.FaceIndex, unit.Weight), out var locations))
+            {
+                locations = HarfBuzzSubsetNative.ResolveAxisLocations(fontData, (uint)unit.FaceIndex, unit.Weight);
+                instances.Add((unit.FaceIndex, unit.Weight), locations);
+            }
+
+            return locations;
+        }
+
+        // Instances that share coordinates draw the same outlines but can still declare different styles.
+        static string StyleOf(SubsetUnit unit)
+            => unit.Instance is { } instance ? string.Create(CultureInfo.InvariantCulture, $"{instance.Weight}/{instance.Width}/{instance.IsItalic}") : string.Empty;
+    }
+
+    private static async Task<Dictionary<string, byte[]>> ReadFallbackFilesAsync(FontAcquisition acquisition, ReadRequests reads, CancellationToken cancellationToken)
     {
         var files = new Dictionary<string, byte[]>(FontPathComparison.Comparer);
         foreach (var path in acquisition.Fallback.Parts
@@ -476,8 +370,7 @@ public class AssProcessor
             cancellationToken.ThrowIfCancellationRequested();
             var data = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
             await acquisition.ReleaseAsync(path).ConfigureAwait(false);
-            _dependencyObserver?.ObserveFile(path, data);
-            readPaths.Add(path);
+            reads.Observe(path, data);
             files.Add(path, data);
         }
 
@@ -564,4 +457,42 @@ public class AssProcessor
 
     /// <summary>One Face a request draws characters from, under the new family name of the request's font.</summary>
     private sealed record SubsetUnit(int Order, string FontName, string Prefix, string Path, int FaceIndex, int Weight, FontNamedInstance? Instance, IReadOnlyList<uint> Characters, bool Tricky);
+
+    /// <summary>The embedded copy of one Face, in the order of the requests that use it.</summary>
+    private sealed record Subset(int Order, string FontName, string Prefix, byte[] Data);
+
+    /// <summary>
+    ///     Reports the files a conversion reads. A request is checked against the cache identity as soon as every file it
+    ///     uses has been read, before the work of subsetting them.
+    /// </summary>
+    private sealed class ReadRequests(IFontDependencyObserver? observer, FontRequest[] requests, FontAcquisition acquisition)
+    {
+        private readonly List<int> _pending = [.. Enumerable.Range(0, requests.Length)];
+        private readonly HashSet<string> _paths = new(FontPathComparison.Comparer);
+
+        public void Observe(string path, byte[] data)
+        {
+            observer?.ObserveFile(path, data);
+            _paths.Add(path);
+            CheckComplete();
+        }
+
+        public void CheckComplete()
+        {
+            if (observer is null)
+            {
+                return;
+            }
+
+            foreach (var index in _pending.ToArray())
+            {
+                var selection = acquisition.Selections[index];
+                if (selection is null || selection.Parts.All(part => _paths.Contains(FontAcquisition.PathKey(part.Face.Path))))
+                {
+                    observer.ObserveRequest(requests[index], selection);
+                    _pending.Remove(index);
+                }
+            }
+        }
+    }
 }

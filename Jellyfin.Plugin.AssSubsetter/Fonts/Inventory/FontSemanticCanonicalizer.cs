@@ -9,10 +9,9 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 /// <summary>Separates verified field semantics without changing strict byte evidence.</summary>
 internal static class FontSemanticCanonicalizer
 {
-    internal static IReadOnlyList<KeyValuePair<FontSemanticGroup, OpenTypeTable>> Build(OpenTypeFace face, out bool complete)
+    internal static IReadOnlyList<KeyValuePair<FontSemanticGroup, OpenTypeTable>> Build(OpenTypeFace face, InspectedFontFace inspected, out bool complete)
     {
         var result = new List<KeyValuePair<FontSemanticGroup, OpenTypeTable>>();
-        var inspected = FontFaceInspector.Inspect(face);
         var canonicalGlyphs = FontGlyphCanonicalizer.TryBuild(face, out var outlines, out var instructions);
         complete = inspected.IsClassifiable && inspected.IsMappingComplete
             && (canonicalGlyphs || !face.Tables.ContainsKey(OpenTypeTag.FromString("glyf")));

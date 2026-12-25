@@ -1,6 +1,7 @@
 using Jellyfin.Plugin.AssSubsetter.Configuration;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Scanning;
 using Jellyfin.Plugin.AssSubsetter.ScheduledTasks;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Persistence;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -104,7 +105,7 @@ public sealed class FontTaskMutualExclusionTests
         public static async Task<Fixture> CreateAsync(string activeOperation)
         {
             var fixture = new Fixture();
-            var generation = await fixture.Repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+            var generation = await fixture.Repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
             await fixture.Repository.WriteInventoryAsync(generation, [new FontFileRecord
             {
                 Id = 1, GenerationId = generation, Path = "font.ttf", NormalizedPath = "FONT.TTF",
@@ -146,7 +147,7 @@ public sealed class FontTaskMutualExclusionTests
             fixture.Executor = new FontMaintenanceTaskExecutor(
                 fixture.Repository, new FontOperationRequestStore(fixture.Repository, TimeProvider.System), TimeProvider.System,
                 normalizer,
-                async (_, _, _) => { await fixture.BlockAsync(); return new Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontInventoryScanResult(generation, true, Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, []); },
+                async (_, _, _) => { await fixture.BlockAsync(); return new FontInventoryScanResult(generation, true, FontAnalysisInputSnapshot.Empty, []); },
                 (_, _, _) => Task.FromResult(analysis),
                 async (request, _, _) => { await fixture.BlockAsync(); return Batch(request); },
                 async (request, _) => { await fixture.BlockAsync(); return Batch(request); },

@@ -29,11 +29,17 @@ public static class FontFingerprintBuilder
     /// <summary>Builds strict and semantic digests for one validated Face.</summary>
     /// <param name="face">The validated Face table directory.</param>
     /// <returns>The canonical Face fingerprints.</returns>
-    public static FontFaceFingerprints BuildFace(OpenTypeFace face)
+    public static FontFaceFingerprints BuildFace(OpenTypeFace face) => BuildFace(face, FontFaceInspector.Inspect(face));
+
+    /// <summary>Builds strict and semantic digests for one validated Face that was already inspected.</summary>
+    /// <param name="face">The validated Face table directory.</param>
+    /// <param name="inspected">Its inspection.</param>
+    /// <returns>The canonical Face fingerprints.</returns>
+    internal static FontFaceFingerprints BuildFace(OpenTypeFace face, InspectedFontFace inspected)
     {
         var strict = BuildStrictFingerprint(face);
         var semantic = new Dictionary<FontSemanticGroup, ReadOnlyMemory<byte>>();
-        var semanticTables = FontSemanticCanonicalizer.Build(face, out var complete);
+        var semanticTables = FontSemanticCanonicalizer.Build(face, inspected, out var complete);
         foreach (var group in semanticTables.GroupBy(table => table.Key))
         {
             semantic.Add(group.Key, HashTables(group.Select(table => table.Value).OrderBy(table => table.Tag)));

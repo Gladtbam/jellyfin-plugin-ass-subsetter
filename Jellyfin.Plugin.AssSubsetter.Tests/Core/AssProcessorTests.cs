@@ -7,9 +7,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
 using Jellyfin.Plugin.AssSubsetter.Core;
+using Jellyfin.Plugin.AssSubsetter.Core.Script;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Runtime;
 using Jellyfin.Plugin.AssSubsetter.Models;
-using Jellyfin.Plugin.AssSubsetter.Tests.Services;
+using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Runtime;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -233,7 +235,7 @@ public sealed class AssProcessorTests : IDisposable
         await File.WriteAllTextAsync(inputAss, OneFontDocument, token);
         var modified = File.GetLastWriteTimeUtc(inputAss);
         // Computing the subtitle's cache identity parses it first; that parse is the one the artifact must match.
-        Assert.Single(new Jellyfin.Plugin.AssSubsetter.Services.SubtitleFontRequestCache().Get(inputAss));
+        Assert.Single(new SubtitleFontRequestCache().Get(inputAss));
 
         // Same length, different characters: only a fresh parse can see the change.
         await File.WriteAllTextAsync(inputAss, OneFontDocument.Replace("Hello", "World", StringComparison.Ordinal), token);

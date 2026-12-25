@@ -3,7 +3,7 @@ using System.Text.Json;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
-using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Persistence;
+using Jellyfin.Plugin.AssSubsetter.ScheduledTasks;
 
 namespace Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Analysis;
 

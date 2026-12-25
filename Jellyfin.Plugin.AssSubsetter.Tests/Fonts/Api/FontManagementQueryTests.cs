@@ -1,7 +1,7 @@
-using Jellyfin.Plugin.AssSubsetter.Fonts.Api;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Api;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
-using Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Persistence;
 
 namespace Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Api;
@@ -36,7 +36,7 @@ public sealed class FontManagementQueryTests
     public async Task GetReportsAsync_ShouldExposeExplainableReportOnlyPairAndEveryScoreComponent()
     {
         var repository = new InMemoryFontRepository();
-        var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await repository.WriteInventoryAsync(generation, [File(1, generation, "/custom/collection.ttc", FontFileHealth.Healthy, Face(10, "TrueType"), Face(11, "TrueType")), File(2, generation, "/custom/single.ttf", FontFileHealth.Healthy, Face(20, "TrueType"))], CancellationToken.None);
 
         var batch = await repository.PublishAnalysisAsync(new AnalysisBatch
@@ -67,7 +67,7 @@ public sealed class FontManagementQueryTests
     public async Task GetReportsAsync_ShouldExplainBothSidesOfANameConflictAndIncompleteEvidence()
     {
         var repository = new InMemoryFontRepository();
-        var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         var bold = Face(10, "TrueType") with
         {
             FamilyName = "Agency FB",
@@ -125,7 +125,7 @@ public sealed class FontManagementQueryTests
     public async Task GetOverviewAsync_ShouldNotAdvertiseEligibilityFromASupersededGeneration()
     {
         var repository = new InMemoryFontRepository();
-        var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generationId = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
 
         await repository.PublishAnalysisAsync(new AnalysisBatch
         {
@@ -137,7 +137,7 @@ public sealed class FontManagementQueryTests
             Groups = [new DuplicateGroupRecord { RetainedFaceId = 10, EvidenceJson = "{}", Members = [Member(1, 10, DuplicateGroupMemberDecision.QuarantineCandidate)] }]
         }, CancellationToken.None);
 
-        var currentGeneration = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var currentGeneration = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = currentGeneration, Status = AnalysisBatchStatus.Complete, SummaryJson = "{}" }, CancellationToken.None);
         var result = await new FontManagementQuery(repository).GetOverviewAsync(CancellationToken.None);
 
@@ -160,7 +160,7 @@ public sealed class FontManagementQueryTests
     public async Task GetReportsAsync_ShouldPreserveRelationshipActionBoundariesWhenAFaceIsACandidateElsewhere(FontRelationshipKind relationship, FontReportAction action)
     {
         var repository = new InMemoryFontRepository();
-        var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generationId = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
 
         var batch = await repository.PublishAnalysisAsync(new AnalysisBatch
         {
@@ -182,7 +182,7 @@ public sealed class FontManagementQueryTests
     public async Task GetOverviewAsync_ShouldExposeHealthGenerationEligibilityReclaimableBytesAndPhaseTimings()
     {
         var repository = new InMemoryFontRepository();
-        var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generationId = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await repository.WriteInventoryAsync(generationId, [File(1, generationId, "/custom/a.ttf", FontFileHealth.Healthy, Face(10, "TrueType"))], CancellationToken.None);
 
         await repository.PublishAnalysisAsync(new AnalysisBatch
@@ -227,7 +227,7 @@ public sealed class FontManagementQueryTests
     public async Task GetReportsAsync_ShouldShowOneReplacementPlanAndPreserveConflictsBetweenItsMembers()
     {
         var repository = new InMemoryFontRepository();
-        var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await repository.WriteInventoryAsync(generation, [
             File(1, generation, "/fonts/keep.ttf", FontFileHealth.Healthy, Face(10, "TrueType")),
             File(2, generation, "/fonts/copy.ttf", FontFileHealth.Healthy, Face(20, "TrueType")),
@@ -271,7 +271,7 @@ public sealed class FontManagementQueryTests
     public async Task GetReportsAsync_ShouldNotOfferPartialCollectionAsAWholeFileReplacement()
     {
         var repository = new InMemoryFontRepository();
-        var generation = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await repository.WriteInventoryAsync(generation, [
             File(1, generation, "/fonts/keep.ttf", FontFileHealth.Healthy, Face(10, "TrueType")),
             File(2, generation, "/fonts/collection.ttc", FontFileHealth.Healthy, Face(20, "TrueType"), Face(21, "TrueType"))
@@ -293,7 +293,7 @@ public sealed class FontManagementQueryTests
     public async Task GetReportsAsync_ShouldApplyAllAllowlistedFiltersAndBoundPagination()
     {
         var repository = new InMemoryFontRepository();
-        var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generationId = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         var left = File(1, generationId, "/custom/alpha.ttf", FontFileHealth.Healthy, Face(10, "TrueType"));
         var right = File(2, generationId, "/system/beta.otf", FontFileHealth.Healthy, Face(20, "OpenType CFF"));
         var broken = File(3, generationId, "/custom/broken.ttf", FontFileHealth.Unclassifiable);
@@ -356,7 +356,7 @@ public sealed class FontManagementQueryTests
     public async Task GetReportsAsync_ShouldFilterByDirectoryWhenAStoredDirectoryCannotBeNormalized()
     {
         var repository = new InMemoryFontRepository();
-        var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generationId = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         var custom = Path.GetFullPath(Path.Join(Path.GetTempPath(), "custom"));
         var tooLong = Path.Join(Path.GetTempPath(), new string('x', 5000), "broken.ttf");
         await repository.WriteInventoryAsync(generationId,
@@ -378,7 +378,7 @@ public sealed class FontManagementQueryTests
     public async Task HashesInApiResponses_ShouldUseLowercaseHex()
     {
         var repository = new InMemoryFontRepository();
-        var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generationId = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         var face = Face(10, "TrueType") with { StrictFingerprint = new byte[] { 0xAB, 0x0C } };
         var file = File(1, generationId, "/custom/alpha.ttf", FontFileHealth.Healthy, face) with { Sha256 = new byte[] { 0xCD, 0xEF } };
         await repository.WriteInventoryAsync(generationId, [file], CancellationToken.None);
@@ -414,7 +414,7 @@ public sealed class FontManagementQueryTests
     public async Task GetGroupDetailAsync_ShouldTreatNonObjectEvidenceAndScoresAsSafeEmptyData()
     {
         var repository = new InMemoryFontRepository();
-        await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         var batch = await repository.PublishAnalysisAsync(new AnalysisBatch
         {
             GenerationId = 1,
@@ -477,7 +477,7 @@ public sealed class FontManagementQueryTests
     public async Task GetGroupDetailAsync_ShouldIncludeOnlyRelationsBetweenGroupMembers()
     {
         var repository = new InMemoryFontRepository();
-        var generationId = await repository.BeginGenerationAsync(Jellyfin.Plugin.AssSubsetter.Fonts.Inventory.FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
+        var generationId = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
         await repository.WriteInventoryAsync(generationId,
         [
             File(1, generationId, "/custom/alpha.ttc", FontFileHealth.Healthy, Face(10, "TrueType")),

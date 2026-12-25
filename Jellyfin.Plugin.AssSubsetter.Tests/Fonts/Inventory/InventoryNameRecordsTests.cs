@@ -1,7 +1,8 @@
 using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
-using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.Naming;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Naming;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Runtime;
 using Jellyfin.Plugin.AssSubsetter.Models;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Maintenance;
 

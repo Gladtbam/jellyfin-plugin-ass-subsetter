@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
-using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
-using Jellyfin.Plugin.AssSubsetter.Services;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Runtime;
 
 namespace Jellyfin.Plugin.AssSubsetter.Tests.Core;
 

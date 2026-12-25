@@ -6,7 +6,7 @@ using System.Text;
 using System.Threading;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
-using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.Naming;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Naming;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 
