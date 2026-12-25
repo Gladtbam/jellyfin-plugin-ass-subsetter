@@ -55,6 +55,44 @@ public sealed class AssProcessorAttachmentTests
         }
     }
 
+    [Theory]
+    [InlineData(false, "SHAREDFAMILY")]
+    [InlineData(true, "Arial")] // The event in no style asks for Arial without naming it, so nothing can be renamed there.
+    public async Task GenerateSubsetArtifactAsync_ShouldKeepTheNameOfAFontUsedWithoutBeingNamed(bool unnamed, string expected)
+    {
+        var root = Path.Join(Path.GetTempPath(), "AssProcessorAttachmentTests_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var fontPath = Path.Join(root, "source.ttf");
+            await File.WriteAllBytesAsync(fontPath, DefaultFontData(), TestContext.Current.CancellationToken);
+            var input = Path.Join(root, "input.ass");
+            var content = "[V4+ Styles]\nFormat: Name, Fontname, Fontsize, Bold, Italic\nStyle: Main,ARIAL,20,0,0\n[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Main,A\nDialogue: 0,0:00:00.00,0:00:01.00,"
+                + (unnamed ? "Missing" : "Main") + ",B";
+            await File.WriteAllTextAsync(input, content + "\n\0[Fonts]\nfontname: old.ttf", TestContext.Current.CancellationToken);
+            var processor = new AssProcessor(
+                (_, _, _) => Task.FromResult<FontFileLease?>(new FontFileLease(fontPath, 0, () => ValueTask.CompletedTask)),
+                () => "SHAREDFAMILY",
+                new AssDocumentParser(),
+                NullLogger<AssProcessor>.Instance);
+
+            var artifact = await processor.GenerateSubsetArtifactAsync(input, TestContext.Current.CancellationToken);
+
+            Assert.NotNull(artifact);
+            using var subset = SKData.CreateCopy(Assert.Single(artifact.Fonts).Data);
+            using var typeface = SKTypeface.FromData(subset);
+            Assert.Equal(expected, typeface.FamilyName);
+            Assert.True(typeface.ContainsGlyphs("AB"));
+
+            // libass stops at the NUL, so the fonts appended to the script must not end up behind it.
+            Assert.Equal(content.Replace("ARIAL", expected, StringComparison.Ordinal) + "\n", artifact.AssContent);
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
     [Fact]
     public async Task GenerateSubsetArtifactAsync_ShouldNameSubsetOfFontWithOnlyMacNames()
     {
@@ -77,7 +115,6 @@ public sealed class AssProcessorAttachmentTests
             var artifact = await processor.GenerateSubsetArtifactAsync(input, TestContext.Current.CancellationToken);
 
             Assert.NotNull(artifact);
-            Assert.False(artifact.HasMissingFonts);
             var font = Assert.Single(artifact.Fonts);
             var names = FontNameRewriterTests.ReadNames(font.Data.ToArray());
             Assert.Contains(names, name => name is { PlatformId: 3, LanguageId: 0x0409, NameId: 1, Value: "SHAREDFAMILY" });

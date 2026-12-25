@@ -202,7 +202,7 @@ public sealed class FontFaceInspectorTests
         var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(font).Faces[0]);
 
         Assert.True(inspected.IsClassifiable, inspected.Error);
-        Assert.Equal(windowsUnicode ? null : 0xF000U, FontFaceInspector.ReadSymbolOffset(cmap));
+        Assert.Equal(windowsUnicode ? null : 0xF000U, CmapReader.ReadSymbolOffset(cmap));
         Assert.Equal(windowsUnicode ? [new UnicodeRange(0x2701, 0x2703)] : [new UnicodeRange(0x20, 0x22), new UnicodeRange(0xF020, 0xF022)], inspected.UnicodeCoverage);
     }
 
@@ -391,6 +391,18 @@ public sealed class FontFaceInspectorTests
         Assert.True(inspected.IsClassifiable, inspected.Error);
         Assert.Equal([new UnicodeRange(0x20, 0x23)], inspected.UnicodeCoverage);
         Assert.Equal((ushort)4, inspected.UnicodeMappings[0x23]);
+    }
+
+    [Fact]
+    public void Inspect_ShouldKeepACharacterThatAnOverlappingFormat4SegmentLeavesUnmapped()
+    {
+        // U+0022 ends the first segment as glyph 3 and starts the second as glyph 0.
+        var cmap = CmapTables.Format4(((3, 1), [(0x20, 0x22, 1), (0x22, 0x23, 0)]));
+
+        var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(GeneratedAnalysisFont.Create(cmap)).Faces[0]);
+
+        Assert.Equal([new UnicodeRange(0x20, 0x23)], inspected.UnicodeCoverage);
+        Assert.Equal((ushort)3, inspected.UnicodeMappings[0x22]);
     }
 
     [Theory]

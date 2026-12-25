@@ -242,11 +242,7 @@ public sealed class FontRenameCandidateService
 
         var identity = current.GenerationId + ":" + current.AnalysisBatchId + ":" + current.RuleFingerprint + ":" + string.Join("|", eligible.OrderBy(item => item.File.Id).Select(item => item.File.Id + ":" + Convert.ToHexString(item.File.Sha256.Span) + ":" + item.NewPath));
         var baseKey = "rename-current:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
-        var history = await _repository.LoadRenameStateRequestsAsync(cancellationToken).ConfigureAwait(false);
-        var lastAttempt = history.Where(request => request.Status is OperationRequestStatus.Complete or OperationRequestStatus.Failed or OperationRequestStatus.Cancelled)
-            .Where(request => request.IdempotencyKey == baseKey || request.IdempotencyKey.StartsWith(baseKey + ":attempt:", StringComparison.Ordinal))
-            .Select(request => request.Id).DefaultIfEmpty(0).Max();
-        var key = lastAttempt == 0 ? baseKey : baseKey + ":attempt:" + lastAttempt;
+        var key = await new FontOperationRequestStore(_repository, _time).NextAttemptKeyAsync(baseKey, cancellationToken).ConfigureAwait(false);
         return await CreateRequestAsync(current.GenerationId, current.AnalysisBatchId, current.RuleFingerprint, [.. eligible.Select(item => item.File.Id)], key, cancellationToken).ConfigureAwait(false);
     }
 
@@ -348,7 +344,7 @@ public sealed class FontRenameCandidateService
             // The rename itself hashes the content under its lease; authorization compares metadata only.
             var evidence = await _files.ReadMetadataAsync(path, cancellationToken).ConfigureAwait(false);
             if (evidence is null || evidence.Size != candidate.File.Size || evidence.ModifiedUtc != candidate.File.ModifiedUtc || evidence.LinkCount != 1
-                || evidence.PhysicalIdentity != candidate.File.PhysicalIdentity)
+                || !PhysicalFileIdentity.IsSameFile(candidate.File.PhysicalIdentity, evidence.PhysicalIdentity))
             {
                 return "source-evidence-drift";
             }

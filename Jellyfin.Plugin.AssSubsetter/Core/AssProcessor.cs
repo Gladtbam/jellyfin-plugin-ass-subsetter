@@ -164,10 +164,11 @@ public class AssProcessor
 
             // Decoded as Jellyfin decodes it, so the result is served as UTF-8 with the characters the file meant.
             var source = await SubtitleTextDecoder.ReadAllTextAsync(inputAssPath, cancellationToken).ConfigureAwait(false);
-            var originalContent = source.Text;
+            // libass reads the file as a C string, so nothing after a NUL, embedded fonts included, reaches it.
+            var originalContent = source.Text.IndexOf('\0', StringComparison.Ordinal) is >= 0 and var end ? source.Text[..end] : source.Text;
 
             // Computing the cache identity parsed this version of the file already; reuse that parse when it is retained.
-            var usedChars = SubtitleFontRequestCache.TryGetParsed(inputAssPath, source.Length, source.LastWriteTicks)
+            var usedChars = SubtitleFontRequestCache.TryGetParsed(inputAssPath, source.Version)
                 ?? _assParser.ExtractUsedCharacters(originalContent, cancellationToken);
             if (usedChars.Count == 0)
             {
@@ -181,7 +182,6 @@ public class AssProcessor
 
             var fontNameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var fontPrefixMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var hasMissingFonts = false;
 
             // Variants of one family are taken together, so prefixes and attachments follow the family order.
             FontRequest[] requests = [.. usedChars.GroupBy(pair => pair.Key.FontName, StringComparer.OrdinalIgnoreCase).SelectMany(group => group).Select(pair => new FontRequest(pair.Key, pair.Value))];
@@ -202,6 +202,13 @@ public class AssProcessor
                 }
             }
 
+            // Text the script names no font for cannot be pointed at a new family name, so its subset keeps the old one.
+            if (requests.Any(request => string.Equals(request.Descriptor.FontName, AssScriptReader.UnnamedFamily, StringComparison.OrdinalIgnoreCase))
+                && AssDocumentParser.DrawsUnnamedFont(originalContent, cancellationToken))
+            {
+                fontPrefixMap[AssScriptReader.UnnamedFamily] = AssScriptReader.UnnamedFamily;
+            }
+
             var units = new List<SubsetUnit>();
             for (var index = 0; index < requests.Length; index++)
             {
@@ -215,7 +222,6 @@ public class AssProcessor
 
                 if (acquisition.Selections[index] is not { } selection)
                 {
-                    hasMissingFonts = true;
                     _logger.LogWarning("[AssSubsetter] Could not find physical font file for '{FontName}' (Variant requested: {Desc}). Skipping.", fontName, descriptor);
                     continue;
                 }
@@ -323,7 +329,6 @@ public class AssProcessor
                     var subsetData = HarfBuzzSubsetNative.SubsetFont(fontData, (uint)first.FaceIndex, characters, options, _logger);
                     if (subsetData == null || subsetData.Length == 0)
                     {
-                        hasMissingFonts = true;
                         unembedded.UnionWith(characters);
                         continue;
                     }
@@ -331,7 +336,6 @@ public class AssProcessor
                     var rewrittenData = FontNameRewriter.RenameFontFamily(subsetData, first.Prefix, TypographicFamily(fontData, first.FaceIndex, first.Prefix));
                     if (rewrittenData is null)
                     {
-                        hasMissingFonts = true;
                         unembedded.UnionWith(characters);
                     }
 
@@ -356,7 +360,6 @@ public class AssProcessor
             var rewrittenContent = AssFontReferenceRewriter.Rewrite(originalContent, fontNameMap);
             return new SubsetArtifact(rewrittenContent, attachments)
             {
-                HasMissingFonts = hasMissingFonts,
                 FallbackFamily = fallbackFamily,
                 UncoveredCharacterCount = uncovered
             };

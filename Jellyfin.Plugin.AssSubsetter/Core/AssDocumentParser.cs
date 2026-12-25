@@ -31,6 +31,43 @@ public class AssDocumentParser
         return collector.ToResult();
     }
 
+    /// <summary>
+    ///     Finds out whether libass draws any text in <see cref="AssScriptReader.UnnamedFamily"/> without the script naming
+    ///     it. Such text has no family name to rewrite, so only a font of that name reaches it.
+    /// </summary>
+    /// <param name="text">The whole decoded script.</param>
+    /// <param name="cancellationToken">Cancels parsing between lines.</param>
+    /// <returns>Whether some text has no font name.</returns>
+    internal static bool DrawsUnnamedFont(ReadOnlySpan<char> text, CancellationToken cancellationToken)
+    {
+        var finder = default(UnnamedFontFinder);
+        AssScriptReader.Read(text, ref finder, cancellationToken);
+        return finder.Found;
+    }
+
+    private struct UnnamedFontFinder : IAssScriptVisitor
+    {
+        public bool Found { get; private set; }
+
+        public readonly bool CollectsCharacters => true;
+
+        public readonly bool ShouldReadEvent(ReadOnlySpan<char> line) => !Found;
+
+        public readonly void OnStyleFontName(int start, int length, int valueEnd)
+        {
+        }
+
+        public readonly void OnOverrideFontName(int start, int length)
+        {
+        }
+
+        public void OnFont(ReadOnlySpan<char> family, int weight, bool italic, bool named) => Found |= !named;
+
+        public readonly void OnCharacter(uint codepoint)
+        {
+        }
+    }
+
     /// <summary>Collects characters per font request into bit sets, so a large script costs no allocation per character.</summary>
     private struct UsageCollector : IAssScriptVisitor
     {
@@ -60,7 +97,7 @@ public class AssDocumentParser
         {
         }
 
-        public void OnFont(ReadOnlySpan<char> family, int weight, bool italic)
+        public void OnFont(ReadOnlySpan<char> family, int weight, bool italic, bool named)
         {
             if (!_familyLookup.TryGetValue(family, out var name))
             {

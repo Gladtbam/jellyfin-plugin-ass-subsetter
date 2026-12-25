@@ -222,7 +222,7 @@ public sealed partial class FontMaintenanceTaskTests
     [InlineData(MaintenanceBatchStatus.Failed)]
     [InlineData(MaintenanceBatchStatus.Cancelled)]
     [InlineData(MaintenanceBatchStatus.Partial)]
-    public async Task RepeatedCombinedQuarantineCleansOnlyPreviouslySuccessfulWork(MaintenanceBatchStatus status)
+    public async Task RepeatedCombinedQuarantineRetriesOnlyFailedOrCancelledWorkAndCleansOnlyAfterSuccess(MaintenanceBatchStatus status)
     {
         var repository = new InMemoryFontRepository();
         var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], CancellationToken.None);
@@ -243,7 +243,7 @@ public sealed partial class FontMaintenanceTaskTests
             purge: _ => { purges++; return Task.FromResult(0); });
         await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Quarantine, 0, new InlineProgress(_ => { }), CancellationToken.None);
         await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Quarantine, 0, new InlineProgress(_ => { }), CancellationToken.None);
-        Assert.Equal(1, quarantines);
+        Assert.Equal(status is MaintenanceBatchStatus.Failed or MaintenanceBatchStatus.Cancelled ? 2 : 1, quarantines);
         Assert.Equal(status == MaintenanceBatchStatus.Complete ? 2 : 0, purges);
     }
 }

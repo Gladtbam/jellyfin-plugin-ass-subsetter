@@ -190,8 +190,8 @@ public static class FontIdentityResolver
         var sources = new List<string>();
         var values = new List<decimal>();
 
-        // Name ID 5 comes first because its digits tell 1.10 from 1.1, which head.fontRevision stores alike. One that is
-        // there but holds no version number, such as 1.10.0, leaves the order of releases unknown.
+        // Name ID 5 comes first because its digits tell 1.10 from 1.1, which head.fontRevision stores alike. Without one,
+        // or with one that holds no version number, such as 1.10.0, the order of releases is unknown.
         var hasReadableName = AddVersion(GetName(names, 5), "name.5", sources, values);
         AddVersion(face.HeadRevision, "head.fontRevision", sources, values);
         AddVersion(GetName(names, 3), "name.3", sources, values);
@@ -200,18 +200,16 @@ public static class FontIdentityResolver
             sources.Add("vendor");
         }
 
-        var hasPrimarySource = sources.Contains("head.fontRevision", StringComparer.Ordinal)
-            || sources.Contains("name.5", StringComparer.Ordinal);
-        var reliable = hasPrimarySource && hasReadableName && values.Count > 0 && values.All(value => value == values[0]);
+        var reliable = hasReadableName && values.All(value => value == values[0]);
         return new FontVersionEvidence(reliable ? values[0] : null, reliable, sources);
     }
 
-    // Returns false when the declaration is there but holds no version number.
+    // Returns whether the declaration is there and holds a version number.
     private static bool AddVersion(string? declaration, string source, List<string> sources, List<decimal> values)
     {
         if (string.IsNullOrWhiteSpace(declaration))
         {
-            return true;
+            return false;
         }
 
         sources.Add(source);
@@ -278,7 +276,7 @@ public static class FontIdentityResolver
 
     internal static string NormalizeValue(string value)
     {
-        var normalized = value.Normalize(NormalizationForm.FormKC).ToUpperInvariant();
+        var normalized = FontNameText.ToCompatibilityForm(value).ToUpperInvariant();
         var result = new StringBuilder(normalized.Length);
         var pendingSpace = false;
         foreach (var character in normalized)

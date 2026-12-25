@@ -776,7 +776,7 @@ public sealed class FontInventoryScannerTests : IDisposable
         var bytes = DefaultFontBytes();
         await File.WriteAllBytesAsync(target, bytes, token);
         var link = Path.Join(fonts, "link.ttf");
-        CreateSymbolicLinkOrSkip(link, target, directory: false);
+        SymbolicLinks.CreateOrSkip(link, target, directory: false);
         var repository = new InMemoryFontRepository();
         var clock = new ManualClock(_start);
         using var scanner = CreateScanner(repository, clock, new PlatformPhysicalFileIdentityProvider(), fonts);
@@ -900,7 +900,7 @@ public sealed class FontInventoryScannerTests : IDisposable
         await File.WriteAllBytesAsync(Path.Join(fonts, "a.ttf"), DefaultFontBytes(), token);
         await File.WriteAllBytesAsync(Path.Join(share, "b.ttf"), DefaultFontBytes(), token);
         var link = Path.Join(fonts, "share");
-        CreateSymbolicLinkOrSkip(link, share, directory: true);
+        SymbolicLinks.CreateOrSkip(link, share, directory: true);
         var repository = new InMemoryFontRepository();
         using var scanner = CreateScanner(repository, TimeProvider.System, root: fonts);
         await StageAndPublishAsync(scanner, repository);
@@ -930,7 +930,7 @@ public sealed class FontInventoryScannerTests : IDisposable
         await File.WriteAllBytesAsync(Path.Join(fonts, "a.ttf"), DefaultFontBytes(), token);
         await File.WriteAllBytesAsync(Path.Join(share, "b.ttf"), DefaultFontBytes(), token);
         var link = Path.Join(fonts, "share");
-        CreateSymbolicLinkOrSkip(link, share, directory: true);
+        SymbolicLinks.CreateOrSkip(link, share, directory: true);
         var repository = new InMemoryFontRepository();
         var unmount = false;
         using var scanner = new FontInventoryScanner(
@@ -1010,9 +1010,9 @@ public sealed class FontInventoryScannerTests : IDisposable
 
         // A link back up the tree and a second way into a listed folder add nothing; a folder reachable only through a
         // link adds the hard link it holds.
-        CreateSymbolicLinkOrSkip(Path.Join(real, "loop"), fonts, directory: true);
-        CreateSymbolicLinkOrSkip(Path.Join(fonts, "alias"), real, directory: true);
-        CreateSymbolicLinkOrSkip(Path.Join(fonts, "external"), outside, directory: true);
+        SymbolicLinks.CreateOrSkip(Path.Join(real, "loop"), fonts, directory: true);
+        SymbolicLinks.CreateOrSkip(Path.Join(fonts, "alias"), real, directory: true);
+        SymbolicLinks.CreateOrSkip(Path.Join(fonts, "external"), outside, directory: true);
         var repository = new InMemoryFontRepository();
         using var scanner = CreateScanner(repository, TimeProvider.System, new PlatformPhysicalFileIdentityProvider(), fonts);
 
@@ -1175,6 +1175,143 @@ public sealed class FontInventoryScannerTests : IDisposable
         Assert.Single(await repository.LoadInventoryAsync(removed.GenerationId, token));
     }
 
+    // btrfs, ZFS, overlay and network mounts can get another device number each time they are mounted.
+    [Fact]
+    public async Task RemountUnderAnotherDeviceNumber_ShouldKeepTheInventoryAndTheIdentitiesItStores()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var contents = await WriteFontsAsync(3);
+        var paths = contents.Keys.Order(StringComparer.Ordinal).ToArray();
+        var devices = paths.ToDictionary(path => path, _ => 1);
+        var identity = new DeviceIdentityProvider(path => $"unix:00000000:{devices[path]:x8}:{Array.IndexOf(paths, path):x16}");
+        var clock = new ManualClock(_start);
+        var repository = new InMemoryFontRepository();
+        using var scanner = CreateScanner(repository, clock, identity);
+        await StageAndPublishAsync(scanner, repository);
+        var stored = repository.PublishedFiles.ToDictionary(file => file.Path, file => file.PhysicalIdentity);
+
+        foreach (var path in paths)
+        {
+            devices[path] = 2;
+        }
+
+        var remounted = await scanner.StageAsync(cancellationToken: token);
+
+        Assert.False(remounted.HasChanges);
+        Assert.Equal(3, repository.PerformanceSamples[^1].ReusedCount);
+        await scanner.ValidatePublicationInputsAsync(remounted, token);
+
+        // A font added later is stored under the new number, and the others keep theirs.
+        var added = Path.Join(_root, "added.ttf");
+        paths = [.. paths, added];
+        devices[added] = 2;
+        await File.WriteAllBytesAsync(added, DefaultFontBytes(), token);
+        await StageAndPublishAsync(scanner, repository);
+
+        Assert.Equal(4, repository.PublishedFiles.Count);
+        Assert.All(stored, pair => Assert.Equal(pair.Value, Assert.Single(repository.PublishedFiles, file => file.Path == pair.Key).PhysicalIdentity));
+        Assert.Equal(identity.GetIdentity(added), Assert.Single(repository.PublishedFiles, file => file.Path == added).PhysicalIdentity);
+    }
+
+    [Fact]
+    public async Task FileSystemsThatSwapTheirDeviceNumbers_ShouldKeepEachFilesOwnContent()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var contents = await WriteFontsAsync(2);
+        var paths = contents.Keys.Order(StringComparer.Ordinal).ToArray();
+        contents[paths[1]][^1]++;
+        await File.WriteAllBytesAsync(paths[1], contents[paths[1]], token);
+        File.SetLastWriteTimeUtc(paths[1], File.GetLastWriteTimeUtc(paths[0]));
+        var swapped = false;
+        var repository = new InMemoryFontRepository();
+        using var scanner = CreateScanner(repository, new ManualClock(_start), new DeviceIdentityProvider(path => $"mac:{((path == paths[0]) == swapped ? 2 : 1):x8}:{7:x16}"));
+        await StageAndPublishAsync(scanner, repository);
+
+        swapped = true;
+        await StageAndPublishAsync(scanner, repository);
+
+        Assert.Equal(2, repository.PublishedFiles.DistinctBy(file => file.PhysicalIdentity).Count());
+        Assert.Equal(2, Found(repository.PublishedFiles, contents).Count);
+    }
+
+    [Fact]
+    public async Task ConfiguredFolderReachedByAnotherPath_ShouldKeepItsPolicyAndNotCountAsEmptied()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var fonts = Path.Join(_root, "volume", "fonts");
+        var kept = Path.Join(fonts, "kept");
+        Directory.CreateDirectory(kept);
+        await File.WriteAllBytesAsync(Path.Join(fonts, "a.ttf"), DefaultFontBytes(), token);
+        await File.WriteAllBytesAsync(Path.Join(kept, "b.ttf"), DefaultFontBytes(), token);
+        var link = Path.Join(_root, "link");
+        SymbolicLinks.CreateOrSkip(link, Path.Join(_root, "volume"), directory: true);
+        var custom = fonts;
+        var repository = new InMemoryFontRepository();
+        using var scanner = new FontInventoryScanner(
+            repository,
+            () => new FontDirectoryPolicyResolver(custom, kept, null, includePlatformDefaults: false),
+            new PlatformPhysicalFileIdentityProvider(),
+            NullLogger<FontInventoryScanner>.Instance);
+        await StageAndPublishAsync(scanner, repository);
+
+        // The added spelling of the same folder sorts first, so every font is now listed under it.
+        custom = Path.Join(link, "fonts") + ";" + fonts;
+        await StageAndPublishAsync(scanner, repository);
+
+        Assert.Equal(
+            [(Path.Join(link, "fonts", "a.ttf"), FontDirectoryPolicy.Custom), (Path.Join(link, "fonts", "kept", "b.ttf"), FontDirectoryPolicy.Custom | FontDirectoryPolicy.Protected)],
+            repository.PublishedFiles.OrderBy(file => file.Path, StringComparer.Ordinal).Select(file => (file.Path, file.DirectoryPolicy)));
+    }
+
+    // Linux lists a name that is not UTF-8 with U+FFFD in it, and nothing opens by that name. A file or folder taken away
+    // once it is listed looks the same.
+    [Fact]
+    public async Task FileOrFolderWhoseNameIsNotUtf8_ShouldBeReportedWithoutStoppingTheScan()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await WriteFontsAsync(1);
+        var file = Path.Join(_root, "bad\uFFFD.ttf");
+        await File.WriteAllBytesAsync(file, DefaultFontBytes(), token);
+        var folder = Path.Join(_root, "folder\uFFFD");
+        Directory.CreateDirectory(folder);
+        var repository = new InMemoryFontRepository();
+        using var scanner = new FontInventoryScanner(
+            repository,
+            () => new FontDirectoryPolicyResolver(_root, null, null, includePlatformDefaults: false),
+            new DeviceIdentityProvider(path =>
+            {
+                if (path == file)
+                {
+                    File.Delete(file);
+                }
+
+                return path;
+            }),
+            NullLogger<FontInventoryScanner>.Instance)
+        {
+            BeforeListingDirectory = directory =>
+            {
+                if (directory == folder)
+                {
+                    Directory.Delete(folder);
+                }
+            }
+        };
+
+        var scan = await scanner.StageAsync(cancellationToken: token);
+
+        var files = await repository.LoadInventoryAsync(scan.GenerationId, token);
+        Assert.Equal(2, files.Count);
+        var unreadable = Assert.Single(files, record => record.Health == FontFileHealth.Unclassifiable);
+        Assert.Equal(file, unreadable.Path);
+        Assert.Contains("not valid UTF-8", unreadable.Error, StringComparison.Ordinal);
+
+        // Linux goes on listing both.
+        await File.WriteAllBytesAsync(file, DefaultFontBytes(), token);
+        Directory.CreateDirectory(folder);
+        await scanner.ValidatePublicationInputsAsync(scan, token);
+    }
+
     [Fact]
     public async Task DanglingSymlink_ShouldBeUnclassifiableWithoutStoppingTheScan()
     {
@@ -1182,7 +1319,7 @@ public sealed class FontInventoryScannerTests : IDisposable
         Directory.CreateDirectory(_root);
         await File.WriteAllBytesAsync(Path.Join(_root, "good.ttf"), DefaultFontBytes(), token);
         var link = Path.Join(_root, "dangling.ttf");
-        CreateSymbolicLinkOrSkip(link, Path.Join(_root, "missing.bin"), directory: false);
+        SymbolicLinks.CreateOrSkip(link, Path.Join(_root, "missing.bin"), directory: false);
         var repository = new InMemoryFontRepository();
         using var scanner = CreateScanner(repository, TimeProvider.System, new PlatformPhysicalFileIdentityProvider());
 
@@ -1355,26 +1492,6 @@ public sealed class FontInventoryScannerTests : IDisposable
     private static List<string> Found(IEnumerable<FontFileRecord> files, Dictionary<string, byte[]> contents)
         => [.. files.Where(file => file.Sha256.Span.SequenceEqual(SHA256.HashData(contents[file.Path]))).Select(file => file.Path)];
 
-    private static void CreateSymbolicLinkOrSkip(string path, string target, bool directory)
-    {
-        try
-        {
-            if (directory)
-            {
-                Directory.CreateSymbolicLink(path, target);
-            }
-            else
-            {
-                File.CreateSymbolicLink(path, target);
-            }
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            // Windows creates symbolic links only with Developer Mode or the privilege to.
-            Assert.Skip("Symbolic links cannot be created here: " + exception.Message);
-        }
-    }
-
     // Takes every permission from a file or folder, or skips where permissions are not Unix modes or the account reads
     // everything regardless, as root does.
     private void DenyAccessOrSkip(string path)
@@ -1450,6 +1567,11 @@ public sealed class FontInventoryScannerTests : IDisposable
     private sealed class FailingIdentityProvider(Func<string, Exception?> failure) : IPhysicalFileIdentityProvider
     {
         public string GetIdentity(string path) => failure(path) is { } exception ? throw exception : Path.GetFullPath(path);
+    }
+
+    private sealed class DeviceIdentityProvider(Func<string, string> identity) : IPhysicalFileIdentityProvider
+    {
+        public string GetIdentity(string path) => identity(path);
     }
 
     private sealed class ReplacingIdentityProvider : IPhysicalFileIdentityProvider

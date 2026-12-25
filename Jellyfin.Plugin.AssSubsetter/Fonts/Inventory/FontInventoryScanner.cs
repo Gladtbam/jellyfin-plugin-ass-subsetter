@@ -24,6 +24,7 @@ public sealed class FontInventoryScanner : IDisposable
 {
     private const string PublicationInputsChanged = "Font files or analysis inputs changed during analysis; scan again.";
     private const string InventoryScanPhase = "inventory-scan";
+    private const string UndecodableName = "Its name is not valid UTF-8, so it cannot be opened. Rename it to have its fonts read.";
 
     // Unchanged files are split into this many groups, and each day's scan reads one group in full, so the content of
     // every unchanged file is checked at least once per cycle.
@@ -98,7 +99,6 @@ public sealed class FontInventoryScanner : IDisposable
                 _logger.LogInformation("[AssSubsetter] Font inventory scan started. ForceRebuild: {ForceRebuild}.", forceRebuild);
             }
 
-            await _repository.InitializeAsync(cancellationToken).ConfigureAwait(false);
             var policy = _policyFactory();
             var published = await _repository.GetPublishedAnalysisForReuseAsync(validateFaceScores: true, cancellationToken).ConfigureAwait(false);
             var publishedFiles = await _repository.LoadPublishedInventoryForReuseAsync(cancellationToken).ConfigureAwait(false);
@@ -232,7 +232,7 @@ public sealed class FontInventoryScanner : IDisposable
         {
             var observed = observedFiles[index];
             var expected = expectedFiles[index];
-            if (observed.Path != expected.Path || observed.PhysicalIdentity != expected.PhysicalIdentity
+            if (observed.Path != expected.Path || !PhysicalFileIdentity.IsSameFile(expected.PhysicalIdentity, observed.PhysicalIdentity)
                 || observed.LinkKind != expected.LinkKind || observed.Policy != expected.Policy
                 || !observed.Aliases.SequenceEqual(expected.Aliases, StringComparer.Ordinal))
             {
@@ -266,7 +266,7 @@ public sealed class FontInventoryScanner : IDisposable
         // A rebuild accepts that a root which had published fonts is gone.
         var discovery = DiscoverFiles(policy, carryForward ? published : [], static file => file.Path, progress, cancellationToken);
         var observedFiles = discovery.Files;
-        var reusable = previous.GroupBy(file => file.PhysicalIdentity, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
+        var reusable = new ReusableRecords(previous, observedFiles);
         var records = new FontFileRecord[observedFiles.Length];
         var reusedCount = 0;
         var verifiedCount = 0;
@@ -287,9 +287,12 @@ public sealed class FontInventoryScanner : IDisposable
         async ValueTask ObserveAtIndexAsync(int index, CancellationToken token)
         {
             var observed = observedFiles[index];
-            reusable.TryGetValue(observed.PhysicalIdentity, out var existing);
+            var existing = reusable.Find(observed);
             (var record, var reused, var verified) = await ObserveFileAsync(observed, existing, mustVerify, policy, memory, token).ConfigureAwait(false);
-            records[index] = record;
+
+            // A record found under another device number keeps the identity it is stored by, so a remount alone neither
+            // changes the inventory nor drops the analysis evidence kept for the file.
+            records[index] = reused && reusable.IsRemounted(observed, existing!) ? record with { PhysicalIdentity = existing!.PhysicalIdentity } : record;
             if (reused)
             {
                 Interlocked.Increment(ref reusedCount);
@@ -374,13 +377,15 @@ public sealed class FontInventoryScanner : IDisposable
             return;
         }
 
+        // Fonts the scan now lists under another path, as when a second root leads to the same folder, are not lost.
+        var present = current.Select(file => file.PhysicalIdentity).ToHashSet(StringComparer.Ordinal);
         foreach (var root in policy.ConfiguredRoots)
         {
-            var publishedCount = published.Count(file => IsUnder(file, root.Path));
-            if (publishedCount > 0 && !current.Any(file => IsUnder(file, root.Path)))
+            FontFileRecord[] expected = [.. published.Where(file => IsUnder(file, root.Path))];
+            if (expected.Length > 0 && !current.Any(file => IsUnder(file, root.Path)) && !expected.Any(file => present.Contains(file.PhysicalIdentity)))
             {
                 throw new IOException(
-                    $"Configured font directory {root.Path} now holds no fonts, but the published inventory has {publishedCount} there. "
+                    $"Configured font directory {root.Path} now holds no fonts, but the published inventory has {expected.Length} there. "
                     + "It may be an unmounted drive or share, or an empty container bind mount. Mount it again, remove it from the "
                     + "configuration, or run a rebuild to accept that it is empty.");
             }
@@ -594,10 +599,14 @@ public sealed class FontInventoryScanner : IDisposable
         => exception switch
         {
             UnauthorizedAccessException => true,
-            FileNotFoundException or DirectoryNotFoundException => IsDanglingLink(path),
+            FileNotFoundException or DirectoryNotFoundException => IsDanglingLink(path) || HasUndecodableName(path),
             IOException => true,
             _ => false
         };
+
+    // A Linux file name is bytes, and .NET reads bytes that are not UTF-8 as U+FFFD, which names no file, so nothing can
+    // open the file by its listed name. The same name appears when the file is truly gone; the next scan tells.
+    private static bool HasUndecodableName(string path) => path.Contains('\uFFFD', StringComparison.Ordinal);
 
     // Whether a folder still holds an entry by this name, even a link whose target is gone.
     private static bool IsStillListed(string path)
@@ -627,7 +636,11 @@ public sealed class FontInventoryScanner : IDisposable
     }
 
     private (FontFileRecord Record, bool Reused, bool Verified) Unreadable(ObservedFile observed, FontFileRecord? existing, Exception exception)
-        => Unreadable(observed, existing, exception.Message, IsSharingViolation(exception));
+        => Unreadable(
+            observed,
+            existing,
+            exception is FileNotFoundException or DirectoryNotFoundException && HasUndecodableName(observed.Path) ? UndecodableName : exception.Message,
+            IsSharingViolation(exception));
 
     // Another process holding the file without sharing it, as Windows does with fonts in use, fails the open or the read
     // with a sharing or lock violation that passes. On Unix, .NET reports a conflicting advisory lock the same way.
@@ -715,6 +728,8 @@ public sealed class FontInventoryScanner : IDisposable
     // be listed is sorted by why, the same way on every platform: one that exists but cannot be read is skipped and
     // reported, so it does not stop the scan; a link whose target no longer resolves is reported for the caller to
     // weigh against the fonts it held; and a folder removed since its parent was listed holds no fonts any more.
+    // A configured folder can be reached by another path first, through a link or a second mount of the same file
+    // system. It is recognized by its identity, so its fonts keep its policy under whichever path they are listed.
     private Listing EnumerateFiles(FontDirectoryPolicyResolver policy, CancellationToken cancellationToken)
     {
         var options = new EnumerationOptions
@@ -728,11 +743,14 @@ public sealed class FontInventoryScanner : IDisposable
         var inaccessible = new List<string>();
         var vanishedLinks = new List<string>();
         var visited = new HashSet<string>(StringComparer.Ordinal);
-        var direct = new Stack<(string Path, bool ViaLink, int LinkDepth)>();
-        var linked = new Queue<(string Path, int LinkDepth)>();
+        var direct = new Stack<PendingDirectory>();
+        var linked = new Queue<PendingDirectory>();
+        var rootPolicies = new Dictionary<string, FontDirectoryPolicy>(StringComparer.Ordinal);
         foreach (var root in policy.GetScanRoots().Reverse())
         {
-            direct.Push((root.Path, false, 0));
+            direct.Push(new PendingDirectory(root.Path, false, 0, FontDirectoryPolicy.None));
+            var key = DirectoryKey(root.Path);
+            rootPolicies[key] = rootPolicies.GetValueOrDefault(key) | root.Policy;
         }
 
         while (direct.Count > 0 || linked.Count > 0)
@@ -741,12 +759,15 @@ public sealed class FontInventoryScanner : IDisposable
 
             // Only the folders queued as links are links themselves; a folder below one is reached through it.
             var isLink = direct.Count == 0;
-            (var directory, var viaLink, var linkDepth) = isLink ? Linked(linked.Dequeue()) : direct.Pop();
+            (var directory, var viaLink, var linkDepth, var inheritedPolicy) = isLink ? linked.Dequeue() : direct.Pop();
             BeforeListingDirectory?.Invoke(directory);
-            if (!visited.Add(DirectoryKey(directory)))
+            var identity = DirectoryKey(directory);
+            if (!visited.Add(identity))
             {
                 continue;
             }
+
+            var folderPolicy = inheritedPolicy | rootPolicies.GetValueOrDefault(identity);
 
             List<FileSystemInfo> entries;
             try
@@ -761,6 +782,11 @@ public sealed class FontInventoryScanner : IDisposable
                 {
                     _logger.LogWarning("[AssSubsetter] Font folder link {Directory} no longer leads to a folder: {Reason}", directory, exception.Message);
                     vanishedLinks.Add(fullPath);
+                }
+                else if (exception is DirectoryNotFoundException or FileNotFoundException && HasUndecodableName(directory))
+                {
+                    _logger.LogWarning("[AssSubsetter] Font folder {Directory} was skipped: {Reason}", directory, UndecodableName);
+                    inaccessible.Add(fullPath);
                 }
                 else if (link == LinkState.Removed || (exception is DirectoryNotFoundException or FileNotFoundException && WasRemoved(directory)))
                 {
@@ -781,11 +807,11 @@ public sealed class FontInventoryScanner : IDisposable
                 {
                     if ((entry.Attributes & FileAttributes.ReparsePoint) == 0)
                     {
-                        direct.Push((subdirectory.FullName, viaLink, linkDepth));
+                        direct.Push(new PendingDirectory(subdirectory.FullName, viaLink, linkDepth, folderPolicy));
                     }
                     else if (linkDepth < MaximumDirectoryLinkDepth)
                     {
-                        linked.Enqueue((subdirectory.FullName, linkDepth + 1));
+                        linked.Enqueue(new PendingDirectory(subdirectory.FullName, true, linkDepth + 1, folderPolicy));
                     }
                     else
                     {
@@ -794,7 +820,7 @@ public sealed class FontInventoryScanner : IDisposable
                 }
                 else if (FontDirectoryPolicyResolver.IsSupportedFont(entry.Name))
                 {
-                    files.Add(new DiscoveredPath(Path.GetFullPath(entry.FullName), viaLink));
+                    files.Add(new DiscoveredPath(Path.GetFullPath(entry.FullName), viaLink, folderPolicy));
                 }
                 else if ((entry.Attributes & FileAttributes.ReparsePoint) != 0 && GetLinkState(entry.FullName) == LinkState.Dangling)
                 {
@@ -806,8 +832,6 @@ public sealed class FontInventoryScanner : IDisposable
         }
 
         return new Listing(files, inaccessible, vanishedLinks);
-
-        static (string Path, bool ViaLink, int LinkDepth) Linked((string Path, int LinkDepth) link) => (link.Path, true, link.LinkDepth);
     }
 
     // Whether a link still leads somewhere. A link removed itself is not dangling, and one whose target cannot be told
@@ -1010,7 +1034,7 @@ public sealed class FontInventoryScanner : IDisposable
                     }
 
                     var groupingIdentity = linkKind == FontLinkKind.SymbolicOrReparsePoint ? physicalIdentity + "\0" + path : physicalIdentity;
-                    return new ObservedPath(path, groupingIdentity, physicalIdentity, linkKind, policy.GetPolicy(path), discovered.ViaDirectoryLink, identityError);
+                    return new ObservedPath(path, groupingIdentity, physicalIdentity, linkKind, policy.GetPolicy(path) | discovered.FolderPolicy, discovered.ViaDirectoryLink, identityError);
                 })
                 .GroupBy(observed => observed.GroupingIdentity, StringComparer.Ordinal)
                 .Select(group =>
@@ -1059,6 +1083,26 @@ public sealed class FontInventoryScanner : IDisposable
 
     private static string NormalizePath(string path) => FontPathComparison.Key(Path.GetFullPath(path));
 
+    private readonly record struct PendingDirectory(string Path, bool ViaLink, int LinkDepth, FontDirectoryPolicy InheritedPolicy);
+
+    // The published records a scan can reuse. A file is looked up by its path first, where its file system may have
+    // another device number since it was recorded, and then by its identity, which finds it after a move.
+    private sealed class ReusableRecords(IReadOnlyList<FontFileRecord> records, IReadOnlyList<ObservedFile> observed)
+    {
+        private readonly Dictionary<string, FontFileRecord> _byPath = records.DistinctBy(record => record.Path, FontPathComparison.Comparer).ToDictionary(record => record.Path, FontPathComparison.Comparer);
+        private readonly Dictionary<string, FontFileRecord> _byIdentity = records.DistinctBy(record => record.PhysicalIdentity, StringComparer.Ordinal).ToDictionary(record => record.PhysicalIdentity, StringComparer.Ordinal);
+        private readonly HashSet<string> _observedIdentities = observed.Select(file => file.PhysicalIdentity).ToHashSet(StringComparer.Ordinal);
+
+        internal FontFileRecord? Find(ObservedFile file)
+            => _byPath.TryGetValue(file.Path, out var record) && PhysicalFileIdentity.IsSameFile(record.PhysicalIdentity, file.PhysicalIdentity)
+                ? record
+                : _byIdentity.GetValueOrDefault(file.PhysicalIdentity);
+
+        // Whether a reused record's identity differs from the observed one and names no other file of this scan.
+        internal bool IsRemounted(ObservedFile file, FontFileRecord record)
+            => record.PhysicalIdentity != file.PhysicalIdentity && !_observedIdentities.Contains(record.PhysicalIdentity);
+    }
+
     // What the inspections of one scan share.
     private sealed record ScanMemory(FontBuffers Files, CoveragePages Pages);
 
@@ -1069,7 +1113,7 @@ public sealed class FontInventoryScanner : IDisposable
 
     private sealed record Listing(List<DiscoveredPath> Files, List<string> Inaccessible, List<string> VanishedLinks);
 
-    private sealed record DiscoveredPath(string Path, bool ViaDirectoryLink);
+    private sealed record DiscoveredPath(string Path, bool ViaDirectoryLink, FontDirectoryPolicy FolderPolicy);
 
     private sealed record ObservedPath(
         string Path,

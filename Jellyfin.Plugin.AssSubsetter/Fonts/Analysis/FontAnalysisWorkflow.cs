@@ -23,6 +23,7 @@ public sealed class FontAnalysisWorkflow
     private readonly Func<FontInventoryScanResult, IProgress<double>?, CancellationToken, Task> _validate;
     private readonly Func<AnalysisBatch, CancellationToken, Task<FontRenameCandidatePreparation>>? _prepare;
     private readonly Func<long, CancellationToken, Task>? _repairCandidates;
+    private readonly Func<CancellationToken, Task<bool>>? _ensureRuntimeSnapshot;
 
     /// <summary>Initializes a new instance of the <see cref="FontAnalysisWorkflow"/> class.</summary>
     /// <param name="repository">The versioned font catalog.</param>
@@ -60,6 +61,7 @@ public sealed class FontAnalysisWorkflow
                     }
                 }
             },
+            ensureRuntimeSnapshot: fontLibrary.EnsurePublishedSnapshotLoadedAsync,
             logger: logger)
     {
     }
@@ -72,7 +74,8 @@ public sealed class FontAnalysisWorkflow
         Func<FontInventoryScanResult, IProgress<double>?, CancellationToken, Task>? validate = null,
         Func<AnalysisBatch, CancellationToken, Task<FontRenameCandidatePreparation>>? prepare = null,
         Func<long, CancellationToken, Task>? repairCandidates = null,
-        ILogger? logger = null)
+        ILogger? logger = null,
+        Func<CancellationToken, Task<bool>>? ensureRuntimeSnapshot = null)
     {
         _repository = repository ?? throw new ArgumentNullException(nameof(repository));
         _refresh = refresh ?? throw new ArgumentNullException(nameof(refresh));
@@ -81,6 +84,7 @@ public sealed class FontAnalysisWorkflow
         _validate = validate ?? ((_, _, _) => Task.CompletedTask);
         _prepare = prepare;
         _repairCandidates = repairCandidates;
+        _ensureRuntimeSnapshot = ensureRuntimeSnapshot;
         _logger = logger ?? NullLogger.Instance;
     }
 
@@ -123,6 +127,11 @@ public sealed class FontAnalysisWorkflow
                 || current.Input != scan.Input || (scan.ReusedAnalysisBatchId is long scannedBatchId && scannedBatchId != reusedBatchId))
             {
                 throw new InvalidOperationException("The publication changed before its analysis could be reused.");
+            }
+
+            if (_ensureRuntimeSnapshot is not null && await _ensureRuntimeSnapshot(cancellationToken).ConfigureAwait(false))
+            {
+                _logger.LogInformation("[AssSubsetter] Loaded the published fonts for subtitles, which startup had not. GenerationId: {GenerationId}.", generationId);
             }
 
             if (_repairCandidates is not null)

@@ -146,7 +146,7 @@ public sealed class LegacyCmapTests
         }
 
         mappings['A'] = 7;
-        var cmap = LegacyCmap.BuildUnicodeCmap(mappings);
+        var cmap = CmapWriter.WindowsUnicode(mappings, []);
         var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(GeneratedAnalysisFont.Create(cmap)).Faces[0]);
 
         Assert.Equal(expectedEncoding, BinaryPrimitives.ReadUInt16BigEndian(cmap.AsSpan(6)));

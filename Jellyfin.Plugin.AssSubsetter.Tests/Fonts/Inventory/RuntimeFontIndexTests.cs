@@ -48,6 +48,16 @@ public sealed class RuntimeFontIndexTests
     }
 
     [Fact]
+    public void Find_ShouldAcceptNamesThatCannotBeNormalized()
+    {
+        var odd = Face(1, "Odd\uFFFEName");
+        var index = new RuntimeFontIndex([odd, Face(2, "Example")]);
+
+        Assert.Same(odd, index.Find(new FontDescriptor("Odd\uFFFEName", null, false, false), _ => true));
+        Assert.Null(index.Find(new FontDescriptor("\uFFFE", null, false, false), _ => true));
+    }
+
+    [Fact]
     public void Find_ShouldReturnTheOnlyExactFaceDespiteStyleMismatch()
     {
         var index = new RuntimeFontIndex([Face(1, italic: false, weight: 400)]);

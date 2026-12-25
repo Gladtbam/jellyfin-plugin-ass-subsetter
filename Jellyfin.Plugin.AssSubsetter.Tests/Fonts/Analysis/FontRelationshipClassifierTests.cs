@@ -524,6 +524,27 @@ public sealed class FontRelationshipClassifierTests
         Assert.Equal(["glyphs.bounded-difference"], result.EvidenceKeys);
     }
 
+    [Theory]
+    [InlineData(false, true, false)] // The newer release lost the glyph.
+    [InlineData(true, false, true)] // It filled one in.
+    [InlineData(true, true, true)] // It changed the width of a space.
+    public void Classify_NewerReleaseShouldNotReplaceAGlyphItLeavesBlank(bool olderBlank, bool newerBlank, bool replaces)
+    {
+        var older = Release(Face(coverage: Range(0, 1_599)), 1.003m) with { BlankCharacters = Blank(olderBlank) };
+        var newer = Release(GlyphVariant(Face(coverage: Range(0, 1_599), marker: "right"), 1), 1.004m) with { BlankCharacters = Blank(newerBlank) };
+
+        var result = _classifier.Classify(older, newer);
+        var swapped = _classifier.Classify(newer, older);
+
+        Assert.Equal(FontRelationshipKind.SmallGlyphDifference, result.Kind);
+        Assert.Equal((false, replaces), (result.LeftCanReplaceRight, result.RightCanReplaceLeft));
+        Assert.Equal((replaces, false), (swapped.LeftCanReplaceRight, swapped.RightCanReplaceLeft));
+        Assert.Equal(replaces, result.EvidenceKeys.Contains("version.newer"));
+
+        // U+0020 draws the same nothing in both.
+        static HashSet<uint> Blank(bool redrawn) => redrawn ? [0, 0x20] : [0x20];
+    }
+
     [Fact]
     public void Classify_RedrawnGlyphsNoCharacterMapsToShouldNotPassAsASmallGlyphDifference()
     {

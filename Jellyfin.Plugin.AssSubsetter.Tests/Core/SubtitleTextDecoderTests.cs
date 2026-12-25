@@ -88,8 +88,7 @@ public sealed class SubtitleTextDecoderTests
             var decoded = await SubtitleTextDecoder.ReadAllTextAsync(path, TestContext.Current.CancellationToken);
 
             Assert.Contains("你好世界", decoded.Text, StringComparison.Ordinal);
-            Assert.Equal(bytes.Length, decoded.Length);
-            Assert.Equal(File.GetLastWriteTimeUtc(path).Ticks, decoded.LastWriteTicks);
+            Assert.Equal(new SubtitleFileVersion(bytes.Length, File.GetLastWriteTimeUtc(path).Ticks), decoded.Version);
         }
         finally
         {

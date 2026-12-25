@@ -312,6 +312,7 @@ public sealed class SubtitleInterceptorMiddlewareTests : IDisposable
         Assert.Equal("0123456789", first.Body);
         Assert.Equal($"W/\"{itemId:N}_fingerprint\"", etag);
         Assert.NotEmpty(lastModified);
+        Assert.Equal("private, no-cache", first.Headers.CacheControl.ToString());
 
         Assert.Equal(304, (await SendAsync(("If-None-Match", etag))).Status);
         Assert.Equal(304, (await SendAsync(("If-Modified-Since", lastModified))).Status);
@@ -356,6 +357,7 @@ public sealed class SubtitleInterceptorMiddlewareTests : IDisposable
         Assert.Equal(0, context.Response.Headers.ContentRange.Count);
         Assert.Equal(0, context.Response.Headers.ETag.Count);
         Assert.Equal(0, context.Response.Headers.LastModified.Count);
+        Assert.Equal(0, context.Response.Headers.CacheControl.Count);
         Assert.Null(context.Response.ContentLength);
     }
 
@@ -585,6 +587,30 @@ public sealed class SubtitleInterceptorMiddlewareTests : IDisposable
         _mockLibraryManager.Verify(x => x.GetItemById<Video>(itemId, _userId), Times.Once);
         _mockMediaSourceManager.VerifyNoOtherCalls();
         _mockCacheService.VerifyNoOtherCalls();
+    }
+
+    [Theory]
+    [InlineData("?index=1", true)]
+    [InlineData("?mediaSourceId=other", true)]
+    [InlineData("?format=srt", true)]
+    [InlineData("?index=0&mediaSourceId=SOURCE&format=ass", false)]
+    [InlineData("?index=&mediaSourceId=&format=", false)]
+    public async Task InvokeAsync_LetsJellyfinServeWhatALegacyQueryAsksForInsteadOfTheRoute(string query, bool native)
+    {
+        var itemId = Guid.NewGuid();
+        var source = SetupExternalAss(itemId, "query.ass");
+        var cached = Path.Join(_tempDataPath, $"{itemId:N}_fingerprint.ass");
+        await File.WriteAllTextAsync(cached, "cached", TestContext.Current.CancellationToken);
+        _mockCacheService.Setup(s => s.GetOrGenerateSubtitleAsync(itemId, source, It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SubtitleResult(cached, "text/x-ssa", true));
+        var (context, capture) = CreateFileResultContext();
+        context.Request.Path = $"/Videos/{itemId:N}/source/Subtitles/0/Stream.ass";
+        context.Request.QueryString = new QueryString(query);
+
+        await CreateMiddleware().InvokeAsync(context);
+
+        Assert.Equal(native, _nextCalled);
+        Assert.Equal(native, capture.Result is null);
     }
 
     [Fact]

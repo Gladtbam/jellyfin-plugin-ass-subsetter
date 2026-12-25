@@ -17,9 +17,10 @@ internal sealed record SubsetSource(byte[] Data, bool KeepsHinting)
     private static readonly uint _cmapTag = OpenTypeTag.FromString("cmap");
 
     /// <summary>
-    /// Builds the copy of a Face, with a Unicode cmap in place of a legacy one (<see cref="LegacyCmap"/>), else a cmap
-    /// whose format 4 subtables declare the length they use (<see cref="Format4Length"/>), and a version 3.0 post table
-    /// in place of one HarfBuzz cannot read (<see cref="PostTable"/>). Every other table stays as it is.
+    /// Builds the copy of a Face, with a Unicode cmap in place of a legacy one (<see cref="LegacyCmap"/>), else one
+    /// subtable in place of several that map different characters (<see cref="UnicodeCmapUnion"/>), else a cmap whose
+    /// format 4 subtables declare the length they use (<see cref="Format4Length"/>), and a version 3.0 post table in place
+    /// of one HarfBuzz cannot read (<see cref="PostTable"/>). Every other table stays as it is.
     /// </summary>
     /// <param name="face">The bounds-checked Face table directory.</param>
     /// <returns>The copy, or <see langword="null"/> when hb-subset reads the Face itself, or the Face cannot stand alone.</returns>
@@ -28,7 +29,7 @@ internal sealed record SubsetSource(byte[] Data, bool KeepsHinting)
         ArgumentNullException.ThrowIfNull(face);
         var replacements = new Dictionary<uint, byte[]>();
         var legacy = LegacyCmap.UnicodeCmap(face);
-        if ((legacy ?? Format4Length.LengthenedCmap(face)) is { } cmap)
+        if ((legacy ?? UnicodeCmapUnion.UnitedCmap(face) ?? Format4Length.LengthenedCmap(face)) is { } cmap)
         {
             replacements[_cmapTag] = cmap;
         }

@@ -35,4 +35,26 @@ public sealed class FontAnalysisWorkflowTests
             Assert.Equal(_stepsThroughPublication, calls);
         }
     }
+    [Fact]
+    public async Task ReusedAnalysisLoadsTheRuntimeSnapshotOnlyOnceItIsKnownToMatchTheFolders()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var calls = new List<string>();
+        var repository = new InMemoryFontRepository();
+        var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+        var published = await repository.PublishAnalysisAsync(new AnalysisBatch { GenerationId = generation, Status = AnalysisBatchStatus.Complete, EvidenceVersion = FontDuplicateAnalyzer.CurrentEvidenceVersion, SummaryJson = "{}" }, token);
+        var workflow = new FontAnalysisWorkflow(
+            repository,
+            (_, _, _) => Task.FromResult(new FontInventoryScanResult(generation, false, FontAnalysisInputSnapshot.Empty, [])),
+            (_, _, _) => throw new InvalidOperationException("analyzed"),
+            (_, _, _) => throw new InvalidOperationException("published"),
+            (_, _, _) => { calls.Add("validate"); return Task.CompletedTask; },
+            repairCandidates: (_, _) => { calls.Add("repair"); return Task.CompletedTask; },
+            ensureRuntimeSnapshot: _ => { calls.Add("load"); return Task.FromResult(true); });
+
+        var result = await workflow.RunAsync(7, false, new Progress<double>(), token);
+
+        Assert.Equal(published.Id, result.BatchId);
+        Assert.Equal(["validate", "load", "repair"], calls);
+    }
 }

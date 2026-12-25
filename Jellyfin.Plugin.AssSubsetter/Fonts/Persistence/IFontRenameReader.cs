@@ -15,11 +15,6 @@ public interface IFontRenameReader
     /// <returns>Active immutable requests.</returns>
     Task<IReadOnlyList<OperationRequest>> LoadActiveRenameRequestsAsync(CancellationToken cancellationToken);
 
-    /// <summary>Loads filename requests including failures before batch allocation.</summary>
-    /// <param name="cancellationToken">Cancels the query.</param>
-    /// <returns>Saved filename authorizations.</returns>
-    Task<IReadOnlyList<OperationRequest>> LoadRenameStateRequestsAsync(CancellationToken cancellationToken);
-
     /// <summary>Reads lightweight publication and candidate metadata.</summary>
     /// <param name="requirements">The current compatible inputs.</param>
     /// <param name="cancellationToken">Cancels the read.</param>

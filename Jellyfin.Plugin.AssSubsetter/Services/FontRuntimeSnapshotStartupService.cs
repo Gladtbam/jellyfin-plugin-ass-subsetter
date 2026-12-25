@@ -291,7 +291,7 @@ public sealed class FontRuntimeSnapshotStartupService : BackgroundService
                 }
 
                 var source = rollback ? item.NewPath : item.OldPath;
-                if (publishedByPath[source].Any(file => string.Equals(file.PhysicalIdentity, item.Evidence.PhysicalIdentity, StringComparison.Ordinal)
+                if (publishedByPath[source].Any(file => PhysicalFileIdentity.IsSameFile(file.PhysicalIdentity, item.Evidence.PhysicalIdentity)
                     && (rollback || file.GenerationId == item.Evidence.GenerationId))
                     && !_quarantineFences.OriginalFilePresent(source, item.Evidence.PhysicalIdentity))
                 {

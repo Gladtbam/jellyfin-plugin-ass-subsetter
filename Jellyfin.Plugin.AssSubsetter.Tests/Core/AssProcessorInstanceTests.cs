@@ -67,7 +67,6 @@ public sealed class AssProcessorInstanceTests : IDisposable
         // shares the bold instance, and each instance named by its full name is pinned under its own name: the
         // italic one on its slnt axis too, which HarfBuzz writes as the italic angle.
         Assert.NotNull(artifact);
-        Assert.False(artifact.HasMissingFonts);
         var subsets = artifact.Fonts
             .Select(attachment => OpenTypeFontReader.Read(attachment.Data).Faces[0])
             .Select(face => (Face: face, Inspected: FontFaceInspector.Inspect(face)))

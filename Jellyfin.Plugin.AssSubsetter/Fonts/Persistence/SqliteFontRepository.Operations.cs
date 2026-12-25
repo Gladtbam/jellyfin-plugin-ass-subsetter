@@ -85,18 +85,6 @@ public sealed partial class SqliteFontRepository
         return [.. rows.Select(ToOperationRequest)];
     }
 
-    /// <summary>Loads filename requests including failures before batch allocation.</summary>
-    /// <param name="cancellationToken">Cancels the query.</param>
-    /// <returns>Saved filename authorizations.</returns>
-    public async Task<IReadOnlyList<OperationRequest>> LoadRenameStateRequestsAsync(CancellationToken cancellationToken)
-    {
-        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
-        await using var scope = context.ConfigureAwait(false);
-        var rows = await context.Set<OperationRequestRow>().Where(row => row.OperationKind == (int)FontOperationKind.NormalizeNames)
-            .OrderBy(row => row.Id).ToListAsync(cancellationToken).ConfigureAwait(false);
-        return [.. rows.Select(ToOperationRequest)];
-    }
-
     /// <summary>Loads the distinct operation kinds with durable pending authorization.</summary>
     /// <param name="cancellationToken">Cancels the read.</param>
     /// <returns>The operation kinds that still need processing.</returns>
@@ -186,6 +174,31 @@ public sealed partial class SqliteFontRepository
         var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var connectionScope = connection.ConfigureAwait(false);
         return await FindOperationByIdempotencyKeyAsync(connection, idempotencyKey.Trim(), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Loads the newest request that used a key or one of its numbered retry keys.</summary>
+    /// <param name="baseKey">The key of the first attempt.</param>
+    /// <param name="cancellationToken">A token that cancels the query.</param>
+    /// <returns>The newest attempt, or <see langword="null"/> when none was made.</returns>
+    public async Task<OperationRequest?> GetLatestAttemptAsync(string baseKey, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(baseKey);
+        var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var connectionScope = connection.ConfigureAwait(false);
+        var command = connection.CreateCommand();
+        await using var commandScope = command.ConfigureAwait(false);
+
+        // The range covers every key that starts with the retry prefix, and unlike LIKE it uses the unique key index.
+        command.CommandText = $"""
+            SELECT {OperationColumns} FROM operation_request
+            WHERE idempotency_key = $key OR (idempotency_key >= $prefix AND idempotency_key < $prefix || char(1114111))
+            ORDER BY id DESC LIMIT 1;
+            """;
+        command.Parameters.AddWithValue("$key", baseKey.Trim());
+        command.Parameters.AddWithValue("$prefix", OperationAttemptKey.Prefix(baseKey.Trim()));
+        var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var readerScope = reader.ConfigureAwait(false);
+        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? ReadOperationRequest(reader) : null;
     }
 
     /// <summary>Persists the lifecycle state of an existing operation request.</summary>

@@ -108,6 +108,27 @@ public sealed class FontRenameStateQueryTests : IDisposable
         Assert.Equal(batch.Id, page.Items[0].MaintenanceBatchId);
     }
 
+    [Fact]
+    public async Task RenamedRowOfARetainedReplacementCannotBeRolledBackAndSaysWhy()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var manifests = new InMemoryQuarantineManifestStore();
+        await PrepareAsync(2, manifests);
+        var current = await _candidates.GetCurrentAsync(token);
+        var request = await _candidates.CreateRequestAsync(current.GenerationId, current.AnalysisBatchId, current.RuleFingerprint, [1, 2], "history", token);
+        RenameItemRecord[] renamed = [.. FontOperationRequestPayloadCodec.ParseRenameExecution(request.RequestJson).Items.Select(item => item with { Status = RenameItemStatus.Renamed })];
+        await _repository.SaveMaintenanceBatchAsync(new MaintenanceBatch { Kind = FontOperationKind.NormalizeNames, OperationRequestId = request.Id, Status = MaintenanceBatchStatus.Complete, SummaryJson = "{}", RenameItems = renamed }, token);
+        await _repository.UpdateOperationAsync(request with { Status = OperationRequestStatus.Complete }, token);
+        await manifests.SaveAsync(QuarantinedDuplicateOf(renamed[0].NewPath), token);
+
+        var page = await _query.GetPageAsync("renamed", 1, 50, token);
+
+        var retained = Assert.Single(page.Items, row => row.Item.NewPath == renamed[0].NewPath);
+        Assert.False(retained.CanRollback);
+        Assert.Equal("retained-replacement", retained.Item.Error);
+        Assert.True(Assert.Single(page.Items, row => row.Item.NewPath == renamed[1].NewPath).CanRollback);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -117,26 +138,7 @@ public sealed class FontRenameStateQueryTests : IDisposable
         var manifests = new InMemoryQuarantineManifestStore();
         await PrepareAsync(2, anotherManifestDamaged ? new FontRenameCandidateServiceTests.UnreadableManifestStore(manifests) : manifests);
         var retainedPath = Path.Join(_root, "old-1.ttf");
-        await manifests.SaveAsync(new QuarantineManifest
-        {
-            Version = 2,
-            EvidenceVersion = FontDuplicateAnalyzer.CurrentEvidenceVersion,
-            BatchId = 100,
-            AnalysisBatchId = 200,
-            OperationIdempotencyKey = "previous-quarantine",
-            OperationRequestJson = "{}",
-            Items = [new QuarantineManifestItem
-            {
-                SourcePath = Path.Join(_root, "duplicate.ttf"),
-                SourcePhysicalIdentity = "duplicate",
-                StagingPath = Path.Join(_root, "quarantine", "staging"),
-                QuarantinePath = Path.Join(_root, "quarantine", "duplicate.ttf"),
-                Sha256 = new byte[32],
-                Replacements = [new QuarantineReplacementEvidence(101, retainedPath, 4, new byte[32])],
-                FaceReplacementProofs = [],
-                Status = QuarantineItemStatus.Quarantined
-            }]
-        }, token);
+        await manifests.SaveAsync(QuarantinedDuplicateOf(retainedPath), token);
 
         var page = await _query.GetPageAsync("pending", 1, 50, token);
 
@@ -157,6 +159,28 @@ public sealed class FontRenameStateQueryTests : IDisposable
         await _repository.SaveRenameCandidatesAsync(prepared with { State = prepared.State with { AnalysisBatchId = analysis.Id } }, _candidates.ReadRequirements(), null, CancellationToken.None);
         return analysis;
     }
+    private QuarantineManifest QuarantinedDuplicateOf(string replacementPath)
+        => new()
+        {
+            Version = 2,
+            EvidenceVersion = FontDuplicateAnalyzer.CurrentEvidenceVersion,
+            BatchId = 100,
+            AnalysisBatchId = 200,
+            OperationIdempotencyKey = "previous-quarantine",
+            OperationRequestJson = "{}",
+            Items = [new QuarantineManifestItem
+            {
+                SourcePath = Path.Join(_root, "duplicate.ttf"),
+                SourcePhysicalIdentity = "duplicate",
+                StagingPath = Path.Join(_root, "quarantine", "staging"),
+                QuarantinePath = Path.Join(_root, "quarantine", "duplicate.ttf"),
+                Sha256 = new byte[32],
+                Replacements = [new QuarantineReplacementEvidence(101, replacementPath, 4, new byte[32])],
+                FaceReplacementProofs = [],
+                Status = QuarantineItemStatus.Quarantined
+            }]
+        };
+
     private async Task PrepareAsync(int count = 1, IQuarantineManifestStore? quarantineManifests = null)
     {
         Directory.CreateDirectory(_root);

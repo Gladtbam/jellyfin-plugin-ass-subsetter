@@ -348,9 +348,7 @@ public sealed class RuntimeFontIndex
 
     private static string Normalize(string value)
     {
-        var normalizedValue = value.IsNormalized(NormalizationForm.FormKC)
-            ? value
-            : value.Normalize(NormalizationForm.FormKC);
+        var normalizedValue = FontNameText.ToCompatibilityForm(value);
         var result = new StringBuilder(normalizedValue.Length);
         var pendingSpace = false;
         foreach (var character in normalizedValue)

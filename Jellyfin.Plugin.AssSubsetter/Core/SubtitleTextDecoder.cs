@@ -41,14 +41,10 @@ internal static class SubtitleTextDecoder
     /// <returns>The decoded text and the file version it came from.</returns>
     internal static async Task<DecodedText> ReadAllTextAsync(string path, CancellationToken cancellationToken)
     {
-        var info = new FileInfo(path);
-        var length = info.Length;
-        var modified = info.LastWriteTimeUtc.Ticks;
+        var version = SubtitleFileVersion.Read(path);
         var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
         var text = Decode(bytes);
-        info.Refresh();
-        var unchanged = info.Exists && info.Length == length && info.LastWriteTimeUtc.Ticks == modified && bytes.Length == length;
-        return new DecodedText(text, unchanged ? length : -1, unchanged ? modified : 0);
+        return new DecodedText(text, bytes.Length == version.Length && SubtitleFileVersion.Read(path) == version ? version : null);
     }
 
     /// <summary>Decodes subtitle bytes.</summary>
@@ -163,7 +159,6 @@ internal static class SubtitleTextDecoder
 
     /// <summary>A decoded subtitle and the file version it was read from.</summary>
     /// <param name="Text">The decoded text.</param>
-    /// <param name="Length">The file size in bytes, or -1 when the file changed while it was read.</param>
-    /// <param name="LastWriteTicks">The file's last write time in UTC ticks, or 0 when the file changed while it was read.</param>
-    internal sealed record DecodedText(string Text, long Length, long LastWriteTicks);
+    /// <param name="Version">The version, or <see langword="null"/> when the file changed while it was read.</param>
+    internal sealed record DecodedText(string Text, SubtitleFileVersion? Version);
 }

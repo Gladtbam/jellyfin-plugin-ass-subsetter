@@ -587,6 +587,7 @@ public sealed partial class FontMaintenanceTaskTests
             },
             CancellationToken.None);
         OperationRequest? observed = null;
+        repository.ThrowOnFullAnalysisReads = true;
         using var executor = CreateExecutor(
             repository,
             quarantine: (request, _, _) =>
@@ -666,6 +667,85 @@ public sealed partial class FontMaintenanceTaskTests
 
         var refresh = await repository.GetOperationRequestByIdempotencyKeyAsync("maintenance-refresh:" + restore.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), CancellationToken.None);
         Assert.Equal(expectQueued, refresh is not null);
+    }
+
+    [Theory]
+    [InlineData(FontOperationKind.Quarantine, true, true)]
+    [InlineData(FontOperationKind.Quarantine, false, true)]
+    [InlineData(FontOperationKind.Restore, true, true)]
+    [InlineData(FontOperationKind.Restore, false, true)]
+    [InlineData(FontOperationKind.Restore, false, false)]
+    public async Task InterruptedMaintenance_ShouldQueueAnalysisForFontsItAlreadyMoved(FontOperationKind kind, bool cancelled, bool moved)
+    {
+        var repository = new InMemoryFontRepository();
+        var requestStore = new FontOperationRequestStore(repository, TimeProvider.System);
+        var analysis = await PublishOneQuarantineCandidateAsync(repository);
+        var batch = kind == FontOperationKind.Restore
+            ? await repository.SaveMaintenanceBatchAsync(Maintenance(0, 1) with { Items = [MovedItem(10, QuarantineItemStatus.Quarantined), MovedItem(11, QuarantineItemStatus.Quarantined)] }, CancellationToken.None)
+            : null;
+        var request = await requestStore.CreateAsync(kind, batch?.Id ?? analysis.Id, [10, 11], "interrupted", CancellationToken.None);
+        using var cancellation = new CancellationTokenSource();
+        async Task<MaintenanceBatch> StopHalfway(OperationRequest running)
+        {
+            var status = kind == FontOperationKind.Restore ? QuarantineItemStatus.Restored : QuarantineItemStatus.Quarantined;
+            if (moved)
+            {
+                await (batch is null
+                    ? repository.SaveMaintenanceBatchAsync(Maintenance(0, running.Id) with { Items = [MovedItem(10, status)] }, CancellationToken.None)
+                    : repository.UpdateMaintenanceBatchAsync(batch with { Items = [MovedItem(10, status)] }, CancellationToken.None));
+            }
+
+            if (cancelled)
+            {
+                await cancellation.CancelAsync();
+                cancellation.Token.ThrowIfCancellationRequested();
+            }
+
+            throw new InvalidDataException("damaged");
+        }
+
+        using var executor = CreateExecutor(repository, requestStore, quarantine: (running, _, _) => StopHalfway(running), restore: (running, _) => StopHalfway(running));
+
+        var thrown = await Record.ExceptionAsync(() => kind == FontOperationKind.Restore
+            ? executor.RestoreQuarantinedFontsAsync(cancellation.Token)
+            : executor.ExecutePendingOperationAsync(FontOperationKind.Quarantine, new InlineProgress(_ => { }), cancellation.Token));
+
+        Assert.True(cancelled ? thrown is OperationCanceledException : thrown is InvalidDataException);
+        Assert.Equal(cancelled ? OperationRequestStatus.Cancelled : OperationRequestStatus.Failed, (await repository.GetOperationRequestAsync(request.Id, CancellationToken.None))!.Status);
+        Assert.Equal(moved ? 1 : 0, repository.OperationRequests.Count(item => item.Kind == FontOperationKind.Analyze && item.Status == OperationRequestStatus.Pending));
+    }
+
+    [Fact]
+    public async Task ScheduledQuarantine_ShouldNotMistakeARequestImportedFromAnEarlierCatalogForItsOwn()
+    {
+        var repository = new InMemoryFontRepository();
+        var analysis = await PublishOneQuarantineCandidateAsync(repository);
+        var key = "scheduled-quarantine:" + analysis.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        // Recovery imports a request without its analysis, which the recreated catalog no longer has.
+        var imported = await repository.CreateOperationRequestAsync(
+            new OperationRequest
+            {
+                Kind = FontOperationKind.Quarantine,
+                Status = OperationRequestStatus.Complete,
+                IdempotencyKey = key,
+                RequestJson = FontOperationRequestPayloadCodec.CreateSelectionJson(analysis.Id, [77])
+            },
+            CancellationToken.None);
+        var executed = new List<OperationRequest>();
+        using var executor = CreateExecutor(
+            repository,
+            quarantine: (request, _, _) =>
+            {
+                executed.Add(request);
+                return Task.FromResult(Maintenance(44, request.Id));
+            });
+
+        await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Quarantine, 0, new InlineProgress(_ => { }), CancellationToken.None);
+        await executor.RunScheduledMaintenanceAsync(FontMaintenanceStages.Quarantine, 0, new InlineProgress(_ => { }), CancellationToken.None);
+
+        var own = Assert.Single(executed);
+        Assert.Equal(analysis.Id, own.AnalysisBatchId);
+        Assert.Equal(key + ":attempt:" + imported.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), own.IdempotencyKey);
     }
 
     private static QuarantineItemRecord MovedItem(long fileId, QuarantineItemStatus status)
@@ -849,7 +929,7 @@ public sealed partial class FontMaintenanceTaskTests
     {
         var repository = new InMemoryFontRepository();
         await CreateQuarantineRequestAsync(repository, "unreadable-quarantine", analysisBatchId: 5);
-        repository.ThrowOnFullAnalysisReads = true;
+        repository.SummaryReadFailure = new InvalidOperationException("The analysis cannot be read.");
         using var executor = CreateExecutor(repository);
 
         await Assert.ThrowsAsync<InvalidOperationException>(
@@ -857,7 +937,7 @@ public sealed partial class FontMaintenanceTaskTests
 
         var persisted = Assert.Single(repository.OperationRequests);
         Assert.Equal(OperationRequestStatus.Failed, persisted.Status);
-        Assert.Equal("Full analysis report loaded during reuse.", persisted.Error);
+        Assert.Equal("The analysis cannot be read.", persisted.Error);
     }
 
     [Fact]

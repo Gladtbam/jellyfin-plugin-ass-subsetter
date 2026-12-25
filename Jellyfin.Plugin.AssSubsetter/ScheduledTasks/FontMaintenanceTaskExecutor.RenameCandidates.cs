@@ -20,13 +20,13 @@ public sealed partial class FontMaintenanceTaskExecutor
         }
 
         var first = group[0];
-        var payload = SqliteFontRepository.ParseRenameRefresh(first.RequestJson);
+        var payload = FontRenameCandidateRules.ParseRefresh(first.RequestJson);
         var rootId = payload.CalculationRequestId ?? first.Id;
         try
         {
             var requirements = _candidateRequirements?.Invoke() ?? throw new InvalidOperationException("Candidate calculator is unavailable.");
             var context = await _repository.GetRenameCandidateContextAsync(requirements, cancellationToken).ConfigureAwait(false);
-            if (!SqliteFontRepository.RefreshMatchesPublication(context, payload, requirements) || context.State?.OperationRequestId != rootId)
+            if (!FontRenameCandidateRules.MatchesPublication(context, payload, requirements) || context.State?.OperationRequestId != rootId)
             {
                 await CompleteCandidateGroupAsync(group, OperationRequestStatus.Cancelled, "The candidate refresh was superseded.", null).ConfigureAwait(false);
                 if (_ensureCandidates is not null)

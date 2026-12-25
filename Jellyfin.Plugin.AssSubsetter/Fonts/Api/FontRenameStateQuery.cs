@@ -49,14 +49,15 @@ public sealed class FontRenameStateQuery
                 state.OperationRequestId,
                 state.Error);
         // A retained replacement backs a quarantined copy that purge and restore verify at its recorded path, so renaming it
-        // is refused. The row says so here instead of letting the administrator select it and have the whole request fail.
-        var retained = current && result.Items.Any(row => row.CanExecute)
+        // or rolling its name back is refused. The row says so here instead of letting the administrator select it.
+        var retained = result.Items.Any(row => row.CanRollback || (row.CanExecute && current))
             ? await _candidates.LoadRetainedReplacementPathsAsync(cancellationToken).ConfigureAwait(false)
             : null;
         var rows = result.Items.Select(row =>
         {
             var item = ToDto(row.Item);
-            var held = row.CanExecute && retained is not null && retained.Contains(row.Item.OldPath);
+            var held = retained is not null
+                && ((row.CanExecute && retained.Contains(row.Item.OldPath)) || (row.CanRollback && retained.Contains(row.Item.NewPath)));
             return new RenameStateItemDto(
                 row.Key,
                 row.MaintenanceBatchId,
@@ -64,7 +65,7 @@ public sealed class FontRenameStateQuery
                 row.GenerationId,
                 row.FileId,
                 row.CanExecute && current && !held,
-                row.CanRollback,
+                row.CanRollback && !held,
                 held ? item with { Error = item.Error ?? FontRenameCandidateService.RetainedReplacementReason } : item);
         }).ToArray();
         var canRefresh = result.Context.Publication?.Matches(_candidates.ReadRequirements()) == true;

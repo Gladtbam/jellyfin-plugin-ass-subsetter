@@ -26,4 +26,10 @@ public interface IFontOperationReader
     /// <param name="cancellationToken">A token that cancels the query.</param>
     /// <returns>The request, or <see langword="null"/> when the key is unknown.</returns>
     Task<OperationRequest?> GetOperationRequestByIdempotencyKeyAsync(string idempotencyKey, CancellationToken cancellationToken);
+
+    /// <summary>Loads the newest request that used a key or one of its numbered retry keys.</summary>
+    /// <param name="baseKey">The key of the first attempt, as passed to <see cref="OperationAttemptKey"/>.</param>
+    /// <param name="cancellationToken">A token that cancels the query.</param>
+    /// <returns>The newest attempt, or <see langword="null"/> when none was made.</returns>
+    Task<OperationRequest?> GetLatestAttemptAsync(string baseKey, CancellationToken cancellationToken);
 }

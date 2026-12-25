@@ -138,8 +138,11 @@ public sealed class FontRelationshipClassifier
         if (SmallGlyphDifference(left, right, differingGlyphs))
         {
             // A newer release of the same font that redraws a few glyphs, and keeps the mapping, layout, hinting and
-            // font-wide metrics of the older one, replaces it: the redrawn glyphs are the vendor's corrections.
+            // font-wide metrics of the older one, replaces it: the redrawn glyphs are the vendor's corrections. One that
+            // draws nothing where the older one draws a glyph would lose that character, so both releases stay.
             (var leftReplaces, var rightReplaces) = NewerReleaseDirections(left, right);
+            leftReplaces &= !BlanksAnyOf(differingGlyphs, left, right);
+            rightReplaces &= !BlanksAnyOf(differingGlyphs, right, left);
             return new FontRelationshipResult(
                 FontRelationshipKind.SmallGlyphDifference,
                 leftReplaces,
@@ -397,6 +400,9 @@ public sealed class FontRelationshipClassifier
         (var leftNames, var rightNames) = ReplacementDirections(left, right);
         return (order > 0 && leftNames, order < 0 && rightNames);
     }
+
+    private static bool BlanksAnyOf(uint[] characters, FontFaceEvidence kept, FontFaceEvidence removed)
+        => characters.Any(character => kept.BlankCharacters.Contains(character) && !removed.BlankCharacters.Contains(character));
 
     private static bool OnlySemanticGroupDiffers(FontFaceEvidence left, FontFaceEvidence right, FontSemanticGroup differingGroup)
     {

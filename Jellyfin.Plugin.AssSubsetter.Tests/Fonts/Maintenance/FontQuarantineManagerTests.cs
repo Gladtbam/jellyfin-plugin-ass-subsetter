@@ -1482,16 +1482,20 @@ public sealed class FontQuarantineManagerTests
         Assert.False(fixture.FileSystem.FileExists(fixture.SourcePath));
     }
 
-    [Fact]
-    public async Task ReconcileAsync_ShouldNotDeleteRecreatedSourceForCompletedQuarantine()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReconcileAsync_ShouldKeepACompletedQuarantineWhenAFileAppearsAtItsOldPath(bool sameContent)
     {
         var fixture = await QuarantineFixture.CreateAsync(sameVolume: true);
         await fixture.Manager.QuarantineAsync(fixture.Request, null, CancellationToken.None);
-        fixture.FileSystem.Add(fixture.SourcePath, [1, 2, 3, 4], DateTimeOffset.UnixEpoch);
+        fixture.FileSystem.Add(fixture.SourcePath, sameContent ? [1, 2, 3, 4] : [9, 9], DateTimeOffset.UnixEpoch);
 
         await fixture.Manager.ReconcileAsync(CancellationToken.None);
 
         Assert.True(fixture.FileSystem.FileExists(fixture.SourcePath));
+        // Any other state would keep the copy from ever expiring.
+        Assert.Equal(QuarantineItemStatus.Quarantined, Assert.Single(Assert.Single(await fixture.ManifestStore.LoadAllAsync(CancellationToken.None)).Items).Status);
     }
 
     [Fact]

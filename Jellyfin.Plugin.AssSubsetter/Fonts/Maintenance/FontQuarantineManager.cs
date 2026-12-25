@@ -404,7 +404,7 @@ public sealed class FontQuarantineManager
             return current is not null
                 && current.Size == item.Size
                 && current.ModifiedUtc == item.ModifiedUtc
-                && string.Equals(current.PhysicalIdentity, item.SourcePhysicalIdentity, StringComparison.Ordinal);
+                && PhysicalFileIdentity.IsSameFile(item.SourcePhysicalIdentity, current.PhysicalIdentity);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -823,7 +823,9 @@ public sealed class FontQuarantineManager
                 }).ConfigureAwait(false);
         }
 
-        if (_fileSystem.FileExists(item.SourcePath)
+        // Once quarantined, the source is gone: a file at its path is a new one, which says nothing about the copy.
+        if (item.Status != QuarantineItemStatus.Quarantined
+            && _fileSystem.FileExists(item.SourcePath)
             && !await SourceSafetyMatchesAsync(batchId, item, cancellationToken).ConfigureAwait(false))
         {
             await manifest.SaveAsync(
@@ -890,14 +892,20 @@ public sealed class FontQuarantineManager
             return false;
         }
 
+        // A quarantined item is settled, even when a new file has appeared at its old path.
+        if (item.Status == QuarantineItemStatus.Quarantined)
+        {
+            return false;
+        }
+
         if (_fileSystem.FileExists(item.SourcePath))
         {
             return true;
         }
 
-        // Only the quarantine copy remains. A quarantined item is settled, and a copy that already failed verification
-        // stays failed. Any other state completes once its replacements are back, which their lengths rule out cheaply.
-        if (item.Status is QuarantineItemStatus.Quarantined or QuarantineItemStatus.FailedVerification)
+        // Only the quarantine copy remains. One that already failed verification stays failed. Any other state completes
+        // once its replacements are back, which their lengths rule out cheaply.
+        if (item.Status == QuarantineItemStatus.FailedVerification)
         {
             return false;
         }
@@ -1488,8 +1496,7 @@ public sealed class FontQuarantineManager
                 : await _fileSystem.ReadMetadataAsync(item.SourcePath, cancellationToken).ConfigureAwait(false);
             if (current is null
                 || current.LinkCount != 1
-                || string.IsNullOrEmpty(item.SourcePhysicalIdentity)
-                || !string.Equals(current.PhysicalIdentity, item.SourcePhysicalIdentity, StringComparison.Ordinal)
+                || !PhysicalFileIdentity.IsSameFile(item.SourcePhysicalIdentity, current.PhysicalIdentity)
                 || !RecoveryPathsSafe(batchId, item))
             {
                 return SourceState.Unsafe;

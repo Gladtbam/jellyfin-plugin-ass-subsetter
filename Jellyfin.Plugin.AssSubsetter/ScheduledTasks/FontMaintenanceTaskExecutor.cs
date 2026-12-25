@@ -270,37 +270,25 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
                 return new FontTaskExecutionResult(null, FontTaskOutcome.RequestMissing);
             }
 
-            var analysis = await _repository.GetLatestCompleteAnalysisAsync(cancellationToken).ConfigureAwait(false);
-            if (analysis is null)
+            var latest = await _repository.GetLatestCompleteAnalysisSummaryAsync(cancellationToken).ConfigureAwait(false);
+            if (latest is null)
             {
                 return new FontTaskExecutionResult(null, FontTaskOutcome.AnalysisMissing);
             }
 
+            var analysis = latest.Value.Summary;
             if (!await IsCurrentAsync(analysis, cancellationToken).ConfigureAwait(false))
             {
                 return new FontTaskExecutionResult(analysis.Id, FontTaskOutcome.AnalysisStale);
             }
 
-            long[] selectedFileIds =
-            [
-                .. analysis.Groups
-                    .SelectMany(group => group.Members)
-                    .Where(member => member.Decision == DuplicateGroupMemberDecision.QuarantineCandidate)
-                    .Select(member => member.FileId)
-                    .Distinct()
-                    .Order()
-            ];
-            if (selectedFileIds.Length == 0)
+            var selectedFileIds = await _repository.LoadQuarantineCandidateFileIdsAsync(analysis.Id, null, cancellationToken).ConfigureAwait(false);
+            if (selectedFileIds.Count == 0)
             {
                 return new FontTaskExecutionResult(analysis.Id, FontTaskOutcome.NoCandidates);
             }
 
-            var scheduled = await _requestStore.CreateAsync(
-                FontOperationKind.Quarantine,
-                analysis.Id,
-                selectedFileIds,
-                "scheduled-quarantine:" + analysis.Id.ToString(CultureInfo.InvariantCulture),
-                cancellationToken).ConfigureAwait(false);
+            var scheduled = await _requestStore.CreateScheduledQuarantineAsync(analysis.Id, selectedFileIds, cancellationToken).ConfigureAwait(false);
             if (scheduled.Status != OperationRequestStatus.Pending)
             {
                 var outcome = scheduled.Status == OperationRequestStatus.Running
@@ -376,6 +364,39 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
         {
             // The maintenance itself succeeded; the next scheduled analysis catches up instead.
             _logger.LogWarning(exception, "[AssSubsetter] Could not queue a font analysis after {Kind} request {RequestId} moved fonts.", request.Kind, request.Id);
+        }
+    }
+
+    /// <summary>
+    ///     Queues the same analysis after a quarantine or restore that was cancelled or failed part way, for the fonts it had
+    ///     already moved. Every moved item is saved as it finishes, so the stored batch tells which ones those are.
+    /// </summary>
+    /// <param name="request">The interrupted maintenance request.</param>
+    /// <param name="restoredBefore">The selected files the batch had already restored before this request ran.</param>
+    private async Task QueueRefreshAfterInterruptionAsync(OperationRequest request, IReadOnlySet<long> restoredBefore)
+    {
+        if (request.Kind is not (FontOperationKind.Quarantine or FontOperationKind.Restore))
+        {
+            // A rename batch records in its manifest that it owes an analysis, and recovery queues it.
+            return;
+        }
+
+        try
+        {
+            var batch = request.Kind == FontOperationKind.Quarantine
+                ? await _repository.GetMaintenanceBatchByOperationRequestAsync(request.Id, CancellationToken.None).ConfigureAwait(false)
+                : JsonSerializer.Deserialize<FontOperationRequestPayload>(request.RequestJson, _jsonOptions) is { } payload
+                    ? await _repository.GetMaintenanceBatchAsync(payload.BatchId, CancellationToken.None).ConfigureAwait(false)
+                    : null;
+            if (batch is not null)
+            {
+                await QueueRefreshAfterFileChangesAsync(request, batch, restoredBefore).ConfigureAwait(false);
+            }
+        }
+        catch (Exception exception)
+        {
+            // The interruption itself is what the caller has to see.
+            _logger.LogWarning(exception, "[AssSubsetter] Could not read what the interrupted {Kind} request {RequestId} had moved.", request.Kind, request.Id);
         }
     }
 
@@ -577,7 +598,7 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
             : null);
     }
 
-    private async Task<bool> IsCurrentAsync(AnalysisBatch analysis, CancellationToken cancellationToken)
+    private async Task<bool> IsCurrentAsync(AnalysisBatchSummary analysis, CancellationToken cancellationToken)
         => analysis.Status == AnalysisBatchStatus.Complete
             && await _repository.GetPublishedInventoryGenerationAsync(cancellationToken).ConfigureAwait(false) == analysis.GenerationId;
 
@@ -588,7 +609,7 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
             return false;
         }
 
-        var analysis = await _repository.GetAnalysisBatchAsync(request.AnalysisBatchId.Value, cancellationToken).ConfigureAwait(false);
+        var analysis = await _repository.GetAnalysisSummaryAsync(request.AnalysisBatchId.Value, cancellationToken).ConfigureAwait(false);
         return analysis is not null && await IsCurrentAsync(analysis, cancellationToken).ConfigureAwait(false);
     }
 
@@ -610,7 +631,17 @@ public sealed partial class FontMaintenanceTaskExecutor : IFontMaintenanceTaskEx
 
         var stopwatch = Stopwatch.StartNew();
         var restoredBefore = await LoadRestoredBeforeAsync(request, cancellationToken).ConfigureAwait(false);
-        var batch = await operation(request, cancellationToken).ConfigureAwait(false);
+        MaintenanceBatch batch;
+        try
+        {
+            batch = await operation(request, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            await QueueRefreshAfterInterruptionAsync(request, restoredBefore).ConfigureAwait(false);
+            throw;
+        }
+
         var logLevel = batch.Status == MaintenanceBatchStatus.Complete ? LogLevel.Information : LogLevel.Warning;
         if (_logger.IsEnabled(logLevel))
         {

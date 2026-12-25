@@ -1,5 +1,6 @@
 using System;
 using System.Text;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.Naming;
 
@@ -7,14 +8,9 @@ internal static class FontNamingComponent
 {
     internal static string Normalize(string value)
     {
-        for (var position = 0; position < value.Length;)
+        if (!FontNameText.IsNormalizable(value))
         {
-            if (!Rune.TryGetRuneAt(value, position, out var rune))
-            {
-                throw new NamingEvaluationException("invalid-unicode");
-            }
-
-            position += rune.Utf16SequenceLength;
+            throw new NamingEvaluationException("invalid-unicode");
         }
 
         var normalized = value.Trim().Normalize(NormalizationForm.FormC);

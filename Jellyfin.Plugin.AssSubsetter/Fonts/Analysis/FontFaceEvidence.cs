@@ -96,6 +96,9 @@ public sealed record FontFaceEvidence
     public IReadOnlyDictionary<uint, ReadOnlyMemory<byte>> CharacterFingerprints { get; init; }
         = new Dictionary<uint, ReadOnlyMemory<byte>>();
 
+    /// <summary>Gets the encoded characters whose glyph draws nothing, such as spaces, among <see cref="CharacterFingerprints"/>.</summary>
+    public IReadOnlySet<uint> BlankCharacters { get; init; } = new HashSet<uint>();
+
     /// <summary>
     /// Gets the digest of every glyph that no character or variation sequence maps to, such as the vertical and alternate
     /// forms only layout tables reach. Empty when it was not computed.

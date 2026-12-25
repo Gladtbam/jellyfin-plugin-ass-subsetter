@@ -119,7 +119,7 @@ public static class OpenTypeFontReader
         return new OpenTypeFace(faceIndex, directoryOffset, scalerType, tables);
     }
 
-    private static void EnsureRange(int sourceLength, int offset, int length, string field)
+    internal static void EnsureRange(int sourceLength, int offset, int length, string field)
     {
         if (offset < 0 || length < 0 || offset > sourceLength - length)
         {

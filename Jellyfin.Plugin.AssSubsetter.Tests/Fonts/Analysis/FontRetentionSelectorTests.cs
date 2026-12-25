@@ -161,6 +161,33 @@ public sealed class FontRetentionSelectorTests
         });
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // Collections are planned as a whole component.
+    public void Select_ShouldNotLetALinkStandInForAFile(bool collections)
+    {
+        // The links rank highest and point to the two files, so keeping only them would leave nothing behind them.
+        var preferred = FontDirectoryPolicy.Preferred;
+        FontRetentionFace[] Faces(long fileId) => collections ? [Face(fileId), Face(fileId + 10)] : [Face(fileId)];
+        var snapshot = Snapshot(
+            File(1, "a.ttc", 100, Faces(1), FontDirectoryPolicy.None),
+            File(2, "b.ttc", 100, Faces(2), FontDirectoryPolicy.None),
+            File(3, "link-a.ttc", 100, Faces(3), preferred) with { LinkKind = FontLinkKind.SymbolicOrReparsePoint },
+            File(4, "link-b.ttc", 100, Faces(4), preferred) with { LinkKind = FontLinkKind.SymbolicOrReparsePoint });
+        FontRelationRecord[] relations =
+        [
+            .. from left in Enumerable.Range(1, 4)
+               from right in Enumerable.Range(left + 1, 4 - left)
+               from offset in collections ? new[] { 0, 10 } : [0]
+               select BothDirections(left + offset, right + offset)
+        ];
+
+        var plan = _selector.Select(relations, snapshot);
+
+        Assert.Equal([2L], plan.QuarantineFiles.Select(file => file.FileId));
+        Assert.Equal([1L], Assert.Single(plan.Groups).RetainedFileIds);
+    }
+
     [Fact]
     public void Select_ShouldAwardTheNewestModificationBonusOnlyToTheNewestFile()
     {

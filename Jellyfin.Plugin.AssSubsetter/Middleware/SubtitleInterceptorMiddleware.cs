@@ -136,7 +136,8 @@ public class SubtitleInterceptorMiddleware
 
             try
             {
-                if (await TryServeProcessedSubtitleAsync(context, video, itemId, mediaSourceId, subtitleIndex).ConfigureAwait(false))
+                if (!OverridesRoute(context.Request.Query, mediaSourceId, subtitleIndex)
+                    && await TryServeProcessedSubtitleAsync(context, video, itemId, mediaSourceId, subtitleIndex).ConfigureAwait(false))
                 {
                     return;
                 }
@@ -202,6 +203,18 @@ public class SubtitleInterceptorMiddleware
         return true;
     }
 
+    // Jellyfin's other legacy query parameters replace the route's track or format too, so such a request can ask for a
+    // track or format other than the one its path names.
+    private static bool OverridesRoute(IQueryCollection query, string mediaSourceId, int subtitleIndex)
+    {
+        return Overrides("mediaSourceId", mediaSourceId)
+            || Overrides("index", subtitleIndex.ToString(CultureInfo.InvariantCulture))
+            || Overrides("format", "ass");
+
+        bool Overrides(string name, string routeValue)
+            => query[name].ToString() is { Length: > 0 } value && !string.Equals(value, routeValue, StringComparison.OrdinalIgnoreCase);
+    }
+
     // Returns false when Jellyfin should serve the request itself.
     private async Task<bool> TryServeProcessedSubtitleAsync(HttpContext context, Video video, Guid itemId, string mediaSourceId, int subtitleIndex)
     {
@@ -259,6 +272,10 @@ public class SubtitleInterceptorMiddleware
         {
             cors.ApplyResult(cors.EvaluatePolicy(context, policy), context.Response);
         }
+
+        // Without this a client may reuse its copy for a while without asking, and show the subtitle as it was before an
+        // edit or a font change. The access token belongs to one user, so shared caches are kept out.
+        context.Response.Headers.CacheControl = "private, no-cache";
 
         // The cache file name is the cache identity, so a repeat load of a multi-megabyte subtitle can be answered with
         // 304. The tag is weak because regenerating the same identity picks new random font names: the content is

@@ -15,21 +15,6 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 /// <content>Analysis projections loaded within one catalog read snapshot.</content>
 public sealed partial class SqliteFontRepository
 {
-    /// <summary>Loads the latest completed report for the published generation, including Face scores, relations, and duplicate groups.</summary>
-    /// <param name="cancellationToken">Cancels the read.</param>
-    /// <returns>The completed report from one read snapshot, or <see langword="null"/> when no completed report is published.</returns>
-    /// <exception cref="InvalidDataException">The persisted Face score data is invalid.</exception>
-    public async Task<AnalysisBatch?> GetLatestCompleteAnalysisAsync(CancellationToken cancellationToken)
-    {
-        var context = await _database.OpenContextAsync(cancellationToken).ConfigureAwait(false);
-        await using var scope = context.ConfigureAwait(false);
-        var transaction = await BeginReadSnapshotAsync(context, cancellationToken).ConfigureAwait(false);
-        await using var transactionScope = transaction.ConfigureAwait(false);
-        var row = await PublishedCompleteAnalysisBatches(context)
-            .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
-        return row is null ? null : await LoadAnalysisRecordAsync(context, row, cancellationToken).ConfigureAwait(false);
-    }
-
     /// <summary>Reads the published generation, completed batch metadata, and saved inputs in one query.</summary>
     /// <param name="validateFaceScores">Whether to read and validate the saved Face scores.</param>
     /// <param name="cancellationToken">Cancels the query.</param>

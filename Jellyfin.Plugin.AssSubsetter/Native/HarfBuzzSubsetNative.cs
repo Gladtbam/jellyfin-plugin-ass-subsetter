@@ -148,7 +148,9 @@ public static partial class HarfBuzzSubsetNative
     /// <param name="unicodeCodepoints">A collection of Unicode codepoints to retain.</param>
     /// <param name="options">Instance and legacy-table choices for this subset.</param>
     /// <param name="logger">The logger for warnings/errors.</param>
-    /// <returns>The subsetted binary font data, or null if subsetting failed.</returns>
+    /// <returns>The subsetted binary font data, or null if this font cannot be subset.</returns>
+    /// <exception cref="DllNotFoundException">HarfBuzz is not installed for this platform.</exception>
+    /// <exception cref="EntryPointNotFoundException">The HarfBuzz that loaded has no subsetter.</exception>
     internal static byte[]? SubsetFont(byte[] fontData, uint faceIndex, IEnumerable<uint> unicodeCodepoints, HarfBuzzSubsetOptions options, ILogger logger)
     {
         ArgumentNullException.ThrowIfNull(fontData);
@@ -207,18 +209,10 @@ public static partial class HarfBuzzSubsetNative
 
             return result;
         }
-        catch (DllNotFoundException ex)
+        catch (Exception ex) when (ex is not (DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or OutOfMemoryException))
         {
-            logger.LogError(ex, "[AssSubsetter] Failed to load libHarfBuzzSharp. Ensure it is included in the Jellyfin environment.");
-            return null;
-        }
-        catch (EntryPointNotFoundException ex)
-        {
-            logger.LogError(ex, "[AssSubsetter] hb_subset symbols not found in libHarfBuzzSharp. The native library might lack subsetting support.");
-            return null;
-        }
-        catch (Exception ex)
-        {
+            // Something is wrong with this font. Without a working HarfBuzz, or without memory, every font would come out
+            // missing, and the caller must not keep that output as if the fonts were at fault.
             logger.LogError(ex, "[AssSubsetter] Exception occurred during font subsetting via HarfBuzzSharp.");
             return null;
         }
@@ -263,10 +257,6 @@ public static partial class HarfBuzzSubsetNative
             }
 
             return ReadTable(face, _fvarTag, fvar => ChooseAxisLocations(fvar, requestedWeight));
-        }
-        catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException)
-        {
-            return [];
         }
         finally
         {
@@ -439,7 +429,7 @@ public static partial class HarfBuzzSubsetNative
     private static SubsetPlan Plan(nint face, uint[] codepoints, HarfBuzzSubsetOptions options)
     {
         // A symbol cmap whose first character cannot be read is addressed as the usual U+F000 page.
-        var symbol = ReadTable(face, _cmapTag, static cmap => FontFaceInspector.SymbolSubtable(cmap) is null ? (uint?)null : FontFaceInspector.ReadSymbolOffset(cmap) ?? 0xF000U);
+        var symbol = ReadTable(face, _cmapTag, static cmap => CmapReader.SymbolSubtable(cmap) is null ? (uint?)null : CmapReader.ReadSymbolOffset(cmap) ?? 0xF000U);
 
         // HarfBuzz 8.3 keeps the CFF2 charstrings' blends while dropping fvar when asked to instance them, so the
         // result would draw the default outlines under the pinned weight. libass draws that default instance anyway.

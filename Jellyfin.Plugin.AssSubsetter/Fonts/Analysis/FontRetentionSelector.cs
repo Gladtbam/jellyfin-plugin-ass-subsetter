@@ -276,6 +276,7 @@ public sealed class FontRetentionSelector
                 [
                     .. Enumerable.Range(0, component.Length)
                         .Where(candidateIndex => candidateIndex != targetIndex
+                                                 && component[candidateIndex].LinkKind == FontLinkKind.None
                                                  && Rank(scores[component[candidateIndex].FileId], component[candidateIndex].DirectoryPolicy).CompareTo(targetRank) >= 0
                                                  && component[candidateIndex].Faces.Any(candidateFace =>
                                                      string.Equals(candidateFace.Technology, targetFace.Technology, StringComparison.Ordinal)
@@ -572,9 +573,12 @@ public sealed class FontRetentionSelector
         FontRetentionFile target,
         IReadOnlyDictionary<(long Left, long Right), FontRelationRecord> relations)
     {
-        return target.Faces.All(targetFace => candidate.Faces.Any(candidateFace =>
-            string.Equals(candidateFace.Technology, targetFace.Technology, StringComparison.Ordinal)
-            && CanReplaceFace(candidateFace.FaceId, targetFace.FaceId, relations)));
+        // A link holds no font of its own: the file it points to can be the very one it would replace, or another that
+        // this plan removes.
+        return candidate.LinkKind == FontLinkKind.None
+            && target.Faces.All(targetFace => candidate.Faces.Any(candidateFace =>
+                string.Equals(candidateFace.Technology, targetFace.Technology, StringComparison.Ordinal)
+                && CanReplaceFace(candidateFace.FaceId, targetFace.FaceId, relations)));
     }
 
     private static bool CanReplaceFace(

@@ -428,6 +428,42 @@ Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,𠮷野家
         Assert.True(new HashSet<uint>(text.Select(c => (uint)c)).SetEquals(entry.Value));
     }
 
+    [Theory]
+    [InlineData("Default,A", false)]
+    [InlineData("Unknown,A", true)] // No style is named Default, so libass falls back to its built-in one.
+    [InlineData("Unknown,{\\fnArial}A", false)]
+    [InlineData("Unknown,{\\fnArial}{\\fn}A", true)]
+    [InlineData("Unknown,{\\rMain}A", false)]
+    [InlineData("Main,{\\rDefault}A", true)]
+    [InlineData("Unknown,{\\p1}m 0 0", false)] // Nothing is looked up in the font.
+    public void DrawsUnnamedFont_ShouldFindTextInAFamilyTheScriptDoesNotName(string fields, bool expected)
+    {
+        var defaultStyle = fields.StartsWith("Default", StringComparison.Ordinal) ? "Style: Default,Arial\n" : string.Empty;
+        var script = "[V4+ Styles]\nFormat: Name, Fontname\nStyle: Main,Arial\n" + defaultStyle + "[Events]\nFormat: Style, Text\nDialogue: " + fields;
+
+        Assert.Equal(expected, AssDocumentParser.DrawsUnnamedFont(script, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public void DrawsUnnamedFont_ShouldFindAStyleWhoseFormatHasNoFontname()
+    {
+        const string Script = "[V4+ Styles]\nFormat: Name, Bold\nStyle: Main,0\n[Events]\nFormat: Style, Text\nDialogue: Main,A";
+
+        Assert.True(AssDocumentParser.DrawsUnnamedFont(Script, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public void ExtractUsedCharacters_ShouldReadEveryTagOfALongUnclosedTransition()
+    {
+        // libass reads the arguments of an unclosed \t( as tags of the block, each time to its end.
+        const int Count = 20_000;
+        var chain = string.Concat(Enumerable.Range(0, Count).Select(index => $"\\t(\\fnFont{index}"));
+
+        var result = ParseOverride("{\\t(\\b1)" + chain + "}A{\\t(\\fnLast)}B");
+
+        Assert.Equal([$"Font{Count - 1}:700:A", "Last:700:B"], result.Select(pair => $"{pair.Key.FontName}:{pair.Key.Weight}:{(char)pair.Value.Single()}").Order());
+    }
+
     private Dictionary<FontDescriptor, HashSet<uint>> ParseOverride(string text)
     {
         WriteAss(OverrideStyles + "[Events]\nFormat: Style, Text\nDialogue: Default," + text);

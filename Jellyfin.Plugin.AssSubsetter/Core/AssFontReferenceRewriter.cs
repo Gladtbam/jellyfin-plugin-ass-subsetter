@@ -51,7 +51,7 @@ internal static class AssFontReferenceRewriter
 
         public void OnOverrideFontName(int start, int length) => Add(start, length, start + length);
 
-        public void OnFont(ReadOnlySpan<char> family, int weight, bool italic)
+        public void OnFont(ReadOnlySpan<char> family, int weight, bool italic, bool named)
         {
         }
 

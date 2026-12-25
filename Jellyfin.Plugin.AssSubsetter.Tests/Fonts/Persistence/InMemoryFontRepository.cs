@@ -37,7 +37,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
     public Task<FontRenameStatePage> LoadRenameStatePageAsync(string status, int page, int pageSize, FontRenameCandidateReadRequirements requirements, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        SqliteFontRepository.ValidateRenameStateFilter(status);
+        FontRenameCandidateRules.ValidateStatusFilter(status);
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, FontPageLimits.MaximumPageSize);
         lock (_sync)
@@ -71,7 +71,8 @@ internal sealed class InMemoryFontRepository : IFontRepository
                 if (FontRenameStateIdentity.Category(item.Status, item.Error) != status) continue;
                 var key = Key(item);
                 var rollback = item.Status == RenameItemStatus.Renamed && item.MaintenanceBatchId.HasValue
-                    && !(latest[key].OperationRequestId > item.OperationRequestId && latest[key].Status is RenameItemStatus.RolledBack or RenameItemStatus.RollingBack);
+                    && !outcomes.Any(later => later.OperationRequestId > item.OperationRequestId && Key(later) == key
+                        && later.Status is RenameItemStatus.RolledBack or RenameItemStatus.RollingBack);
                 rows.Add(new("execution:" + item.OperationRequestId + ":" + item.MaintenanceBatchId + ":" + key, item.MaintenanceBatchId, item.OperationRequestId, item.Evidence.GenerationId, item.FileId, false, rollback, item));
             }
 
@@ -123,7 +124,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
-            SqliteFontRepository.ValidateRenameCandidateWrite(RenameContext(requirements), state, requirements);
+            FontRenameCandidateRules.ValidateWrite(RenameContext(requirements), state, requirements);
             if (_renameCandidateState?.OperationRequestId is long currentRequest && state.OperationRequestId != currentRequest
                 && (state.Status != FontRenameCandidateGenerationStatus.Pending || (state.OperationRequestId is null || state.OperationRequestId < currentRequest)))
             {
@@ -140,7 +141,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
-            SqliteFontRepository.ValidateRenameCandidateWrite(RenameContext(requirements), preparation.State, requirements);
+            FontRenameCandidateRules.ValidateWrite(RenameContext(requirements), preparation.State, requirements);
             if (_renameCandidateState?.OperationRequestId != expectedRequestId || preparation.State.OperationRequestId != expectedRequestId)
             {
                 throw new InvalidOperationException("A newer rename candidate request has replaced this calculation.");
@@ -168,7 +169,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
         var batch = _analysisBatches.Where(item => item.GenerationId == _publishedGenerationId && item.Status == AnalysisBatchStatus.Complete)
             .OrderByDescending(item => item.CompletedUtc).ThenByDescending(item => item.Id).FirstOrDefault();
         FontPublishedAnalysisContext? publication = batch is null ? null : new(batch.GenerationId, batch.Id, batch.EvidenceVersion, _inputs[batch.GenerationId]);
-        return SqliteFontRepository.EvaluateRenameCandidateContext(publication, _renameCandidateState, requirements);
+        return FontRenameCandidateRules.Evaluate(publication, _renameCandidateState, requirements);
     }
 
     public int InitializeCallCount { get; private set; }
@@ -178,6 +179,11 @@ internal sealed class InMemoryFontRepository : IFontRepository
     public int InventoryLoadCallCount { get; private set; }
 
     public Func<CancellationToken, Task>? InitializationDelay { get; set; }
+
+    /// <summary>Gets or sets a failure raised when a scan reads the published inventory.</summary>
+    public Exception? ReuseReadFailure { get; set; }
+
+    public Exception? SummaryReadFailure { get; set; }
 
     /// <summary>Gets or sets a controlled delay after runtime Faces are captured, preserving the selected generation during a delayed read.</summary>
     public Func<CancellationToken, Task>? RuntimeSnapshotReadDelay { get; set; }
@@ -193,12 +199,14 @@ internal sealed class InMemoryFontRepository : IFontRepository
         }
     }
 
-    public Task<IReadOnlyList<OperationRequest>> LoadRenameStateRequestsAsync(CancellationToken cancellationToken)
+    public Task<OperationRequest?> GetLatestAttemptAsync(string baseKey, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
-            return Task.FromResult<IReadOnlyList<OperationRequest>>([.. _operationRequests.Where(request => request.Kind == FontOperationKind.NormalizeNames)]);
+            return Task.FromResult(_operationRequests
+                .Where(request => request.IdempotencyKey == baseKey || request.IdempotencyKey.StartsWith(OperationAttemptKey.Prefix(baseKey), StringComparison.Ordinal))
+                .MaxBy(request => request.Id));
         }
     }
 
@@ -444,7 +452,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
     public Task<IReadOnlyList<FontFileRecord>> LoadPublishedInventoryForReuseAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return Task.FromResult(PublishedFiles);
+        return ReuseReadFailure is { } failure ? Task.FromException<IReadOnlyList<FontFileRecord>>(failure) : Task.FromResult(PublishedFiles);
     }
 
     public Task<IReadOnlyList<FontFileRecord>> LoadInventoryAsync(long generationId, CancellationToken cancellationToken)
@@ -497,9 +505,54 @@ internal sealed class InMemoryFontRepository : IFontRepository
         }
     }
 
+    async Task<TResult> IFontManagementReader.ReadReportAsync<TResult>(
+        long? analysisBatchId, Func<FontReportSnapshot?, Task<TResult>> readPage, CancellationToken cancellationToken)
+    {
+        var batch = analysisBatchId is long id
+            ? await GetAnalysisBatchAsync(id, cancellationToken)
+            : await GetLatestCompleteAnalysisAsync(cancellationToken);
+        if (batch is null)
+        {
+            return await readPage(null);
+        }
+
+        var files = await LoadInventoryAsync(batch.GenerationId, cancellationToken);
+        return await readPage(new FontReportSnapshot(
+            batch.Id,
+            [.. batch.Relations.Select(row => new FontReportSnapshot.FontReportRelation(row.Id, row.LeftFaceId, row.RightFaceId, row.RelationshipKind, row.ReplacementDirection))],
+            [
+                .. batch.Groups.Select(group => new FontReportSnapshot.FontReportGroup(
+                    group.Id,
+                    group.ReclaimableBytes,
+                    [.. group.Members.Select(member => new FontReportSnapshot.FontReportMember(member.FaceId, member.FileId, member.Decision, member.Reason))]))
+            ],
+            [
+                .. files.Select(file => new FontReportSnapshot.FontReportFile(
+                    file.Id,
+                    file.Path,
+                    file.Health,
+                    file.Error,
+                    [.. file.Faces.Select(face => new FontReportSnapshot.FontReportFace(face.Id, face.Technology))]))
+            ],
+            (relationIds, scoreFaceIds, _) =>
+            {
+                var relations = batch.Relations.Where(relation => relationIds.Contains(relation.Id)).ToArray();
+                HashSet<long> pairFaceIds = [.. relations.SelectMany(relation => new[] { relation.LeftFaceId, relation.RightFaceId })];
+                return Task.FromResult(new FontReportSnapshot.FontReportEvidence(
+                    relations,
+                    [.. files.SelectMany(file => file.Faces).Where(face => pairFaceIds.Contains(face.Id))],
+                    [.. batch.FaceScores.Where(score => scoreFaceIds.Contains(score.FaceId))]));
+            }));
+    }
+
     public async Task<(AnalysisBatchSummary Summary, long EligibleQuarantineCount)?> GetLatestCompleteAnalysisSummaryAsync(CancellationToken cancellationToken)
     {
-        var latest = await GetLatestCompleteAnalysisAsync(cancellationToken);
+        AnalysisBatch? latest;
+        lock (_sync)
+        {
+            latest = FindLatestCompleteAnalysis();
+        }
+
         if (latest is null)
         {
             return null;
@@ -613,7 +666,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
 
             if (preparedCandidates is not null)
             {
-                SqliteFontRepository.ValidatePublishedCandidatePreparation(batch, preparedCandidates);
+                FontRenameCandidateRules.ValidatePreparation(batch, preparedCandidates);
                 _ = preparedCandidates.Items.ToDictionary(item => item.File.Id);
             }
 
@@ -772,8 +825,8 @@ internal sealed class InMemoryFontRepository : IFontRepository
             }
 
             var context = RenameContext(requirements);
-            var proposed = SqliteFontRepository.ParseRenameRefresh(request.RequestJson);
-            if (!SqliteFontRepository.RefreshMatchesPublication(context, proposed, requirements) || proposed.RuleFingerprint != rules.GetFingerprint())
+            var proposed = FontRenameCandidateRules.ParseRefresh(request.RequestJson);
+            if (!FontRenameCandidateRules.MatchesPublication(context, proposed, requirements) || proposed.RuleFingerprint != rules.GetFingerprint())
             {
                 if (onlyIfNeeded) return Task.FromResult<OperationRequest?>(null);
                 throw new InvalidOperationException("The source analysis changed.");
@@ -810,8 +863,8 @@ internal sealed class InMemoryFontRepository : IFontRepository
         {
             var pending = _operationRequests.Where(item => item.Kind == FontOperationKind.RefreshRenameCandidates && item.Status == OperationRequestStatus.Pending).OrderBy(item => item.Id).ToArray();
             if (pending.Length == 0) return Task.FromResult<IReadOnlyList<OperationRequest>>([]);
-            var root = SqliteFontRepository.ParseRenameRefresh(pending[0].RequestJson).CalculationRequestId ?? pending[0].Id;
-            var group = pending.Where(item => (SqliteFontRepository.ParseRenameRefresh(item.RequestJson).CalculationRequestId ?? item.Id) == root)
+            var root = FontRenameCandidateRules.ParseRefresh(pending[0].RequestJson).CalculationRequestId ?? pending[0].Id;
+            var group = pending.Where(item => (FontRenameCandidateRules.ParseRefresh(item.RequestJson).CalculationRequestId ?? item.Id) == root)
                 .Select(item => item with { Status = OperationRequestStatus.Running, ClaimedUtc = DateTimeOffset.UtcNow }).ToArray();
             foreach (var request in group) _operationRequests[_operationRequests.FindIndex(item => item.Id == request.Id)] = request;
             return Task.FromResult<IReadOnlyList<OperationRequest>>(group);
@@ -1115,6 +1168,7 @@ internal sealed class InMemoryFontRepository : IFontRepository
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
+            if (SummaryReadFailure is { } failure) return Task.FromException<AnalysisBatchSummary?>(failure);
             var batch = _analysisBatches.FirstOrDefault(candidate => candidate.Id == analysisBatchId);
             return Task.FromResult(batch is null ? null : Summarize(batch));
         }

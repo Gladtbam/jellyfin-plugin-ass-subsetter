@@ -871,6 +871,11 @@ function createFontManagementPage(view) {
         pageSize: 50,
         analysisBatchId: null,
         analysisBatch: null,
+        // Set when the administrator picked an older batch; otherwise the report follows the latest one.
+        analysisBatchPicked: false,
+        latestAnalysisId: null,
+        analysisLoadId: 0,
+        overviewLoadId: 0,
         reportPage: 1,
         reportTotal: 0,
         reportLoadId: 0,
@@ -893,6 +898,7 @@ function createFontManagementPage(view) {
         renameLoadId: 0,
         renameReadAbort: null,
         renamePollTimer: null,
+        renamePollFailures: 0,
         renameStalePollUntil: 0,
         renameCandidateState: null,
         renameCanRefresh: true,
@@ -1404,7 +1410,7 @@ function createFontManagementPage(view) {
         });
     }
 
-    // Shows work queued before this page opened, such as a scheduled analysis or a request from another tab.
+    // Shows work this page did not queue: before it opened, in another tab, or the analysis that follows moved fonts.
     function loadActiveOperations() {
         return getFontJson('operations/active').then(function (operations) {
             (operations || []).forEach(function (operation) {
@@ -1536,8 +1542,10 @@ function createFontManagementPage(view) {
 
     function loadFontOverview() {
         var strings = currentStrings();
+        var loadId = ++fontManagementState.overviewLoadId;
         setViewState('#FontOverviewState', 'loading', strings.loadingState);
         return getFontJson('overview').then(function (overview) {
+            if (loadId !== fontManagementState.overviewLoadId) return overview;
             var list = query('#FontOverviewValues');
             clearElement(list);
             // What can be cleaned up and whether the analysis still holds come first; inventory sizes next; the
@@ -1568,22 +1576,40 @@ function createFontManagementPage(view) {
                 if (changeReasons.length) appendDefinition(identifiers, strings.overviewScanChanges, changeReasons.map(function (reason) { return strings.staleReasonLabels[reason] || reason; }).join(' · '), 'wide');
             }
             renderDatabase(overview.databaseHealth || {}, overview.phaseTimings || []);
-            setAnalysisBatch(overview.latestAnalysis || null);
+            followLatestAnalysis(overview.latestAnalysis || null);
             setViewState('#FontOverviewState', 'ready', '');
             query('#ExportAnalysisButton').disabled = !overview.latestAnalysis;
             return overview;
         }).catch(function (error) {
-            if (isAbortError(error)) return;
+            if (loadId !== fontManagementState.overviewLoadId || isAbortError(error)) return;
             setViewState('#FontOverviewState', 'error', formatText(strings.errorState, errorMessage(error)));
         });
     }
 
-    // The only place the selected analysis batch changes: file selections and the report page belong to one batch.
+    // Reads the overview again after work that can publish an analysis or change what its report offers, and the report
+    // with it while that is what is shown.
+    function reloadAfterAnalysis() {
+        return loadFontOverview().then(function () {
+            if (fontManagementState.activeView === 'analysis') return loadFontAnalysis();
+        });
+    }
+
+    // The overview never replaces a batch the administrator picked, nor the batch of the report being shown: that one
+    // changes only together with its rows, in loadFontAnalysis.
+    function followLatestAnalysis(latest) {
+        fontManagementState.latestAnalysisId = latest ? latest.id : null;
+        if (fontManagementState.activeView === 'analysis') return;
+        if (fontManagementState.analysisBatchPicked && (!latest || latest.id !== fontManagementState.analysisBatchId)) return;
+        setAnalysisBatch(latest);
+    }
+
+    // The only place the selected analysis batch changes: file selections, the report page and its rows belong to one batch.
     function setAnalysisBatch(batch) {
         var batchId = batch ? batch.id : null;
         if (batchId !== fontManagementState.analysisBatchId) {
             fontManagementState.selectedFileIds.clear();
             fontManagementState.reportPage = 1;
+            clearElement(query('#analysis-report-rows'));
         }
 
         fontManagementState.analysisBatchId = batchId;
@@ -1618,7 +1644,11 @@ function createFontManagementPage(view) {
             option.dataset.batch = JSON.stringify(batch);
         });
         if (page.items && page.items.length) {
-            var selected = page.items.find(function (batch) { return batch.id === fontManagementState.analysisBatchId; }) || page.items[0];
+            var picked = fontManagementState.analysisBatchPicked;
+            var wantedId = picked || fontManagementState.latestAnalysisId === null ? fontManagementState.analysisBatchId : fontManagementState.latestAnalysisId;
+            var wanted = page.items.find(function (batch) { return batch.id === wantedId; });
+            var selected = wanted || page.items[0];
+            fontManagementState.analysisBatchPicked = picked && !!wanted;
             select.value = String(selected.id);
             setAnalysisBatch(selected);
         }
@@ -1626,12 +1656,14 @@ function createFontManagementPage(view) {
 
     function loadFontAnalysis() {
         var strings = currentStrings();
+        var loadId = ++fontManagementState.analysisLoadId;
         setViewState('#FontReportState', 'loading', strings.loadingState);
         return getFontJson('analysis-batches', { page: 1, pageSize: fontPageSize() }).then(function (page) {
+            if (loadId !== fontManagementState.analysisLoadId) return;
             populateAnalysisBatches(page);
             return loadAnalysisReports();
         }).catch(function (error) {
-            if (isAbortError(error)) return;
+            if (loadId !== fontManagementState.analysisLoadId || isAbortError(error)) return;
             setViewState('#FontReportState', 'error', formatText(strings.errorState, errorMessage(error)));
         });
     }
@@ -2110,9 +2142,7 @@ function createFontManagementPage(view) {
             return formatText(currentStrings().quarantineAlreadyActiveFiles, error.fileIds.length);
         }).then(function (operation) {
             if (fontManagementState.quarantineInFlight) settle();
-            return loadFontOverview().then(function () {
-                if (fontManagementState.activeView === 'analysis') return loadFontAnalysis();
-            }).then(function () { return operation; });
+            return reloadAfterAnalysis().then(function () { return operation; });
         });
     }
 
@@ -2516,7 +2546,7 @@ function createFontManagementPage(view) {
         fontManagementState.renamePollTimer = window.setTimeout(function () {
             fontManagementState.renamePollTimer = null;
             if (isRenamePageVisible()) return readFontRename(true);
-        }, 1500);
+        }, Math.min(firstOperationPollDelay * Math.pow(2, fontManagementState.renamePollFailures), longestOperationPollDelay));
     }
 
     function queueRenameCandidateRefresh() {
@@ -2559,12 +2589,22 @@ function createFontManagementPage(view) {
         var loadId = ++fontManagementState.renameLoadId;
         var status = fontManagementState.renameStatus;
         var page = fontManagementState.renameItemPage;
-        if (!poll) fontManagementState.renameFileIds.clear();
+        if (!poll) {
+            fontManagementState.renameFileIds.clear();
+            fontManagementState.renamePollFailures = 0;
+        }
         query('#NormalizeSelectedButton').disabled = true;
         if (!poll) setViewState('#FontRenameState', 'loading', currentStrings().loadingState);
         return authenticatedFetch('rename/items', { method: 'GET', signal: controller.signal },
             { status: status, page: page, pageSize: fontPageSize() }).then(readResponseJson).then(function (result) {
             if (loadId !== fontManagementState.renameLoadId || status !== fontManagementState.renameStatus || page !== fontManagementState.renameItemPage) return;
+            fontManagementState.renamePollFailures = 0;
+            // Work that finished can shrink the list below the page being shown; show its new last page instead.
+            var lastPage = pageCount(Number(result.totalCount || 0));
+            if (!(result.items || []).length && page > lastPage) {
+                fontManagementState.renameItemPage = lastPage;
+                return readFontRename(poll);
+            }
             fontManagementState.renameCandidateState = result.candidateState || null;
             fontManagementState.renameCanRefresh = result.canRefreshCandidates !== false;
             fontManagementState.renameContext = result.current || null;
@@ -2581,6 +2621,11 @@ function createFontManagementPage(view) {
             scheduleRenameCandidatePoll();
         }).catch(function (error) {
             if (loadId !== fontManagementState.renameLoadId || isAbortError(error)) return;
+            // Like an operation that is followed, a failed poll is tried again on a growing delay, and the rows stay.
+            if (poll && ++fontManagementState.renamePollFailures < operationPollFailureLimit) {
+                scheduleRenameCandidatePoll();
+                return;
+            }
             fontManagementState.renameContext = null;
             fontManagementState.renameCurrent = false;
             fontManagementState.renameRows = [];
@@ -2721,6 +2766,8 @@ function createFontManagementPage(view) {
         var option = event.target.options[event.target.selectedIndex];
         var batch = option && option.dataset.batch ? JSON.parse(option.dataset.batch) : null;
         setAnalysisBatch(batch && batch.id === Number(event.target.value) ? batch : null);
+        fontManagementState.analysisBatchPicked = fontManagementState.analysisBatchId !== null
+            && fontManagementState.analysisBatchId !== fontManagementState.latestAnalysisId;
         fontManagementState.reportPage = 1;
         updateReportSelection();
         loadAnalysisReports();
@@ -2762,11 +2809,12 @@ function createFontManagementPage(view) {
     });
 
     query('#AnalyzeFontsButton').addEventListener('click', function () {
-        return queueOperation('operations/analyze', {}).then(loadFontOverview);
+        return queueOperation('operations/analyze', {}).then(reloadAfterAnalysis);
     });
 
+    // The overview that offers the export describes the latest analysis, whichever batch the report shows.
     query('#ExportAnalysisButton').addEventListener('click', function () {
-        var batchId = fontManagementState.analysisBatchId;
+        var batchId = fontManagementState.latestAnalysisId;
         if (!batchId) {
             setOperationNotice(currentStrings().emptyState);
             return;
@@ -2836,7 +2884,10 @@ function createFontManagementPage(view) {
             setOperationNotice(currentStrings().selectRequired);
             return;
         }
-        return queueByBatch('operations/restore', selected).then(function () { return loadFontQuarantine(); });
+        return queueByBatch('operations/restore', selected).then(function () {
+            loadActiveOperations();
+            return loadFontQuarantine();
+        });
     });
 
     query('#PurgeExpiredButton').addEventListener('click', function () {
@@ -2853,7 +2904,10 @@ function createFontManagementPage(view) {
             analysisBatchId: context.analysisBatchId,
             ruleFingerprint: context.ruleFingerprint,
             selectedFileIds: selected
-        }).then(loadFontRename);
+        }).then(function () {
+            loadActiveOperations();
+            return loadFontRename();
+        });
     });
 
     query('#RollbackSelectedButton').addEventListener('click', function () {
@@ -2861,7 +2915,10 @@ function createFontManagementPage(view) {
             return row.canRollback && fontManagementState.renameFileIds.has(row.key);
         }).map(function (row) { return { batchId: row.maintenanceBatchId, fileId: row.fileId }; });
         if (!selected.length) { setOperationNotice(currentStrings().selectRequired); return; }
-        return queueByBatch('operations/rename-rollback', selected).then(loadFontRename);
+        return queueByBatch('operations/rename-rollback', selected).then(function () {
+            loadActiveOperations();
+            return loadFontRename();
+        });
     });
 
     query('#RefreshRenameCandidatesButton').addEventListener('click', queueRenameCandidateRefresh);
@@ -2884,7 +2941,7 @@ function createFontManagementPage(view) {
 
     query('#RebuildDerivedDataButton').addEventListener('click', function () {
         if (!window.confirm(currentStrings().confirmRebuild)) return;
-        return queueOperation('operations/rebuild-derived-data', {}).then(loadFontOverview);
+        return queueOperation('operations/rebuild-derived-data', {}).then(reloadAfterAnalysis);
     });
 
     // jellyfin-web 12 sends viewshow and then pageshow (src/components/viewManager/viewManager.js, onViewChange), and

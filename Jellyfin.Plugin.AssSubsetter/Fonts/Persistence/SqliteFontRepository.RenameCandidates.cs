@@ -30,7 +30,9 @@ public sealed partial class SqliteFontRepository
                 SELECT 1 FROM maintenance_batch b JOIN rename_item recorded ON recorded.maintenance_batch_id = b.id
                 WHERE b.operation_request_id = r.request_id AND recorded.file_id = r.file_id)
         ), attempts AS (
-            SELECT *, ROW_NUMBER() OVER (PARTITION BY source_key ORDER BY request_id DESC, maintenance_batch_id DESC) attempt_rank FROM raw
+            SELECT *, ROW_NUMBER() OVER (PARTITION BY source_key ORDER BY request_id DESC, maintenance_batch_id DESC) attempt_rank,
+                   MAX(CASE WHEN status IN ($rolledBack, $rollingBack) THEN request_id END) OVER (PARTITION BY source_key) last_rollback_id
+            FROM raw
         ), latest AS (
             SELECT * FROM attempts WHERE attempt_rank = 1
         ), active_paths AS MATERIALIZED (
@@ -44,8 +46,7 @@ public sealed partial class SqliteFontRepository
             SELECT r.row_type, r.row_id, r.file_id, r.generation_id, r.maintenance_batch_id, r.request_id, r.status, r.error, r.old_path, r.source_key,
                    'execution:' || r.request_id || ':' || COALESCE(r.maintenance_batch_id, '') || ':' || r.source_key row_key,
                    0 can_execute,
-                   CASE WHEN r.status = $renamed AND r.maintenance_batch_id IS NOT NULL AND NOT EXISTS (
-                       SELECT 1 FROM latest l WHERE l.source_key = r.source_key AND l.request_id > r.request_id AND l.status IN ($rolledBack, $rollingBack))
+                   CASE WHEN r.status = $renamed AND r.maintenance_batch_id IS NOT NULL AND COALESCE(r.last_rollback_id, 0) <= r.request_id
                        THEN 1 ELSE 0 END can_rollback
             FROM attempts r WHERE r.category = $category AND ($history = 1 OR r.attempt_rank = 1)
             UNION ALL
@@ -128,8 +129,8 @@ public sealed partial class SqliteFontRepository
                 var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
                 await using var transactionScope = transaction.ConfigureAwait(false);
                 var context = await ReadRenameCandidateContextAsync(connection, transaction, requirements, token).ConfigureAwait(false);
-                var proposed = ParseRenameRefresh(request.RequestJson);
-                if (!RefreshMatchesPublication(context, proposed, requirements) || proposed.RuleFingerprint != rules.GetFingerprint()
+                var proposed = FontRenameCandidateRules.ParseRefresh(request.RequestJson);
+                if (!FontRenameCandidateRules.MatchesPublication(context, proposed, requirements) || proposed.RuleFingerprint != rules.GetFingerprint()
                     || proposed.CalculationRequestId is not null || request.Kind != FontOperationKind.RefreshRenameCandidates || request.Id != 0)
                 {
                     if (onlyIfNeeded)
@@ -240,14 +241,6 @@ public sealed partial class SqliteFontRepository
             },
             cancellationToken);
 
-    internal static FontRenameCandidateRefreshPayload ParseRenameRefresh(string json)
-        => JsonSerializer.Deserialize<FontRenameCandidateRefreshPayload>(json, JsonSerializerOptions.Web) ?? throw new InvalidOperationException("Invalid candidate refresh request.");
-
-    internal static bool RefreshMatchesPublication(FontRenameCandidateReadContext context, FontRenameCandidateRefreshPayload payload, FontRenameCandidateReadRequirements requirements)
-        => context.Publication is { } publication && publication.GenerationId == payload.GenerationId && publication.AnalysisBatchId == payload.AnalysisBatchId
-            && publication.Matches(requirements) && payload.RuleFingerprint == requirements.RuleFingerprint
-            && payload.CalculatorVersion == requirements.CalculatorVersion;
-
     /// <summary>Reads one status page, count and authorization context under the same snapshot.</summary>
     /// <param name="status">The status category, one of <c>pending</c>, <c>skipped</c>, <c>failed</c>, <c>renamed</c>, or <c>rolledback</c>.</param>
     /// <param name="page">The one-based page.</param>
@@ -258,7 +251,7 @@ public sealed partial class SqliteFontRepository
     /// <exception cref="ArgumentException"><paramref name="status"/> is not a supported filename state.</exception>
     public async Task<FontRenameStatePage> LoadRenameStatePageAsync(string status, int page, int pageSize, FontRenameCandidateReadRequirements requirements, CancellationToken cancellationToken)
     {
-        ValidateRenameStateFilter(status);
+        FontRenameCandidateRules.ValidateStatusFilter(status);
         var connection = await _database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var connectionScope = connection.ConfigureAwait(false);
         var transaction = BeginRenameReadTransaction(connection);
@@ -302,14 +295,6 @@ public sealed partial class SqliteFontRepository
 
     // SqliteCommand's own ExecuteReaderAsync returns a reader that does not report damage met past the first row.
     private static Task<DbDataReader> ReadMonitoredAsync(DbCommand command, CancellationToken cancellationToken) => command.ExecuteReaderAsync(cancellationToken);
-
-    internal static void ValidateRenameStateFilter(string status)
-    {
-        if (status is not "pending" and not "skipped" and not "failed" and not "renamed" and not "rolledback")
-        {
-            throw new ArgumentException("Unknown filename status filter.", nameof(status));
-        }
-    }
 
     internal static void AddRenameStateParameters(SqliteCommand command, string status, FontRenameCandidateReadContext context)
     {
@@ -473,7 +458,7 @@ public sealed partial class SqliteFontRepository
                 var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
                 await using var transactionScope = transaction.ConfigureAwait(false);
                 var context = await ReadRenameCandidateContextAsync(connection, transaction, requirements, token).ConfigureAwait(false);
-                ValidateRenameCandidateWrite(context, state, requirements);
+                FontRenameCandidateRules.ValidateWrite(context, state, requirements);
                 if (context.State?.OperationRequestId is long currentRequest && state.OperationRequestId != currentRequest
                     && (state.Status != FontRenameCandidateGenerationStatus.Pending || (state.OperationRequestId is null || state.OperationRequestId < currentRequest)))
                 {
@@ -500,7 +485,7 @@ public sealed partial class SqliteFontRepository
                 var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(token).ConfigureAwait(false);
                 await using var transactionScope = transaction.ConfigureAwait(false);
                 var context = await ReadRenameCandidateContextAsync(connection, transaction, requirements, token).ConfigureAwait(false);
-                ValidateRenameCandidateWrite(context, preparation.State, requirements);
+                FontRenameCandidateRules.ValidateWrite(context, preparation.State, requirements);
                 if (context.State?.OperationRequestId != expectedRequestId || preparation.State.OperationRequestId != expectedRequestId)
                 {
                     throw new InvalidOperationException("A newer rename candidate request has replaced this calculation.");
@@ -548,40 +533,7 @@ public sealed partial class SqliteFontRepository
             state = JsonSerializer.Deserialize<FontRenameCandidateState>(json);
         }
 
-        return EvaluateRenameCandidateContext(publication, state, requirements);
-    }
-
-    internal static FontRenameCandidateReadContext EvaluateRenameCandidateContext(FontPublishedAnalysisContext? publication, FontRenameCandidateState? state, FontRenameCandidateReadRequirements requirements)
-    {
-        var compatible = publication is not null && state is not null
-            && publication.GenerationId == state.GenerationId && publication.AnalysisBatchId == state.AnalysisBatchId
-            && publication.Matches(requirements)
-            && state.RuleFingerprint == requirements.RuleFingerprint && state.RuleFingerprint == state.Rules.GetFingerprint()
-            && state.CalculatorVersion == requirements.CalculatorVersion;
-        if (state is not null && !compatible)
-        {
-            state = state with { Status = FontRenameCandidateGenerationStatus.Stale };
-        }
-
-        var current = compatible && state!.Status == FontRenameCandidateGenerationStatus.Ready;
-        var reason = current
-            ? null
-            : publication is null
-                ? "A complete current font analysis is required."
-                : state is null
-                    ? "Rename candidates have not been generated."
-                    : state.Status == FontRenameCandidateGenerationStatus.Failed
-                        ? state.Error ?? "Rename candidate generation failed."
-                        : "Rename candidates are " + state.Status.ToString().ToLowerInvariant() + ".";
-        return new(publication, state, current, reason);
-    }
-
-    internal static void ValidateRenameCandidateWrite(FontRenameCandidateReadContext context, FontRenameCandidateState state, FontRenameCandidateReadRequirements requirements)
-    {
-        if (!EvaluateRenameCandidateContext(context.Publication, state with { Status = FontRenameCandidateGenerationStatus.Ready }, requirements).IsCurrent)
-        {
-            throw new InvalidOperationException("The rename candidate publication or compatible inputs changed.");
-        }
+        return FontRenameCandidateRules.Evaluate(publication, state, requirements);
     }
 
     private static async Task WriteRenameCandidateStateAsync(SqliteConnection connection, SqliteTransaction transaction, FontRenameCandidateState state, CancellationToken token)
@@ -602,19 +554,6 @@ public sealed partial class SqliteFontRepository
         command.Parameters.AddWithValue("$request", state.OperationRequestId is long requestId ? requestId : DBNull.Value);
         command.Parameters.AddWithValue("$json", JsonSerializer.Serialize(state));
         await command.ExecuteNonQueryAsync(token).ConfigureAwait(false);
-    }
-
-    internal static void ValidatePublishedCandidatePreparation(AnalysisBatch batch, FontRenameCandidatePreparation preparation)
-    {
-        var state = preparation.State;
-        if (state.GenerationId != batch.GenerationId || state.AnalysisBatchId != 0
-            || state.OperationRequestId is not null || state.RuleFingerprint != state.Rules.GetFingerprint()
-            || state.Status is not (FontRenameCandidateGenerationStatus.Ready or FontRenameCandidateGenerationStatus.Failed or FontRenameCandidateGenerationStatus.Stale)
-            || (state.Status != FontRenameCandidateGenerationStatus.Ready && preparation.Items.Count != 0)
-            || preparation.Items.Any(item => item.File.GenerationId != batch.GenerationId))
-        {
-            throw new InvalidOperationException("Rename candidate preparation does not belong to the new analysis.");
-        }
     }
 
     private static async Task ReplaceRenameCandidatesAsync(SqliteConnection connection, SqliteTransaction transaction, FontRenameCandidatePreparation preparation, CancellationToken token)

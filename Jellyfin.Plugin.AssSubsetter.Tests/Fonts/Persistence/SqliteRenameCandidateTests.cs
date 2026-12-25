@@ -230,6 +230,28 @@ public sealed class SqliteRenameCandidateTests
         Assert.Equal(renamed.Key, after.Key);
         Assert.False(after.CanRollback);
         Assert.Equal(rollback.Id, Assert.Single((await fixture.Repository.LoadRenameStatePageAsync("rolledback", 1, 50, fixture.Requirements, CancellationToken.None)).Items).OperationRequestId);
+
+        // A later attempt that moved nothing does not make the first batch rollable again.
+        var refused = await store.CreateRenameExecutionAsync(new(fixture.State.GenerationId, fixture.State.AnalysisBatchId, fixture.State.Rules, fixture.State.RuleFingerprint, [item]), "refused", CancellationToken.None);
+        await fixture.RecordOutcomeAsync(refused, [item with { Status = RenameItemStatus.InUse, Error = "in-use" }]);
+        Assert.False(Assert.Single((await fixture.Repository.LoadRenameStatePageAsync("renamed", 1, 50, fixture.Requirements, CancellationToken.None)).Items).CanRollback);
+    }
+
+    [Fact]
+    public async Task LatestAttemptCoversTheFirstKeyAndItsRetriesOnly()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        async Task<OperationRequest> CreateAsync(string key)
+            => await fixture.Repository.CreateOperationRequestAsync(new OperationRequest { Kind = FontOperationKind.Analyze, RequestJson = "{}", IdempotencyKey = key }, CancellationToken.None);
+
+        Assert.Null(await fixture.Repository.GetLatestAttemptAsync("work:1", CancellationToken.None));
+        var first = await CreateAsync("work:1");
+        await CreateAsync("work:12");
+        Assert.Equal(first.Id, (await fixture.Repository.GetLatestAttemptAsync("work:1", CancellationToken.None))!.Id);
+        await CreateAsync("work:1:attempt:9");
+        var retry = await CreateAsync("work:1:attempt:10");
+        await CreateAsync("work:1:other:11");
+        Assert.Equal(retry.Id, (await fixture.Repository.GetLatestAttemptAsync("work:1", CancellationToken.None))!.Id);
     }
 
     [Fact]

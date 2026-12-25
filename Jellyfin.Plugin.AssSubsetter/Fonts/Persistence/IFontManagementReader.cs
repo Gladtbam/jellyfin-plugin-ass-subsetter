@@ -42,8 +42,7 @@ public interface IFontManagementReader : IFontInventoryReader, IFontOperationRea
         long analysisBatchId, long groupId, CancellationToken cancellationToken);
 
     internal Task<TResult> ReadReportAsync<TResult>(
-        long? analysisBatchId, Func<FontReportSnapshot?, Task<TResult>> readPage, CancellationToken cancellationToken)
-        => FontReportSnapshot.ReadFromRepositoryAsync(this, analysisBatchId, readPage, cancellationToken);
+        long? analysisBatchId, Func<FontReportSnapshot?, Task<TResult>> readPage, CancellationToken cancellationToken);
 
     /// <summary>Finds the files that a new quarantine request must not select again.</summary>
     /// <param name="fileIds">The physical-file identifiers to check.</param>
@@ -73,11 +72,6 @@ public interface IFontManagementReader : IFontInventoryReader, IFontOperationRea
     /// <param name="cancellationToken">Cancels the query.</param>
     /// <returns>The active requests, newest first, each with an empty <see cref="OperationRequest.RequestJson"/>.</returns>
     Task<IReadOnlyList<OperationRequest>> LoadActiveOperationRequestsAsync(IReadOnlySet<FontOperationKind>? kinds, int maximumCount, CancellationToken cancellationToken);
-
-    /// <summary>Returns the newest completed duplicate-analysis report.</summary>
-    /// <param name="cancellationToken">A token that cancels the query.</param>
-    /// <returns>The newest complete report, or <see langword="null"/>.</returns>
-    Task<AnalysisBatch?> GetLatestCompleteAnalysisAsync(CancellationToken cancellationToken);
 
     /// <summary>Reads the current publication and completed batch metadata from one database snapshot.</summary>
     /// <param name="validateFaceScores">Checks that the report's saved Face scores can be read before reusing it.</param>

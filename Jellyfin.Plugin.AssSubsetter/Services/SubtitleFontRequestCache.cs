@@ -27,15 +27,13 @@ internal sealed class SubtitleFontRequestCache
     internal IReadOnlyList<Request> Get(string path)
     {
         path = Path.GetFullPath(path);
-        var source = new FileInfo(path);
-        var length = source.Exists ? source.Length : -1;
-        var modified = source.Exists ? source.LastWriteTimeUtc.Ticks : 0;
-        if (_store.TryGet(path, length, modified) is { } cached)
+        var version = SubtitleFileVersion.Read(path);
+        if (_store.TryGet(path, version) is { } cached)
         {
             return cached;
         }
 
-        Request[] requests = length < 0
+        Request[] requests = version.Length < 0
             ? []
             : [
                 .. new AssDocumentParser().ExtractUsedCharacters(path)
@@ -45,24 +43,22 @@ internal sealed class SubtitleFontRequestCache
                         return new Request(pair.Key, characters, SubtitleFontDependencies.RequestKeyFromSortedCharacters(pair.Key, characters));
                     })
               ];
-        source.Refresh();
-        if ((source.Exists ? source.Length : -1) != length || (source.Exists ? source.LastWriteTimeUtc.Ticks : 0) != modified)
+        if (SubtitleFileVersion.Read(path) != version)
         {
             throw new IOException("Subtitle changed while parsing its font dependencies.");
         }
 
-        _store.Set(path, length, modified, requests);
+        _store.Set(path, version, requests);
         return requests;
     }
 
     /// <summary>Returns the cached parse of one version of a subtitle, if it is still retained.</summary>
     /// <param name="path">The subtitle path.</param>
-    /// <param name="length">The size of the version that was read.</param>
-    /// <param name="modified">The last write time, in UTC ticks, of the version that was read.</param>
+    /// <param name="version">The version that was read, or <see langword="null"/> when the file changed meanwhile.</param>
     /// <returns>The characters used per font, in parse order, or null when that version was not parsed or was evicted.</returns>
-    internal static Dictionary<FontDescriptor, HashSet<uint>>? TryGetParsed(string path, long length, long modified)
+    internal static Dictionary<FontDescriptor, HashSet<uint>>? TryGetParsed(string path, SubtitleFileVersion? version)
     {
-        if (length < 0 || _sharedStore.TryGet(Path.GetFullPath(path), length, modified) is not { } requests)
+        if (version is not { } read || _sharedStore.TryGet(Path.GetFullPath(path), read) is not { } requests)
         {
             return null;
         }
@@ -82,7 +78,7 @@ internal sealed class SubtitleFontRequestCache
     /// <param name="CanonicalKey">The stable cache key for the descriptor and its characters.</param>
     internal readonly record struct Request(FontDescriptor Descriptor, uint[] Characters, string CanonicalKey);
 
-    private sealed record Entry(long Length, long Modified, IReadOnlyList<Request> Requests, int Characters, long KeyCharacters);
+    private sealed record Entry(SubtitleFileVersion Version, IReadOnlyList<Request> Requests, int Characters, long KeyCharacters);
 
     private sealed class Store
     {
@@ -94,17 +90,17 @@ internal sealed class SubtitleFontRequestCache
         private int _characters;
         private long _keyCharacters;
 
-        public IReadOnlyList<Request>? TryGet(string path, long length, long modified)
+        public IReadOnlyList<Request>? TryGet(string path, SubtitleFileVersion version)
         {
             lock (_gate)
             {
-                return _entries.TryGetValue(path, out var cached) && cached.Length == length && cached.Modified == modified
+                return _entries.TryGetValue(path, out var cached) && cached.Version == version
                     ? cached.Requests
                     : null;
             }
         }
 
-        public void Set(string path, long length, long modified, Request[] requests)
+        public void Set(string path, SubtitleFileVersion version, Request[] requests)
         {
             var count = requests.Sum(request => request.Characters.Length);
             var keyCharacters = requests.Sum(request => (long)request.CanonicalKey.Length);
@@ -130,7 +126,7 @@ internal sealed class SubtitleFontRequestCache
                     _entries.Remove(oldest);
                 }
 
-                _entries[path] = new Entry(length, modified, requests, count, keyCharacters);
+                _entries[path] = new Entry(version, requests, count, keyCharacters);
                 _characters += count;
                 _keyCharacters += keyCharacters;
             }

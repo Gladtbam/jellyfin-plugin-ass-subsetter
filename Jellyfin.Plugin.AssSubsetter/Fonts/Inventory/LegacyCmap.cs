@@ -24,7 +24,6 @@ namespace Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 internal static class LegacyCmap
 {
     private const int Unmapped = -1;
-    private const int MaxFormat4Length = ushort.MaxValue;
     private static readonly uint _cmapTag = OpenTypeTag.FromString("cmap");
     private static readonly ConcurrentDictionary<int, int[]> _codesByCodePage = new();
 
@@ -109,7 +108,7 @@ internal static class LegacyCmap
     internal static byte[]? UnicodeCmap(OpenTypeFace face)
     {
         ArgumentNullException.ThrowIfNull(face);
-        return ReadFace(face) is { } legacy ? BuildUnicodeCmap(legacy.Mappings) : null;
+        return ReadFace(face) is { } legacy ? CmapWriter.WindowsUnicode(legacy.Mappings, []) : null;
     }
 
     /// <summary>Whether one Face of a font file maps characters only through a legacy cmap, as renderers read it.</summary>
@@ -117,28 +116,6 @@ internal static class LegacyCmap
     /// <param name="faceIndex">The Face's index in the file.</param>
     /// <returns>Whether <see cref="UnicodeCmap"/> gives the Face a Unicode cmap.</returns>
     internal static bool MapsThroughLegacyCmap(byte[] font, int faceIndex) => OpenTypeFontReader.FindFace(font, faceIndex) is { } face && ReadFace(face) is not null;
-
-    /// <summary>
-    /// Writes a cmap table with one Windows Unicode subtable: format 4 when the mappings are all in the BMP and fit its
-    /// 64 KiB, otherwise format 12.
-    /// </summary>
-    /// <param name="mappings">Unicode scalar to glyph mappings.</param>
-    /// <returns>The cmap table.</returns>
-    internal static byte[] BuildUnicodeCmap(IReadOnlyDictionary<uint, ushort> mappings)
-    {
-        ArgumentNullException.ThrowIfNull(mappings);
-        KeyValuePair<uint, ushort>[] sorted = [.. mappings.Where(pair => pair.Value != 0).OrderBy(pair => pair.Key)];
-        var subtable = sorted.All(pair => pair.Key < 0xFFFF) ? Format4(sorted) : null;
-        var encoding = subtable is null ? (ushort)10 : (ushort)1;
-        subtable ??= Format12(sorted);
-        var table = new byte[12 + subtable.Length];
-        BinaryPrimitives.WriteUInt16BigEndian(table.AsSpan(2, 2), 1);
-        BinaryPrimitives.WriteUInt16BigEndian(table.AsSpan(4, 2), 3);
-        BinaryPrimitives.WriteUInt16BigEndian(table.AsSpan(6, 2), encoding);
-        BinaryPrimitives.WriteUInt32BigEndian(table.AsSpan(8, 4), 12);
-        subtable.CopyTo(table, 12);
-        return table;
-    }
 
     private static LegacyCmapMappings? ReadFace(OpenTypeFace face)
         => face.Tables.TryGetValue(_cmapTag, out var cmap) && Read(cmap.Data.Span) is { Mappings.Count: > 0 } legacy ? legacy : null;
@@ -216,7 +193,7 @@ internal static class LegacyCmap
 
     private static void ReadFormat0(ReadOnlySpan<byte> data, Dictionary<int, ushort> codes)
     {
-        FontFaceInspector.EnsureRange(data.Length, 6, 256, "cmap format 0 glyphs");
+        OpenTypeFontReader.EnsureRange(data.Length, 6, 256, "cmap format 0 glyphs");
         for (var code = 0; code < 256; code++)
         {
             if (data[6 + code] != 0)
@@ -230,7 +207,7 @@ internal static class LegacyCmap
     private static void ReadFormat2(ReadOnlySpan<byte> data, Dictionary<int, ushort> codes)
     {
         const int SubHeaders = 6 + 512;
-        FontFaceInspector.EnsureRange(data.Length, 0, SubHeaders, "cmap format 2 header");
+        OpenTypeFontReader.EnsureRange(data.Length, 0, SubHeaders, "cmap format 2 header");
         var length = Math.Min(BinaryPrimitives.ReadUInt16BigEndian(data.Slice(2, 2)), data.Length);
         var keys = new int[256];
         var lastSubHeader = 0;
@@ -246,7 +223,7 @@ internal static class LegacyCmap
             lastSubHeader = Math.Max(lastSubHeader, keys[high]);
         }
 
-        FontFaceInspector.EnsureRange(length, SubHeaders, (lastSubHeader + 1) * 8, "cmap format 2 sub-headers");
+        OpenTypeFontReader.EnsureRange(length, SubHeaders, (lastSubHeader + 1) * 8, "cmap format 2 sub-headers");
         for (var high = 0; high < 256; high++)
         {
             // Sub-header 0 maps the single bytes whose key is 0; any other byte leads a two-byte code.
@@ -294,7 +271,7 @@ internal static class LegacyCmap
     /// </summary>
     private static void ReadFormat4(ReadOnlySpan<byte> data, Dictionary<int, ushort> codes, HashSet<int> ambiguous)
     {
-        FontFaceInspector.EnsureRange(data.Length, 0, 16, "cmap format 4 header");
+        OpenTypeFontReader.EnsureRange(data.Length, 0, 16, "cmap format 4 header");
         var length = Math.Min(BinaryPrimitives.ReadUInt16BigEndian(data.Slice(2, 2)), data.Length);
         var segmentCount = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(6, 2)) / 2;
         if (segmentCount is <= 0 or > 0x2000)
@@ -306,7 +283,7 @@ internal static class LegacyCmap
         var startCodes = EndCodes + (segmentCount * 2) + 2;
         var deltas = startCodes + (segmentCount * 2);
         var rangeOffsets = deltas + (segmentCount * 2);
-        FontFaceInspector.EnsureRange(length, rangeOffsets, segmentCount * 2, "cmap format 4 arrays");
+        OpenTypeFontReader.EnsureRange(length, rangeOffsets, segmentCount * 2, "cmap format 4 arrays");
         for (var segment = 0; segment < segmentCount; segment++)
         {
             var end = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(EndCodes + (segment * 2), 2));
@@ -356,7 +333,7 @@ internal static class LegacyCmap
 
     private static void ReadFormat6(ReadOnlySpan<byte> data, Dictionary<int, ushort> codes)
     {
-        FontFaceInspector.EnsureRange(data.Length, 0, 10, "cmap format 6 header");
+        OpenTypeFontReader.EnsureRange(data.Length, 0, 10, "cmap format 6 header");
         var firstCode = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(6, 2));
         var entryCount = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(8, 2));
         if (firstCode + entryCount > 0x10000)
@@ -364,7 +341,7 @@ internal static class LegacyCmap
             throw new InvalidDataException("The cmap format 6 range runs past the last code.");
         }
 
-        FontFaceInspector.EnsureRange(data.Length, 10, entryCount * 2, "cmap format 6 glyphs");
+        OpenTypeFontReader.EnsureRange(data.Length, 10, entryCount * 2, "cmap format 6 glyphs");
         for (var index = 0; index < entryCount; index++)
         {
             var glyph = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(10 + (index * 2), 2));
@@ -373,121 +350,5 @@ internal static class LegacyCmap
                 codes[firstCode + index] = glyph;
             }
         }
-    }
-
-    /// <summary>Writes a format 4 subtable, or returns <see langword="null"/> when the mappings do not fit in one.</summary>
-    private static byte[]? Format4(KeyValuePair<uint, ushort>[] sorted)
-    {
-        // Runs of consecutive characters; a run whose glyphs follow the characters needs no glyph array.
-        var segments = new List<(ushort Start, ushort End, short Delta, int GlyphIndex)>();
-        var glyphs = new List<ushort>();
-        for (var start = 0; start < sorted.Length;)
-        {
-            var end = start;
-            while (end + 1 < sorted.Length && sorted[end + 1].Key == sorted[end].Key + 1)
-            {
-                end++;
-            }
-
-            var delta = sorted[start].Value - (int)sorted[start].Key;
-            var sequential = true;
-            for (var index = start; index <= end && sequential; index++)
-            {
-                sequential = sorted[index].Value - (int)sorted[index].Key == delta;
-            }
-
-            if (sequential)
-            {
-                segments.Add(((ushort)sorted[start].Key, (ushort)sorted[end].Key, unchecked((short)delta), -1));
-            }
-            else
-            {
-                segments.Add(((ushort)sorted[start].Key, (ushort)sorted[end].Key, 0, glyphs.Count));
-                for (var index = start; index <= end; index++)
-                {
-                    glyphs.Add(sorted[index].Value);
-                }
-            }
-
-            start = end + 1;
-        }
-
-        // The required last segment maps U+FFFF to glyph 0.
-        segments.Add((0xFFFF, 0xFFFF, 1, -1));
-        var segmentCount = segments.Count;
-        var length = 16 + (segmentCount * 8) + (glyphs.Count * 2);
-        if (length > MaxFormat4Length)
-        {
-            return null;
-        }
-
-        var data = new byte[length];
-        var span = data.AsSpan();
-        var power = 1;
-        var log = 0;
-        while (power * 2 <= segmentCount)
-        {
-            power *= 2;
-            log++;
-        }
-
-        BinaryPrimitives.WriteUInt16BigEndian(span, 4);
-        BinaryPrimitives.WriteUInt16BigEndian(span[2..], (ushort)length);
-        BinaryPrimitives.WriteUInt16BigEndian(span[6..], (ushort)(segmentCount * 2));
-        BinaryPrimitives.WriteUInt16BigEndian(span[8..], (ushort)(power * 2));
-        BinaryPrimitives.WriteUInt16BigEndian(span[10..], (ushort)log);
-        BinaryPrimitives.WriteUInt16BigEndian(span[12..], (ushort)((segmentCount - power) * 2));
-        const int EndCodes = 14;
-        var startCodes = EndCodes + (segmentCount * 2) + 2;
-        var deltas = startCodes + (segmentCount * 2);
-        var rangeOffsets = deltas + (segmentCount * 2);
-        var glyphArray = rangeOffsets + (segmentCount * 2);
-        for (var index = 0; index < segmentCount; index++)
-        {
-            var segment = segments[index];
-            BinaryPrimitives.WriteUInt16BigEndian(span[(EndCodes + (index * 2))..], segment.End);
-            BinaryPrimitives.WriteUInt16BigEndian(span[(startCodes + (index * 2))..], segment.Start);
-            BinaryPrimitives.WriteInt16BigEndian(span[(deltas + (index * 2))..], segment.Delta);
-            var rangeOffset = segment.GlyphIndex < 0 ? 0 : glyphArray + (segment.GlyphIndex * 2) - (rangeOffsets + (index * 2));
-            BinaryPrimitives.WriteUInt16BigEndian(span[(rangeOffsets + (index * 2))..], (ushort)rangeOffset);
-        }
-
-        for (var index = 0; index < glyphs.Count; index++)
-        {
-            BinaryPrimitives.WriteUInt16BigEndian(span[(glyphArray + (index * 2))..], glyphs[index]);
-        }
-
-        return data;
-    }
-
-    private static byte[] Format12(KeyValuePair<uint, ushort>[] sorted)
-    {
-        var groups = new List<(uint Start, uint End, uint Glyph)>();
-        foreach (var (scalar, glyph) in sorted)
-        {
-            if (groups.Count > 0 && groups[^1].End + 1 == scalar && groups[^1].Glyph + (scalar - groups[^1].Start) == glyph)
-            {
-                groups[^1] = (groups[^1].Start, scalar, groups[^1].Glyph);
-            }
-            else
-            {
-                groups.Add((scalar, scalar, glyph));
-            }
-        }
-
-        var data = new byte[16 + (groups.Count * 12)];
-        var span = data.AsSpan();
-        BinaryPrimitives.WriteUInt16BigEndian(span, 12);
-        BinaryPrimitives.WriteUInt32BigEndian(span[4..], (uint)data.Length);
-        BinaryPrimitives.WriteUInt32BigEndian(span[12..], (uint)groups.Count);
-        for (var index = 0; index < groups.Count; index++)
-        {
-            var group = span[(16 + (index * 12))..];
-            BinaryPrimitives.WriteUInt32BigEndian(group, groups[index].Start);
-            BinaryPrimitives.WriteUInt32BigEndian(group[4..], groups[index].End);
-            BinaryPrimitives.WriteUInt32BigEndian(group[8..], groups[index].Glyph);
-        }
-
-        return data;
     }
 }

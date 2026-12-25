@@ -19,7 +19,7 @@ public sealed class UnifiedSupFontTests
         {
             await File.WriteAllTextAsync(output, "existing", TestContext.Current.CancellationToken);
             // A missing font no longer stops a SUP, which draws it with a fallback; a font whose bytes are lost still does.
-            var artifact = missing ? new SubsetArtifact(Ass, [new SubsetFontAttachment("empty.ttf", "font/ttf", [])]) { HasMissingFonts = true } : null;
+            var artifact = missing ? new SubsetArtifact(Ass, [new SubsetFontAttachment("empty.ttf", "font/ttf", [])]) : null;
             var converter = new AssToSupConverter(() => new PluginConfiguration(), NullLogger<AssToSupConverter>.Instance, new PreparedProcessor(artifact));
             Assert.False(await converter.ConvertAsync("not-read.ass", output, new VideoGeometry(640, 360), TestContext.Current.CancellationToken));
             Assert.Equal("existing", await File.ReadAllTextAsync(output, TestContext.Current.CancellationToken));

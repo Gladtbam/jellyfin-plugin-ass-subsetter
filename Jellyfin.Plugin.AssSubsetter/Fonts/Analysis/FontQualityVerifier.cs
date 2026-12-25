@@ -109,7 +109,15 @@ internal static class FontQualityVerifier
         }
 
         var scalar = inspected.UnicodeMappings.Keys.Min();
-        var subset = HarfBuzzSubsetNative.SubsetFont(data, checked((uint)faceIndex), [scalar], NullLogger.Instance);
+        byte[]? subset;
+        try
+        {
+            subset = HarfBuzzSubsetNative.SubsetFont(data, checked((uint)faceIndex), [scalar], NullLogger.Instance);
+        }
+        catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            return FontVerificationStatus.Unknown;
+        }
 
         // hb-subset keeps only US-English Windows names, and every embedded subset is renamed, which writes them where
         // missing: a Face named only in other languages or on the Macintosh platform is embedded as the renamed subset.

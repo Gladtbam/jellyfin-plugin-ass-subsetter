@@ -9,9 +9,6 @@ namespace Jellyfin.Plugin.AssSubsetter.Models;
 /// <param name="Fonts">Separate subset font attachments.</param>
 public sealed record SubsetArtifact(string AssContent, IReadOnlyList<SubsetFontAttachment> Fonts)
 {
-    /// <summary>Gets a value indicating whether any requested font could not be prepared.</summary>
-    public bool HasMissingFonts { get; init; }
-
     /// <summary>
     ///     Gets the family name the fallback attachments are embedded under, which a renderer uses as its default
     ///     family, or <see langword="null" /> when the artifact has none. Only SUP artifacts carry fallback fonts.

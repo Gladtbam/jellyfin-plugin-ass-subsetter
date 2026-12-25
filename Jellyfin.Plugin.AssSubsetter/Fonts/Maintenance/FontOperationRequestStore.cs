@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -107,9 +108,9 @@ public sealed class FontOperationRequestStore
     /// <summary>
     ///     Queues one analysis to catch up with fonts that were just moved, unless an analysis or derived-data rebuild is still
     ///     waiting to start and will see the change anyway. A running analysis does not count, because it may already have read
-    ///     the files the change touched.
+    ///     the files the change touched. Neither does a finished one with the same key: the caller has just moved fonts again.
     /// </summary>
-    /// <param name="idempotencyKey">The unique key for this follow-up.</param>
+    /// <param name="idempotencyKey">Names what moved the fonts; a repeated follow-up gets a retry key.</param>
     /// <param name="cancellationToken">A token that cancels the lookup or persistence.</param>
     /// <returns>The queued analysis, or <see langword="null"/> when one was already waiting.</returns>
     public async Task<OperationRequest?> QueueFollowUpAnalysisAsync(string idempotencyKey, CancellationToken cancellationToken)
@@ -120,7 +121,50 @@ public sealed class FontOperationRequestStore
             return null;
         }
 
-        return await CreateTaskAsync(FontOperationKind.Analyze, idempotencyKey, cancellationToken).ConfigureAwait(false);
+        var latest = await _repository.GetLatestAttemptAsync(idempotencyKey, cancellationToken).ConfigureAwait(false);
+        var key = latest is null ? idempotencyKey : OperationAttemptKey.Next(idempotencyKey, latest.Id);
+        return await CreateTaskAsync(FontOperationKind.Analyze, key, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    ///     Queues the quarantine of every candidate of one analysis, or finds the request that already did it. A failed or
+    ///     cancelled request is tried again. So is a key that an earlier catalog left behind: analysis identifiers restart in a
+    ///     recreated catalog, while recovery imports the old requests from their manifests without an analysis.
+    /// </summary>
+    /// <param name="analysisBatchId">The current complete analysis.</param>
+    /// <param name="selectedFileIds">The files that analysis marked as quarantine candidates.</param>
+    /// <param name="cancellationToken">A token that cancels the lookup or persistence.</param>
+    /// <returns>The new request, or the one that is waiting, running or complete for this analysis.</returns>
+    public async Task<OperationRequest> CreateScheduledQuarantineAsync(long analysisBatchId, IReadOnlyList<long> selectedFileIds, CancellationToken cancellationToken)
+    {
+        var key = "scheduled-quarantine:" + analysisBatchId.ToString(CultureInfo.InvariantCulture);
+        var latest = await _repository.GetLatestAttemptAsync(key, cancellationToken).ConfigureAwait(false);
+        if (latest is not null)
+        {
+            if (latest.AnalysisBatchId == analysisBatchId && latest.Status is not (OperationRequestStatus.Failed or OperationRequestStatus.Cancelled))
+            {
+                return latest;
+            }
+
+            key = OperationAttemptKey.Next(key, latest.Id);
+        }
+
+        return await CreateAsync(FontOperationKind.Quarantine, analysisBatchId, selectedFileIds, key, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Gets the key under which work may run now: its own, that of an attempt still active, or a new retry key.</summary>
+    /// <param name="baseKey">The key of the first attempt.</param>
+    /// <param name="cancellationToken">A token that cancels the lookup.</param>
+    /// <returns>The key to create the request with.</returns>
+    internal async Task<string> NextAttemptKeyAsync(string baseKey, CancellationToken cancellationToken)
+    {
+        var latest = await _repository.GetLatestAttemptAsync(baseKey, cancellationToken).ConfigureAwait(false);
+        return latest switch
+        {
+            null => baseKey,
+            { Status: OperationRequestStatus.Pending or OperationRequestStatus.Running } => latest.IdempotencyKey,
+            _ => OperationAttemptKey.Next(baseKey, latest.Id)
+        };
     }
 
     /// <summary>Creates an idempotent scheduled task request that intentionally selects no physical files.</summary>

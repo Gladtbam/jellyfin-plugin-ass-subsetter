@@ -28,7 +28,8 @@ internal interface IAssScriptVisitor
     /// <param name="family">The family name, without the vertical '@' prefix.</param>
     /// <param name="weight">The weight libass requests.</param>
     /// <param name="italic">Whether libass requests italic.</param>
-    void OnFont(ReadOnlySpan<char> family, int weight, bool italic);
+    /// <param name="named">Whether the script names the family; libass gives <see cref="AssScriptReader.UnnamedFamily"/> to text it names none for.</param>
+    void OnFont(ReadOnlySpan<char> family, int weight, bool italic, bool named);
 
     /// <summary>Receives a character libass looks up in the selected font.</summary>
     /// <param name="codepoint">The Unicode scalar, or a lone UTF-16 surrogate.</param>

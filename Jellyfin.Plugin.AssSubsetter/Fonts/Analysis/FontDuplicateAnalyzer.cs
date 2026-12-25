@@ -115,6 +115,7 @@ public sealed class FontDuplicateAnalyzer
                 faces[face.FaceId] = faces[face.FaceId] with
                 {
                     CharacterFingerprints = new Dictionary<uint, ReadOnlyMemory<byte>>(),
+                    BlankCharacters = new HashSet<uint>(),
                     VariationFingerprints = new Dictionary<ulong, ReadOnlyMemory<byte>>(),
                     GlyphMap = ReadOnlyMemory<byte>.Empty,
                     VariationGlyphs = new Dictionary<ulong, ushort>(),

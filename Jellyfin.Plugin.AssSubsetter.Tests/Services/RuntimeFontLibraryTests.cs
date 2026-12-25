@@ -115,6 +115,25 @@ public sealed class RuntimeFontLibraryTests
     }
 
     [Fact]
+    public async Task ReusedAnalysis_ShouldLoadTheSnapshotThatStartupCouldNot()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var repository = new InMemoryFontRepository();
+        await PublishAsync(repository, RuntimeFile("FakeFont", "/fonts/old.ttf"), RuntimeFile("Moved", "/fonts/quarantined.ttf"));
+        var coordinator = new FontMaintenanceCoordinator();
+        using var libraryFixture = new RuntimeFontLibraryFixture(repository, coordinator, _ => Task.FromResult<IReadOnlyCollection<string>?>(["/fonts/quarantined.ttf"]));
+        var library = libraryFixture.Library;
+        await Assert.ThrowsAsync<IOException>(() => library.LoadPublishedSnapshotAsync(_ => Task.FromException(new IOException("startup")), token));
+        Assert.Null(await RuntimeFontLibraryFixture.LookupAsync(library, new FontDescriptor("FakeFont", null, false, false)));
+
+        Assert.True(await library.EnsurePublishedSnapshotLoadedAsync(token));
+
+        Assert.Equal("/fonts/old.ttf", (await RuntimeFontLibraryFixture.LookupAsync(library, new FontDescriptor("FakeFont", null, false, false)))?.Path);
+        Assert.Null(await RuntimeFontLibraryFixture.LookupAsync(library, new FontDescriptor("Moved", null, false, false)));
+        Assert.False(await library.EnsurePublishedSnapshotLoadedAsync(token));
+    }
+
+    [Fact]
     public async Task AnalyzedPublication_ShouldRecomputeQuarantineFencesAgainstTheNewInventory()
     {
         var token = TestContext.Current.CancellationToken;
@@ -271,11 +290,11 @@ public sealed class RuntimeFontLibraryTests
         using var libraryFixture = new RuntimeFontLibraryFixture(repository);
         var library = libraryFixture.Library;
         await library.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
-        repository.InitializationDelay = _ => Task.FromException(new IOException("Controlled scan initialization failure."));
+        repository.ReuseReadFailure = new IOException("Controlled scan failure.");
 
         await Assert.ThrowsAsync<IOException>(() => library.StageInventoryAsync(cancellationToken: TestContext.Current.CancellationToken));
         await AssertPreviousMemoryLookupAsync(library, repository);
-        repository.InitializationDelay = null;
+        repository.ReuseReadFailure = null;
         var recovered = library.LoadPublishedSnapshotAsync(restoreFencesAsync: null, TestContext.Current.CancellationToken);
         Assert.True(recovered.IsCompletedSuccessfully);
         await recovered;

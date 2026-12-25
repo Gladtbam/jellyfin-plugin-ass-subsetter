@@ -206,7 +206,17 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
                 ?? throw new InvalidOperationException("The rename batch has no readable manifest.");
             rules = originalManifest.Rules;
             ruleFingerprint = originalManifest.RuleFingerprint;
-            items = [.. payload.SelectedFileIds.Select(id => original.RenameItems.Single(item => item.FileId == id && item.Status == RenameItemStatus.Renamed) with { Status = RenameItemStatus.Pending, Error = null })];
+
+            // A quarantined copy that names the file as its replacement is verified at the current path, as for a rename.
+            var retainedPaths = await _candidates.LoadRetainedReplacementPathsAsync(cancellationToken).ConfigureAwait(false);
+            items =
+            [
+                .. payload.SelectedFileIds
+                    .Select(id => original.RenameItems.Single(item => item.FileId == id && item.Status == RenameItemStatus.Renamed))
+                    .Select(item => retainedPaths.Contains(item.NewPath)
+                        ? item with { Status = RenameItemStatus.Skipped, Error = FontRenameCandidateService.RetainedReplacementReason }
+                        : item with { Status = RenameItemStatus.Pending, Error = null })
+            ];
         }
         else
         {
@@ -308,9 +318,11 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
                     else
                     {
                         var current = item.Status != RenameItemStatus.Pending && _fileSystem.FileExists(item.TemporaryPath) ? item.TemporaryPath : source;
-                        if (current == item.TemporaryPath)
+                        if (current == item.TemporaryPath && item.Status is RenameItemStatus.Moving or RenameItemStatus.RollingBack)
                         {
-                            manifest = manifest with { RefreshRequired = true };
+                            // The move to the temporary name finished but was not recorded, and no scan finds the font there.
+                            item = item with { Status = RenameItemStatus.Temporary };
+                            manifest = WithItem(manifest with { RefreshRequired = true }, index, item);
                         }
 
                         if (!await MatchesAsync(item, current).ConfigureAwait(false))
@@ -353,7 +365,7 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
                             }
 
                             _coordinator.SetRenamePathAvailable(source, false);
-                            item = item with { Status = rollback ? RenameItemStatus.RollingBack : RenameItemStatus.Moving };
+                            item = item with { Status = current == item.TemporaryPath ? RenameItemStatus.Temporary : rollback ? RenameItemStatus.RollingBack : RenameItemStatus.Moving };
                             manifest = WithItem(manifest, index, item);
                             await PersistItemAsync(manifest, index).ConfigureAwait(false);
                             if (current == source && IsCaseOnly(source, destination))
@@ -435,7 +447,7 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
                 await _repository.MarkAnalysisStaleAsync(generationId, CancellationToken.None).ConfigureAwait(false);
             }
 
-            await new FontOperationRequestStore(_repository, TimeProvider.System).CreateTaskAsync(FontOperationKind.Analyze, "rename-refresh:" + manifest.Batch.Id.ToString(CultureInfo.InvariantCulture), CancellationToken.None).ConfigureAwait(false);
+            await new FontOperationRequestStore(_repository, TimeProvider.System).QueueFollowUpAnalysisAsync("rename-refresh:" + manifest.Batch.Id.ToString(CultureInfo.InvariantCulture), CancellationToken.None).ConfigureAwait(false);
             manifest = manifest with { RefreshRequired = false };
         }
 
@@ -485,7 +497,7 @@ public sealed class FontFilenameNormalizer : IFontFilenameNormalizationExecutor,
             : await _fileSystem.ReadMetadataAsync(path, CancellationToken.None).ConfigureAwait(false);
         return evidence is not null && evidence.Size == item.Evidence.Size && evidence.ModifiedUtc == item.Evidence.ModifiedUtc
             && (!hashContent || evidence.Sha256.Span.SequenceEqual(item.Evidence.Sha256.Span))
-            && _identity.GetIdentity(path) == item.Evidence.PhysicalIdentity;
+            && PhysicalFileIdentity.IsSameFile(item.Evidence.PhysicalIdentity, _identity.GetIdentity(path));
     }
 
     private string? SafetyReason(FontFileRecord file, string path, bool checkExists = true, bool checkInUse = true)

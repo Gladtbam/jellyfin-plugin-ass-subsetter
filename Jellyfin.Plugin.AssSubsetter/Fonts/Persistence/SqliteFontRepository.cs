@@ -323,7 +323,7 @@ public sealed partial class SqliteFontRepository : IFontRepository
                 }
                 else
                 {
-                    ValidatePublishedCandidatePreparation(batch, preparedCandidates);
+                    FontRenameCandidateRules.ValidatePreparation(batch, preparedCandidates);
                     var bound = preparedCandidates with { State = preparedCandidates.State with { AnalysisBatchId = batchId } };
                     await ReplaceRenameCandidatesAsync(connection, transaction, bound, token).ConfigureAwait(false);
                 }

@@ -2,6 +2,7 @@ using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Persistence;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
+using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Persistence;
 using Jellyfin.Plugin.AssSubsetter.Services;
 using System.Text.Json;
@@ -413,6 +414,26 @@ public class FontFilenameNormalizerTests
         Assert.True(System.IO.File.Exists(Path.Join(fixture.Root, "eligible.ttf")));
     }
 
+    // The device number of a file stored before a restart can differ from the one its file system has now.
+    [Fact]
+    public async Task ExecuteAndRollback_ShouldAcceptAFileStoredUnderAnotherDeviceNumber()
+    {
+        await using var fixture = await RenameFixture.CreateAsync();
+        var file = await fixture.AddAsync(1, "old.ttf");
+        var source = file with { PhysicalIdentity = PhysicalFileIdentityTests.OnAnotherDevice(file.PhysicalIdentity) };
+        await fixture.PublishAsync([source]);
+        await fixture.SaveAnalysisAsync();
+        var request = (await fixture.Normalizer.CreateCurrentRequestAsync(CancellationToken.None))!;
+
+        var renamed = await fixture.Normalizer.ExecuteAsync(request, CancellationToken.None);
+
+        Assert.Equal(RenameItemStatus.Renamed, Assert.Single(renamed.RenameItems).Status);
+        var rollback = await new FontOperationRequestStore(fixture.Repository, TimeProvider.System).CreateAsync(FontOperationKind.RollbackNames, renamed.Id, [source.Id], "rollback", CancellationToken.None);
+        var restored = await fixture.Normalizer.RollbackAsync(rollback, CancellationToken.None);
+        Assert.Equal(RenameItemStatus.RolledBack, Assert.Single(restored.RenameItems).Status);
+        Assert.True(System.IO.File.Exists(source.Path));
+    }
+
     [Fact]
     public async Task ExecuteAndRollback_ShouldMoveWithoutChangingBytesAndQueueAnalysis()
     {
@@ -432,7 +453,8 @@ public class FontFilenameNormalizerTests
         var restored = await fixture.Normalizer.RollbackAsync(rollback, CancellationToken.None);
         Assert.Equal(RenameItemStatus.RolledBack, Assert.Single(restored.RenameItems).Status);
         Assert.True(System.IO.File.Exists(source.Path));
-        Assert.Equal(2, fixture.Repository.OperationRequests.Count(operation => operation.Kind == FontOperationKind.Analyze));
+        // The analysis still waiting since the rename sees the rollback too.
+        Assert.Single(fixture.Repository.OperationRequests, operation => operation.Kind == FontOperationKind.Analyze);
         Assert.All(fixture.Repository.PublishedFiles, file => Assert.Equal(1, file.GenerationId));
     }
 
@@ -693,12 +715,64 @@ public class FontFilenameNormalizerTests
         Assert.Equal("destination-occupied", Assert.Single(batch.RenameItems).Error);
         Assert.True(System.IO.File.Exists(item.TemporaryPath));
 
+        // The analysis queued because the font vanished under its temporary name runs, and publishes a current report.
+        var refresh = (await fixture.Repository.ClaimNextOperationAsync(FontOperationKind.Analyze, CancellationToken.None))!;
+        await fixture.Repository.UpdateOperationAsync(refresh with { Status = OperationRequestStatus.Complete }, CancellationToken.None);
+        await fixture.PublishAsync([source]);
+        var analysis = await fixture.SaveAnalysisAsync(generationId: 2);
+        await fixture.Normalizer.ReconcileAsync(CancellationToken.None);
+        Assert.Equal(AnalysisBatchStatus.Complete, (await fixture.Repository.GetAnalysisBatchAsync(analysis.Id, CancellationToken.None))!.Status);
+        Assert.Null(await fixture.Repository.ClaimNextOperationAsync(FontOperationKind.Analyze, CancellationToken.None));
+
         System.IO.File.Delete(item.NewPath);
         await fixture.Normalizer.ReconcileAsync(CancellationToken.None);
 
         batch = (await fixture.Repository.GetMaintenanceBatchByOperationRequestAsync(request.Id, CancellationToken.None))!;
         Assert.Equal(RenameItemStatus.Renamed, Assert.Single(batch.RenameItems).Status);
         Assert.True(System.IO.File.Exists(item.NewPath));
+        Assert.Equal(AnalysisBatchStatus.Stale, (await fixture.Repository.GetAnalysisBatchAsync(analysis.Id, CancellationToken.None))!.Status);
+        Assert.NotNull(await fixture.Repository.ClaimNextOperationAsync(FontOperationKind.Analyze, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task RollbackLeavesAFileThatAQuarantinedCopyNamesAsItsReplacement()
+    {
+        await using var fixture = await RenameFixture.CreateAsync();
+        var (source, request) = await fixture.AuthorizeSingleAsync("old.ttf");
+        var batch = await fixture.Normalizer.ExecuteAsync(request, CancellationToken.None);
+        var renamed = Assert.Single(batch.RenameItems);
+        var copy = Path.Join(fixture.Root, "quarantined.font");
+        await System.IO.File.WriteAllBytesAsync(copy, [1], TestContext.Current.CancellationToken);
+        await fixture.QuarantineManifests.SaveAsync(
+            new QuarantineManifest
+            {
+                Version = 2,
+                EvidenceVersion = Jellyfin.Plugin.AssSubsetter.Fonts.Analysis.FontDuplicateAnalyzer.CurrentEvidenceVersion,
+                BatchId = 100,
+                AnalysisBatchId = 200,
+                OperationIdempotencyKey = "quarantine",
+                OperationRequestJson = "{}",
+                Items = [new QuarantineManifestItem
+                {
+                    SourcePath = Path.Join(fixture.Root, "duplicate.ttf"),
+                    SourcePhysicalIdentity = "duplicate",
+                    StagingPath = copy + ".stage",
+                    QuarantinePath = copy,
+                    Sha256 = new byte[32],
+                    Replacements = [new QuarantineReplacementEvidence(1, renamed.NewPath, source.Size, source.Sha256)],
+                    FaceReplacementProofs = [],
+                    Status = QuarantineItemStatus.Quarantined
+                }]
+            },
+            CancellationToken.None);
+        var rollback = await new FontOperationRequestStore(fixture.Repository, TimeProvider.System).CreateAsync(FontOperationKind.RollbackNames, batch.Id, [1], "rollback-retained", CancellationToken.None);
+
+        var result = await fixture.Normalizer.RollbackAsync(rollback, CancellationToken.None);
+
+        var item = Assert.Single(result.RenameItems);
+        Assert.Equal(RenameItemStatus.Skipped, item.Status);
+        Assert.Equal("retained-replacement", item.Error);
+        Assert.True(System.IO.File.Exists(renamed.NewPath));
     }
 
     [Fact]
@@ -1024,6 +1098,7 @@ public class FontFilenameNormalizerTests
         public FontRenameCandidateService Candidates { get; private set; } = null!;
         public FontFilenameNormalizer Normalizer { get; private set; } = null!;
         public FileRenameManifestStore Manifests { get; private set; } = null!;
+        public InMemoryQuarantineManifestStore QuarantineManifests { get; } = new();
         public bool FailAnalysisRequestPersistence { get; set; }
         public ObservedFileSystem FileSystem { get; } = new();
         public ObservedDirectories Directories { get; } = new();
@@ -1039,7 +1114,7 @@ public class FontFilenameNormalizerTests
             {
                 if (fixture.FailAnalysisRequestPersistence && request.Kind == FontOperationKind.Analyze) throw new SimulatedCrashException();
             };
-            fixture.Candidates = new FontRenameCandidateService(fixture.Repository, new FontRenamePlanner(fixture.Directories, fixture.Coordinator.IsInUse), () => fixture.Rules, () => new FontDirectoryPolicyResolver(fixture.Root + fixture.AdditionalRoots, null, null, false), TimeProvider.System, fixture.FileSystem, fixture.Directories, fixture.Coordinator);
+            fixture.Candidates = new FontRenameCandidateService(fixture.Repository, new FontRenamePlanner(fixture.Directories, fixture.Coordinator.IsInUse), () => fixture.Rules, () => new FontDirectoryPolicyResolver(fixture.Root + fixture.AdditionalRoots, null, null, false), TimeProvider.System, fixture.FileSystem, fixture.Directories, fixture.Coordinator, fixture.QuarantineManifests);
             fixture.Normalizer = new FontFilenameNormalizer(fixture.Repository, fixture.Coordinator, fixture.FileSystem, fixture.Manifests, () => new FontDirectoryPolicyResolver(fixture.Root + fixture.AdditionalRoots, null, null, false), new PlatformPhysicalFileIdentityProvider(), fixture.Candidates, fixture.Directories);
             return Task.FromResult(fixture);
         }
@@ -1069,11 +1144,11 @@ public class FontFilenameNormalizerTests
 
         }
 
-        public async Task<AnalysisBatch> SaveAnalysisAsync(long? quarantineId = null)
+        public async Task<AnalysisBatch> SaveAnalysisAsync(long? quarantineId = null, long generationId = 1)
         {
             var batch = await Repository.PublishAnalysisAsync(new AnalysisBatch
             {
-                GenerationId = 1,
+                GenerationId = generationId,
                 Status = AnalysisBatchStatus.Complete,
                 EvidenceVersion = Jellyfin.Plugin.AssSubsetter.Fonts.Analysis.FontDuplicateAnalyzer.CurrentEvidenceVersion,
                 SummaryJson = "{}",

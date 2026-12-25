@@ -147,6 +147,7 @@ public class FontNamingTemplateTests
         Assert.Equal("_CON", Expand("_CON", file).Components.Single());
         Assert.Equal("é", Expand("e\u0301", file).Components.Single());
         Assert.Equal("invalid-unicode", Expand("\uD800", file).SkipReason);
+        Assert.Equal("invalid-unicode", Expand("\uFFFE", file).SkipReason);
     }
 
     [Fact]

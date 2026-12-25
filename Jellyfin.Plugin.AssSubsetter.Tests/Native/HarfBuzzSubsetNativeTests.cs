@@ -85,7 +85,7 @@ public sealed class HarfBuzzSubsetNativeTests
 
         var subset = Subset(font, [Exclamation]);
 
-        Assert.NotNull(FontFaceInspector.SymbolSubtable(Table(subset, "cmap")));
+        Assert.NotNull(CmapReader.SymbolSubtable(Table(subset, "cmap")));
         var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(subset).Faces[0]);
         Assert.True(inspected.IsClassifiable, inspected.Error);
         Assert.Equal((ushort)2, inspected.UnicodeMappings[Exclamation]);
@@ -111,7 +111,7 @@ public sealed class HarfBuzzSubsetNativeTests
     [InlineData(0xE020, 0U)]
     public void ReadSymbolOffset_ShouldFollowLibass(int first, uint expected)
     {
-        Assert.Equal(expected, FontFaceInspector.ReadSymbolOffset(SymbolCmap((ushort)first, (ushort)(first + 3))));
+        Assert.Equal(expected, CmapReader.ReadSymbolOffset(SymbolCmap((ushort)first, (ushort)(first + 3))));
     }
 
     [Fact]

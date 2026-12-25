@@ -17,6 +17,9 @@ namespace Jellyfin.Plugin.AssSubsetter.Core;
 /// </remarks>
 internal static class AssScriptReader
 {
+    /// <summary>The family of libass's built-in style, and of a style whose Format line has no Fontname field.</summary>
+    internal const string UnnamedFamily = "Arial";
+
     private const int BuiltInStyle = 0;
     private const int MaximumArguments = 8;
     private const int CancellationInterval = 1024;
@@ -185,7 +188,7 @@ internal static class AssScriptReader
             }
         }
 
-        var family = "Arial";
+        var family = UnnamedFamily;
         if (familyStart >= 0)
         {
             // libass keeps trailing spaces in the family and then finds no font; the rewriter drops them with the
@@ -196,7 +199,7 @@ internal static class AssScriptReader
             visitor.OnStyleFontName(nameStart, nameEnd - nameStart, familyEnd);
         }
 
-        return new StyleInfo(string.IsNullOrEmpty(name) ? "Default" : name, family, bold, italic);
+        return new StyleInfo(string.IsNullOrEmpty(name) ? "Default" : name, family, familyStart >= 0, bold, italic);
     }
 
     private static StyleField[] ParseStyleFormat(ReadOnlySpan<char> format)
@@ -485,6 +488,11 @@ internal static class AssScriptReader
         private int _drawingScale;
         private int _wrapStyle;
         private bool _fontChanged;
+
+        // The end of an override block and the position from which it has no more ')'. An unclosed "\t(" is read again from
+        // its arguments on, so without this a long chain of them would scan the rest of the block once for each.
+        private int _unclosedEnd;
+        private int _unclosedStart;
 
         public EventReader(ReadOnlySpan<char> text, ScriptHeader header, ref TVisitor visitor)
         {
@@ -779,7 +787,7 @@ internal static class AssScriptReader
             }
         }
 
-        private readonly int SplitArguments(int position, int end, Span<int> arguments, ref int count, ref bool backslashArgument)
+        private int SplitArguments(int position, int end, scoped Span<int> arguments, ref int count, ref bool backslashArgument)
         {
             while (true)
             {
@@ -797,13 +805,30 @@ internal static class AssScriptReader
                 if (argumentEnd < end && _text[argumentEnd] == '\\')
                 {
                     backslashArgument = true;
-                    var close = _text[argumentEnd..end].IndexOf(')');
-                    argumentEnd = close < 0 ? end : argumentEnd + close;
+                    argumentEnd = FindClosingParenthesis(argumentEnd, end);
                 }
 
                 PushArgument(arguments, ref count, position, argumentEnd);
                 return argumentEnd < end ? argumentEnd + 1 : end;
             }
+        }
+
+        private int FindClosingParenthesis(int position, int end)
+        {
+            if (_unclosedEnd == end && position >= _unclosedStart)
+            {
+                return end;
+            }
+
+            var close = _text[position..end].IndexOf(')');
+            if (close >= 0)
+            {
+                return position + close;
+            }
+
+            _unclosedEnd = end;
+            _unclosedStart = position;
+            return end;
         }
 
         private readonly void PushArgument(Span<int> arguments, ref int count, int start, int end)
@@ -914,15 +939,16 @@ internal static class AssScriptReader
 
                 // libass's ass_update_font: 1 is bold (700), 0 is regular (400), and 100 or more is an exact weight.
                 var weight = _bold is 1 or -1 ? 700 : _bold <= 0 ? 400 : _bold;
-                var family = _familyStyle >= 0 ? _header.Styles[_familyStyle].Family.AsSpan() : _text.Slice(_familyStart, _familyLength);
-                _visitor.OnFont(family, weight, _italic != 0);
+                var style = _familyStyle >= 0 ? _header.Styles[_familyStyle] : null;
+                var family = style is null ? _text.Slice(_familyStart, _familyLength) : style.Family.AsSpan();
+                _visitor.OnFont(family, weight, _italic != 0, style is null || style.NamesFamily);
             }
 
             _visitor.OnCharacter(codepoint);
         }
     }
 
-    private sealed record StyleInfo(string Name, string Family, int Bold, int Italic);
+    private sealed record StyleInfo(string Name, string Family, bool NamesFamily, int Bold, int Italic);
 
     /// <summary>The styles and Script Info values libass has after reading the whole file.</summary>
     private sealed class ScriptHeader
@@ -932,7 +958,7 @@ internal static class AssScriptReader
         public ScriptHeader()
         {
             // libass's built-in default style comes first: Arial, with the exact weight 200 it gives Bold.
-            Add(new StyleInfo("Default", "Arial", 200, 0));
+            Add(new StyleInfo("Default", UnnamedFamily, false, 200, 0));
             ByName = _indexesByName.GetAlternateLookup<ReadOnlySpan<char>>();
         }
 

@@ -16,6 +16,12 @@ internal static class NativeFontFileSystem
     private const uint LinuxRenameNoReplace = 1;
     private const uint MacRenameExclusive = 4;
 
+    // MOVEFILE_WRITE_THROUGH: returns only once the move is on disk.
+    private const uint WindowsMoveWriteThrough = 0x8;
+
+    // O_RDONLY, which is all a directory can be opened with, has the same value on Linux and macOS.
+    private const int UnixOpenReadOnly = 0;
+
     // POSIX_FADV_DONTNEED on Linux.
     private const int LinuxAdviseDontNeed = 4;
 
@@ -199,12 +205,14 @@ internal static class NativeFontFileSystem
         return null;
     }
 
-    internal static void MoveFileAtomically(string source, string destination)
+    internal static void MoveFileAtomically(string source, string destination) => MoveFileAtomically(source, destination, false);
+
+    private static void MoveFileAtomically(string source, string destination, bool writeThrough)
     {
         try
         {
             var moved = OperatingSystem.IsWindows()
-                ? MoveFileEx(WindowsPath(source), WindowsPath(destination), 0)
+                ? MoveFileEx(WindowsPath(source), WindowsPath(destination), writeThrough ? WindowsMoveWriteThrough : 0)
                 : OperatingSystem.IsLinux()
                     ? RenameAt2(AtFileDescriptorCurrentWorkingDirectory, source, AtFileDescriptorCurrentWorkingDirectory, destination, LinuxRenameNoReplace) == 0
                     : OperatingSystem.IsMacOS() && RenameX(source, destination, MacRenameExclusive) == 0;
@@ -219,8 +227,17 @@ internal static class NativeFontFileSystem
         }
     }
 
+    /// <summary>
+    ///     Moves a restored font to its unoccupied path and waits until the move is on disk, because the caller then deletes
+    ///     the quarantine copy, which can be on another volume whose changes reach its disk first.
+    /// </summary>
+    /// <param name="source">The verified restore copy.</param>
+    /// <param name="destination">The unoccupied restore path.</param>
     internal static void MoveRestoreFileWithoutOverwrite(string source, string destination)
-        => MoveRestoreFileWithoutOverwrite(source, destination, MoveFileAtomically);
+    {
+        MoveRestoreFileWithoutOverwrite(source, destination, static (from, to) => MoveFileAtomically(from, to, true));
+        FlushDirectory(Path.GetDirectoryName(Path.GetFullPath(destination))!);
+    }
 
     internal static void MoveRestoreFileWithoutOverwrite(string source, string destination, Action<string, string> moveFileAtomically)
     {
@@ -242,6 +259,33 @@ internal static class NativeFontFileSystem
             {
                 throw new IOException("Restore destination was created, but source link removal failed; reconciliation is required.", new Win32Exception(Marshal.GetLastWin32Error()));
             }
+        }
+    }
+
+    /// <summary>
+    ///     Writes a Unix directory's entries to disk, so a file just moved into it is still there after a power loss. Some
+    ///     network and FUSE mounts refuse this, and the move itself has succeeded, so a failure is ignored.
+    /// </summary>
+    /// <param name="directory">The directory whose entries changed.</param>
+    private static void FlushDirectory(string directory)
+    {
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
+        {
+            return;
+        }
+
+        try
+        {
+            var descriptor = Open(directory, UnixOpenReadOnly);
+            if (descriptor >= 0)
+            {
+                _ = Fsync(descriptor);
+                _ = Close(descriptor);
+            }
+        }
+        catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException)
+        {
+            // The move stays as durable as the file system makes it by itself.
         }
     }
 
@@ -310,6 +354,15 @@ internal static class NativeFontFileSystem
 
     [DllImport("libc", EntryPoint = "link", SetLastError = true)]
     private static extern int Link([MarshalAs(UnmanagedType.LPUTF8Str)] string source, [MarshalAs(UnmanagedType.LPUTF8Str)] string destination);
+
+    [DllImport("libc", EntryPoint = "open", SetLastError = true)]
+    private static extern int Open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
+
+    [DllImport("libc", EntryPoint = "fsync", SetLastError = true)]
+    private static extern int Fsync(int fileDescriptor);
+
+    [DllImport("libc", EntryPoint = "close", SetLastError = true)]
+    private static extern int Close(int fileDescriptor);
 
     [DllImport("libc", EntryPoint = "unlink", SetLastError = true)]
     private static extern int Unlink([MarshalAs(UnmanagedType.LPUTF8Str)] string path);

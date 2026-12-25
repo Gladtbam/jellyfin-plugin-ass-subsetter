@@ -966,6 +966,80 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
     }
 
     [Fact]
+    public async Task LoadFiles_ShouldAddTheRenderedGlyphsOfEachFaceToWhatIsCachedForItsCollection()
+    {
+        // A component of more than 64 files is loaded in blocks, which can ask for different Faces of one collection.
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.Join(Path.GetTempPath(), "ass-collection-cache-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var file = await WriteDataAsync(root, "left.ttc", TestFontBuilder.Collection(GeneratedAnalysisFont.Create(), GeneratedAnalysisFont.Create()));
+            var repository = new InMemoryFontRepository();
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+            await repository.WriteInventoryAsync(generation, [file with { GenerationId = generation }], token);
+            var reads = 0;
+            PhysicalFontAnalysisEvidenceSource Source() => SourceWithPassingExternalNativeChecks(repository, (path, cancellation) =>
+            {
+                reads++;
+                return File.ReadAllBytesAsync(path, cancellation);
+            });
+            var first = new HashSet<long> { file.Faces[0].Id };
+            var second = new HashSet<long> { file.Faces[1].Id };
+            await Source().LoadFilesAsync(generation, [file.Id], first, token);
+
+            var both = await Source().LoadFilesAsync(generation, [file.Id], second, token);
+
+            Assert.All(both.Faces, face => Assert.True(face.IsDeepEvidenceComplete, face.ClassificationError));
+            reads = 0;
+            await Source().LoadFilesAsync(generation, [file.Id], first, token);
+            await Source().LoadFilesAsync(generation, [file.Id], second, token);
+            Assert.Equal(0, reads);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task LoadFiles_ShouldTellWhichCharactersDrawNothingAlsoFromTheCache()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.Join(Path.GetTempPath(), "ass-blank-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            // Glyph 2 is a triangle; the fixture's other glyphs have no outline.
+            byte[] triangle = [0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 0, 0, 1, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+            var data = GeneratedAnalysisFont.Create(CmapTables.Format4(((3, 1), [(0x20, 0x22, 1)])), tables =>
+            {
+                tables["glyf"] = triangle;
+                for (var glyph = 0; glyph <= GeneratedAnalysisFont.GlyphCount; glyph++)
+                {
+                    BinaryPrimitives.WriteInt32BigEndian(tables["loca"].AsSpan(glyph * 4), glyph > 2 ? triangle.Length : 0);
+                }
+            });
+            var file = await WriteDataAsync(root, "left.ttf", data);
+            var repository = new InMemoryFontRepository();
+            var generation = await repository.BeginGenerationAsync(FontAnalysisInputSnapshot.Empty, [], token);
+            await repository.WriteInventoryAsync(generation, [file with { GenerationId = generation }], token);
+
+            var inspected = Assert.Single((await SourceWithPassingExternalNativeChecks(repository).LoadFilesAsync(generation, [file.Id], token)).Faces);
+            Assert.True(inspected.IsDeepEvidenceComplete, inspected.ClassificationError);
+            Assert.Equal([0x20U, 0x22U], inspected.BlankCharacters.Order());
+
+            var cached = Assert.Single((await SourceWithPassingExternalNativeChecks(repository, (_, _) => throw new InvalidOperationException("Read again."))
+                .LoadFilesAsync(generation, [file.Id], token)).Faces);
+            Assert.Equal([0x20U, 0x22U], cached.BlankCharacters.Order());
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task LoadFiles_ShouldReparseWhenContentHashChangesEvenIfSizeAndTimestampMatch()
     {
         var root = Path.Join(Path.GetTempPath(), "ass-deep-invalidate-" + Guid.NewGuid().ToString("N"));

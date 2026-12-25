@@ -68,6 +68,18 @@ public sealed class LibassSupRenderingTests : IDisposable
     }
 
     [Fact]
+    public async Task ConvertAsync_ShouldDrawTextInLibasssBuiltInStyleWithTheLibrarysArial()
+    {
+        SkipUnlessLibass();
+        var library = await PublishAsync(await FaceAsync("arial.ttf", "Arial", ('B', Tall)));
+
+        // Without a style named Default, an event whose style does not exist uses the one built into libass.
+        var sets = await ConvertAsync(library, Script("Main Sans", "B").Replace("Style: Default,", "Style: Main,", StringComparison.Ordinal));
+
+        Assert.True(Assert.Single(sets, set => set.Objects.Count > 0).Objects.Single().Height >= 20);
+    }
+
+    [Fact]
     public async Task ConvertAsync_ShouldDrawAGlyphTheMatchedFaceLacksWithTheFallbackFace()
     {
         SkipUnlessLibass();

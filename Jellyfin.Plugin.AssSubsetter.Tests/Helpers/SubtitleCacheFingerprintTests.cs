@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
 using Jellyfin.Plugin.AssSubsetter.Helpers;
+using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Fixtures;
 using Xunit;
 
 namespace Jellyfin.Plugin.AssSubsetter.Tests.Helpers;
@@ -38,6 +39,21 @@ public sealed class SubtitleCacheFingerprintTests : IDisposable
         var second = SubtitleCacheFingerprint.Create(_subtitlePath, SubtitleProcessingMode.Subsetting);
 
         Assert.NotEqual(first, second);
+    }
+
+    [Fact]
+    public void Create_ShouldChangeWhenTheFileBehindALinkChanges()
+    {
+        var link = Path.Join(_tempDirectory, "link.ass");
+        SymbolicLinks.CreateOrSkip(link, _subtitlePath, directory: false);
+        var first = SubtitleCacheFingerprint.Create(link, SubtitleProcessingMode.Subsetting);
+
+        File.AppendAllText(_subtitlePath, " and a longer second version");
+        var edited = SubtitleCacheFingerprint.Create(link, SubtitleProcessingMode.Subsetting);
+        File.Delete(_subtitlePath);
+        var gone = SubtitleCacheFingerprint.Create(link, SubtitleProcessingMode.Subsetting);
+
+        Assert.Equal(3, new[] { first, edited, gone }.Distinct().Count());
     }
 
     [Fact]
@@ -96,8 +112,8 @@ public sealed class SubtitleCacheFingerprintTests : IDisposable
         var current = SubtitleCacheFingerprint.Create(_subtitlePath, SubtitleProcessingMode.Subsetting, fontDependencies: "fonts");
 
         // The reconstruction matches the current version, so it also reproduces the names the previous version wrote.
-        Assert.Equal(VersionedFingerprint("v5"), current);
-        Assert.NotEqual(VersionedFingerprint("v4"), current);
+        Assert.Equal(VersionedFingerprint("v6"), current);
+        Assert.NotEqual(VersionedFingerprint("v5"), current);
     }
 
     private string VersionedFingerprint(string version)

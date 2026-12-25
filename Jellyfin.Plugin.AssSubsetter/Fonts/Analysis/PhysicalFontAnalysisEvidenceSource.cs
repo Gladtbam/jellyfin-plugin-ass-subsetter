@@ -27,7 +27,7 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
     // evidence keeps the names the inspector decoded, so a new inspection version is part of it.
     internal static readonly string DeepEvidenceKey = string.Join(
         '|',
-        "deep-v15",
+        "deep-v16",
         "inspection-" + FontFaceInspector.InspectionVersion.ToString(CultureInfo.InvariantCulture),
         RuntimeInformation.ProcessArchitecture,
         typeof(SKTypeface).Assembly.GetName().Version,
@@ -36,6 +36,9 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
         FreeTypeFontVerifier.NativeVersion,
         LibassFontVerifier.IsAvailable,
         LibassFontVerifier.NativeVersion);
+
+    // Payloads are large next to the evidence read from them, so only a few files' are in memory at once.
+    private const int PayloadsPerLoad = 8;
 
     internal static readonly string AnalysisCompatibilityKey = FontDuplicateAnalyzer.CurrentEvidenceVersion + "|" + DeepEvidenceKey;
 
@@ -175,23 +178,26 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
         var earlierVerifications = snapshot.LastLoadVerifications;
         var verifications = new ConcurrentDictionary<VerificationKey, Dictionary<string, FontVerificationStatus>>();
         var uncached = new List<int>();
-        var payloads = await LoadCachedPayloadsAsync(selected, cancellationToken).ConfigureAwait(false);
-        for (var index = 0; index < selected.Length; index++)
+        foreach (var indexes in Enumerable.Range(0, selected.Length).Chunk(PayloadsPerLoad))
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (snapshot.UnclassifiableFiles.TryGetValue(selected[index].Id, out var unclassifiable))
+            var payloads = await LoadCachedPayloadsAsync([.. indexes.Select(index => selected[index])], cancellationToken).ConfigureAwait(false);
+            foreach (var index in indexes)
             {
-                evidenceByIndex[index] = (unclassifiable, false);
-                continue;
-            }
+                cancellationToken.ThrowIfCancellationRequested();
+                if (snapshot.UnclassifiableFiles.TryGetValue(selected[index].Id, out var unclassifiable))
+                {
+                    evidenceByIndex[index] = (unclassifiable, false);
+                    continue;
+                }
 
-            var cached = payloads.TryGetValue(selected[index].Id, out var payload)
-                ? RebindCachedEvidence(selected[index], payload, glyphIndexesByFile?[index])
-                : null;
-            evidenceByIndex[index] = (cached, false);
-            if (cached is null)
-            {
-                uncached.Add(index);
+                var cached = payloads.TryGetValue(selected[index].Id, out var payload)
+                    ? RebindCachedEvidence(selected[index], payload, glyphIndexesByFile?[index])
+                    : null;
+                evidenceByIndex[index] = (cached, false);
+                if (cached is null)
+                {
+                    uncached.Add(index);
+                }
             }
         }
 
@@ -272,14 +278,22 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
         return await _repository.LoadReusableDeepEvidenceAsync(unchanged, DeepEvidenceKey, cancellationToken).ConfigureAwait(false);
     }
 
-    private static FileEvidence? RebindCachedEvidence(FontFileRecord file, string payload, IReadOnlySet<int>? glyphIndexes)
+    private static FileEvidence? RebindCachedEvidence(FontFileRecord file, string payload, HashSet<int>? glyphIndexes)
     {
         try
         {
             var cached = FontDeepEvidenceJson.Deserialize(payload);
-            return cached.Files.Count == 1
+            var evidence = cached.Files.Count == 1
                 ? RebindEvidence(file, new FileEvidence(cached.Faces, cached.Files[0]), requireSamePhysicalFile: true, glyphIndexes)
                 : null;
+            if (evidence is null)
+            {
+                // The new evidence replaces this entry. Without the Faces it already holds glyphs for, two loads that
+                // ask for different Faces of one collection would each discard what the other needs, on every analysis.
+                glyphIndexes?.UnionWith(cached.Faces.Where(face => face.IsDeepEvidenceComplete).Select(face => face.FaceIndex));
+            }
+
+            return evidence;
         }
         catch (Exception exception) when (exception is JsonException or InvalidDataException or NotSupportedException or DecoderFallbackException)
         {
@@ -467,6 +481,7 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
                     VariationGlyphs = mapping?.VariationGlyphs ?? [],
                     VariationFingerprints = mapping?.Variations ?? [],
                     CharacterFingerprints = characters ?? [],
+                    BlankCharacters = mapping?.BlankCharacters ?? [],
                     UnencodedGlyphsFingerprint = mapping?.UnencodedGlyphs ?? ReadOnlyMemory<byte>.Empty
                 });
                 retentionFaces.Add(new FontRetentionFace(
@@ -570,8 +585,9 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
         using var paint = new SKPaint();
         using var glyphHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var vertical = VerticalMetrics.Read(face);
-        var glyphCache = new Dictionary<ushort, ReadOnlyMemory<byte>>();
+        var glyphCache = new Dictionary<ushort, (ReadOnlyMemory<byte> Fingerprint, bool IsBlank)>();
         var characters = new Dictionary<uint, ReadOnlyMemory<byte>>();
+        var blankCharacters = new HashSet<uint>();
         var scalarCount = inspected.UnicodeCoverage.Sum(range => (long)range.End - range.Start + 1);
         if (scalarCount > int.MaxValue / 2)
         {
@@ -597,7 +613,12 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
                 glyphOffset += 2;
                 if (includeFingerprints)
                 {
-                    characters.Add(codePoint, GetFingerprint(glyph));
+                    (var fingerprint, var isBlank) = GetFingerprint(glyph);
+                    characters.Add(codePoint, fingerprint);
+                    if (isBlank)
+                    {
+                        blankCharacters.Add(codePoint);
+                    }
                 }
 
                 if (codePoint == uint.MaxValue)
@@ -621,11 +642,11 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
             variationGlyphs[key] = glyph;
             if (includeFingerprints)
             {
-                variations.Add(key, GetFingerprint(glyph));
+                variations.Add(key, GetFingerprint(glyph).Fingerprint);
             }
         }
 
-        return new MappingEvidence(characters, variations, glyphMap, variationGlyphs, includeFingerprints ? FingerprintUnencodedGlyphs() : null);
+        return new MappingEvidence(characters, blankCharacters, variations, glyphMap, variationGlyphs, includeFingerprints ? FingerprintUnencodedGlyphs() : null);
 
         ReadOnlyMemory<byte> FingerprintUnencodedGlyphs()
         {
@@ -641,13 +662,13 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
 
                 BinaryPrimitives.WriteUInt16BigEndian(id, (ushort)glyph);
                 digest.AppendData(id);
-                digest.AppendData(FingerprintGlyph(font, paint, (ushort)glyph, vertical, glyphHash).Span);
+                digest.AppendData(FingerprintGlyph(font, paint, (ushort)glyph, vertical, glyphHash).Fingerprint.Span);
             }
 
             return digest.GetHashAndReset();
         }
 
-        ReadOnlyMemory<byte> GetFingerprint(ushort glyph)
+        (ReadOnlyMemory<byte> Fingerprint, bool IsBlank) GetFingerprint(ushort glyph)
         {
             if (!glyphCache.TryGetValue(glyph, out var fingerprint))
             {
@@ -659,7 +680,7 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
         }
     }
 
-    private static ReadOnlyMemory<byte> FingerprintGlyph(SKFont font, SKPaint paint, ushort glyph, VerticalMetrics vertical, IncrementalHash hash)
+    private static (ReadOnlyMemory<byte> Fingerprint, bool IsBlank) FingerprintGlyph(SKFont font, SKPaint paint, ushort glyph, VerticalMetrics vertical, IncrementalHash hash)
     {
         Span<ushort> glyphs = [glyph];
         Span<float> widths = stackalloc float[1];
@@ -686,7 +707,7 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
             AppendOutline(glyphPath, hash);
         }
 
-        return hash.GetHashAndReset();
+        return (hash.GetHashAndReset(), bounds[0].Width <= 0 || bounds[0].Height <= 0);
     }
 
     /// <summary>
@@ -971,6 +992,7 @@ public sealed class PhysicalFontAnalysisEvidenceSource : IFontAnalysisEvidenceSo
 
     private sealed record MappingEvidence(
         Dictionary<uint, ReadOnlyMemory<byte>> Characters,
+        HashSet<uint> BlankCharacters,
         Dictionary<ulong, ReadOnlyMemory<byte>> Variations,
         byte[] GlyphMap,
         Dictionary<ulong, ushort> VariationGlyphs,

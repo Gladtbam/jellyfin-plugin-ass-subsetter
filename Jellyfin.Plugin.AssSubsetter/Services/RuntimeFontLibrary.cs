@@ -26,6 +26,9 @@ public sealed class RuntimeFontLibrary : IDisposable, IFontDependencyObserver
     private readonly AsyncLocal<SubtitleFontDependencyValidation?> _dependencyValidation = new();
     private PublishedFonts _published = PublishedFonts.Empty;
 
+    // Whether _published holds a publication, guarded by _loadGate.
+    private bool _snapshotLoaded;
+
     /// <summary>Initializes a new instance of the <see cref="RuntimeFontLibrary"/> class backed by SQLite.</summary>
     /// <param name="repository">The durable font catalog.</param>
     /// <param name="scanner">The staged inventory scanner.</param>
@@ -184,13 +187,50 @@ public sealed class RuntimeFontLibrary : IDisposable, IFontDependencyObserver
                 await restoreFencesAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            var faces = await _repository.LoadPublishedRuntimeFacesAsync(cancellationToken).ConfigureAwait(false);
-            Volatile.Write(ref _published, new PublishedFonts(faces));
+            await LoadPublishedFacesAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             _loadGate.Release();
         }
+    }
+
+    /// <summary>
+    /// Loads the published snapshot when startup could not, so an analysis that finds nothing to publish still leaves
+    /// subtitles with fonts. The analysis has just proven that the publication matches the folders, so no renamed path
+    /// needs a fence, only the quarantined ones do.
+    /// </summary>
+    /// <param name="cancellationToken">Cancels repository access.</param>
+    /// <returns>Whether the snapshot was loaded by this call.</returns>
+    public async Task<bool> EnsurePublishedSnapshotLoadedAsync(CancellationToken cancellationToken)
+    {
+        await _loadGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_snapshotLoaded)
+            {
+                return false;
+            }
+
+            if (_computeQuarantineFences is not null && await _computeQuarantineFences(cancellationToken).ConfigureAwait(false) is { } fences)
+            {
+                _coordinator.ReplaceQuarantineFences(fences);
+            }
+
+            await LoadPublishedFacesAsync(cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        finally
+        {
+            _loadGate.Release();
+        }
+    }
+
+    private async Task LoadPublishedFacesAsync(CancellationToken cancellationToken)
+    {
+        var faces = await _repository.LoadPublishedRuntimeFacesAsync(cancellationToken).ConfigureAwait(false);
+        Volatile.Write(ref _published, new PublishedFonts(faces));
+        _snapshotLoaded = true;
     }
 
     /// <summary>Stages an inventory generation without changing the published runtime snapshot.</summary>
@@ -249,6 +289,7 @@ public sealed class RuntimeFontLibrary : IDisposable, IFontDependencyObserver
             }
 
             Volatile.Write(ref _published, prepared);
+            _snapshotLoaded = true;
             _coordinator.ClearRenameFences();
             if (quarantineFences is not null)
             {

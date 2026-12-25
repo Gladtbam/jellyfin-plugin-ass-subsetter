@@ -4,6 +4,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
+using Jellyfin.Plugin.AssSubsetter.Core;
 
 namespace Jellyfin.Plugin.AssSubsetter.Helpers;
 
@@ -34,15 +35,12 @@ internal static class SubtitleCacheFingerprint
         string fontDependencies = "",
         double? pixelAspect = null)
     {
-        var source = new FileInfo(sourcePath);
+        (var sourceLength, var lastWriteTicks) = SubtitleFileVersion.Read(sourcePath);
         var normalizedPath = Path.GetFullPath(sourcePath);
         if (OperatingSystem.IsWindows())
         {
             normalizedPath = normalizedPath.ToUpperInvariant();
         }
-
-        var sourceLength = source.Exists ? source.Length : -1;
-        var lastWriteTicks = source.Exists ? source.LastWriteTimeUtc.Ticks : 0;
 
         // The aspect correction, which also decides the canvas width, is appended only when one is applied, so every
         // square-pixel SUP keeps its name.
@@ -55,7 +53,7 @@ internal static class SubtitleCacheFingerprint
         // deletes them a month later.
         var canonical = string.Create(
             CultureInfo.InvariantCulture,
-            $"v5\0{normalizedPath}\0{sourceLength}\0{lastWriteTicks}\0{(int)mode}\0{supParameters}\0{fontDependencies}");
+            $"v6\0{normalizedPath}\0{sourceLength}\0{lastWriteTicks}\0{(int)mode}\0{supParameters}\0{fontDependencies}");
 
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(canonical));
         return Convert.ToBase64String(hash, 0, FingerprintByteCount)

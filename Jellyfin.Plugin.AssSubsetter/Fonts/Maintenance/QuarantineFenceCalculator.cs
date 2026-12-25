@@ -80,7 +80,7 @@ public sealed class QuarantineFenceCalculator
         foreach (var item in manifests.SelectMany(manifest => manifest.Items).Where(MayNeedFence))
         {
             if (!fences.Contains(item.SourcePath)
-                && publishedByPath[item.SourcePath].Any(file => string.Equals(file.PhysicalIdentity, item.SourcePhysicalIdentity, StringComparison.Ordinal))
+                && publishedByPath[item.SourcePath].Any(file => PhysicalFileIdentity.IsSameFile(file.PhysicalIdentity, item.SourcePhysicalIdentity))
                 && !OriginalFilePresent(item.SourcePath, item.SourcePhysicalIdentity))
             {
                 fences.Add(item.SourcePath);
@@ -106,7 +106,7 @@ public sealed class QuarantineFenceCalculator
     {
         try
         {
-            return File.Exists(path) && string.Equals(_identity.GetIdentity(path), identity, StringComparison.Ordinal);
+            return File.Exists(path) && PhysicalFileIdentity.IsSameFile(identity, _identity.GetIdentity(path));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

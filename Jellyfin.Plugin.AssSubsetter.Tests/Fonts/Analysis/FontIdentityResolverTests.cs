@@ -115,6 +115,21 @@ public sealed class FontIdentityResolverTests
         Assert.Equal(expected is not null, version.IsReliable);
     }
 
+    [Theory]
+    [InlineData("2.9", null)]
+    [InlineData("2.1", "Vendor:Example:2.1")]
+    public void Resolve_ShouldNotOrderReleasesWithoutAVersionName(string headRevision, string? uniqueId)
+    {
+        // head.fontRevision alone puts 2.9 after 2.10, which it stores as 2.1.
+        var face = uniqueId is null ? Face() : Face(Name(3, uniqueId));
+
+        var version = FontIdentityResolver.Resolve(face with { HeadRevision = headRevision }).Version;
+
+        Assert.False(version.IsReliable);
+        Assert.Null(version.Value);
+        Assert.Contains("head.fontRevision", version.Sources);
+    }
+
     [Fact]
     public void Resolve_ShouldRejectContradictoryVersionEvidence()
     {

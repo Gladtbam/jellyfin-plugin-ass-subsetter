@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
@@ -21,49 +20,6 @@ internal sealed record FontReportSnapshot(
     /// work derived only from that metadata can be kept for as long as the reader keeps it.
     /// </remarks>
     internal object? MetadataKey { get; init; }
-
-    internal static async Task<TResult> ReadFromRepositoryAsync<TResult>(
-        IFontManagementReader repository,
-        long? batchId,
-        Func<FontReportSnapshot?, Task<TResult>> readPage,
-        CancellationToken cancellationToken)
-    {
-        var batch = batchId is long id
-            ? await repository.GetAnalysisBatchAsync(id, cancellationToken).ConfigureAwait(false)
-            : await repository.GetLatestCompleteAnalysisAsync(cancellationToken).ConfigureAwait(false);
-        if (batch is null)
-        {
-            return await readPage(null).ConfigureAwait(false);
-        }
-
-        var files = await repository.LoadInventoryAsync(batch.GenerationId, cancellationToken).ConfigureAwait(false);
-        return await readPage(new FontReportSnapshot(
-            batch.Id,
-            [.. batch.Relations.Select(row => new FontReportRelation(row.Id, row.LeftFaceId, row.RightFaceId, row.RelationshipKind, row.ReplacementDirection))],
-            [
-                .. batch.Groups.Select(group => new FontReportGroup(
-                    group.Id,
-                    group.ReclaimableBytes,
-                    [.. group.Members.Select(member => new FontReportMember(member.FaceId, member.FileId, member.Decision, member.Reason))]))
-            ],
-            [
-                .. files.Select(file => new FontReportFile(
-                    file.Id,
-                    file.Path,
-                    file.Health,
-                    file.Error,
-                    [.. file.Faces.Select(face => new FontReportFace(face.Id, face.Technology))]))
-            ],
-            (relationIds, scoreFaceIds, _) =>
-            {
-                var relations = batch.Relations.Where(relation => relationIds.Contains(relation.Id)).ToArray();
-                HashSet<long> pairFaceIds = [.. relations.SelectMany(relation => new[] { relation.LeftFaceId, relation.RightFaceId })];
-                return Task.FromResult(new FontReportEvidence(
-                    relations,
-                    [.. files.SelectMany(file => file.Faces).Where(face => pairFaceIds.Contains(face.Id))],
-                    [.. batch.FaceScores.Where(score => scoreFaceIds.Contains(score.FaceId))]));
-            })).ConfigureAwait(false);
-    }
 
     internal readonly record struct FontReportRelation(
         long Id,

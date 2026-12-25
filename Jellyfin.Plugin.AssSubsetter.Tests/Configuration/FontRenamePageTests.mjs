@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
@@ -1411,6 +1411,100 @@ test('a different latest analysis from the overview clears selections made on th
     assert.deepEqual([...state.selectedFileIds], [4], 'Reading the same batch again keeps the selection');
 });
 
+function reportRow(batchId, fileId) {
+    return { analysisBatchId: batchId, relationId: null, isUnclassifiable: true, paths: [`batch-${batchId}-file-${fileId}.ttf`] };
+}
+
+// Batches 7 and 6 are published, and 8 once an analysis is queued. Each batch reports one file named after it.
+function batchRoutes() {
+    const batches = [{ id: 7, isCurrent: true }, { id: 6, isCurrent: false }];
+    return {
+        batches,
+        overview: () => ({ latestAnalysis: batches[0] }),
+        'analysis-batches': () => ({ items: [...batches] }),
+        reports: query => ({ items: [reportRow(query.analysisBatchId, 1)], totalCount: 1, page: 1 }),
+        'POST operations/analyze': () => { batches.unshift({ id: 8, isCurrent: true }); return { id: 30, status: 2 }; }
+    };
+}
+
+function pickBatch(p, id) {
+    const select = p.document.querySelector('#AnalysisBatchSelect');
+    select.selectedIndex = select.children.findIndex(option => option.value === String(id));
+    select.value = String(id);
+    select.fire('change');
+    return new Promise(resolve => setImmediate(resolve));
+}
+
+test('an analysis that ends while a report is shown replaces the batch and its rows together', async () => {
+    const p = page(batchRoutes());
+    const state = p.context.fontManagementState;
+    const rows = p.document.querySelector('#analysis-report-rows');
+    await p.context.loadFontOverview();
+    state.activeView = 'analysis';
+    await p.context.loadFontAnalysis();
+    state.selectedFileIds.add(1);
+
+    await p.document.querySelector('#AnalyzeFontsButton').fire('click');
+
+    assert.equal(state.analysisBatchId, 8);
+    assert.equal(p.document.querySelector('#AnalysisBatchSelect').value, '8');
+    assert.match(allText(rows), /batch-8-file-1/);
+    assert.doesNotMatch(allText(rows), /batch-7-file-1/);
+    assert.equal(state.selectedFileIds.size, 0);
+});
+
+test('an overview read never changes the batch of the report being shown', async () => {
+    const routes = batchRoutes();
+    let answer;
+    const p = page({ ...routes, overview: () => new Promise(resolve => { answer = () => resolve({ latestAnalysis: { id: 6, isCurrent: true } }); }) });
+    const overview = p.context.loadFontOverview();
+    p.context.fontManagementState.activeView = 'analysis';
+    await p.context.loadFontAnalysis();
+    answer();
+    await overview;
+    assert.equal(p.context.fontManagementState.analysisBatchId, 7);
+    assert.match(allText(p.document.querySelector('#analysis-report-rows')), /batch-7-file-1/);
+});
+
+test('a batch picked from the list stays until it is gone, while the export follows the overview', async () => {
+    const p = page({ ...batchRoutes(), export: {} });
+    const state = p.context.fontManagementState;
+    await p.context.loadFontOverview();
+    state.activeView = 'analysis';
+    await p.context.loadFontAnalysis();
+    await pickBatch(p, 6);
+    state.selectedFileIds.add(1);
+
+    await p.document.querySelector('#AnalyzeFontsButton').fire('click');
+    assert.equal(state.analysisBatchId, 6);
+    assert.match(allText(p.document.querySelector('#analysis-report-rows')), /batch-6-file-1/);
+    assert.deepEqual([...state.selectedFileIds], [1]);
+
+    state.activeView = 'overview';
+    await p.context.loadFontOverview();
+    assert.equal(state.analysisBatchId, 6);
+    p.document.querySelector('#ExportAnalysisButton').fire('click');
+    assert.equal(p.queries.at(-1).query.analysisBatchId, 8);
+
+    p.routes['analysis-batches'] = { items: [{ id: 8, isCurrent: true }] };
+    state.activeView = 'analysis';
+    await p.context.loadFontAnalysis();
+    assert.equal(state.analysisBatchId, 8);
+    assert.equal(state.analysisBatchPicked, false);
+});
+
+test('picking the latest batch again follows later analyses', async () => {
+    const p = page(batchRoutes());
+    const state = p.context.fontManagementState;
+    await p.context.loadFontOverview();
+    state.activeView = 'analysis';
+    await p.context.loadFontAnalysis();
+    await pickBatch(p, 6);
+    await pickBatch(p, 7);
+    await p.document.querySelector('#AnalyzeFontsButton').fire('click');
+    assert.equal(state.analysisBatchId, 8);
+});
+
 test('report paging keeps the filters last applied and ignores edits that were not applied', async () => {
     const p = page({ reports: query => ({ items: [], page: query.page, totalCount: 101 }) });
     p.context.fontManagementState.analysisBatchId = 7;
@@ -1561,6 +1655,59 @@ test('rename polling keeps rollback selections that are still on the page', asyn
     assert.equal(p.context.fontManagementState.renameFileIds.size, 0, 'A row that left the page leaves the selection');
 });
 
+test('a failed candidate poll is tried again on a growing delay and is given up only after repeated failures', async () => {
+    const p = page();
+    p.context.fontManagementState.activeView = 'rename';
+    const ready = p.routes['rename/items'];
+    const running = { ...ready, current: null, candidateState: { status: 'running' } };
+    p.routes['rename/items'] = running;
+    await p.context.loadFontRename();
+    p.routes['rename/items'] = httpError(500, { error: 'restarting' });
+    await p.tick();
+    assert.equal(p.document.querySelector('#FontRenameRows').children.length, 2, 'The rows stay while the poll is tried again');
+    assert.deepEqual([...p.timers.keys()].map(id => p.delays.get(id)), [3000]);
+    p.routes['rename/items'] = running;
+    await p.tick();
+    assert.deepEqual([...p.timers.keys()].map(id => p.delays.get(id)), [1500], 'A read that works starts the delay over');
+
+    p.routes['rename/items'] = httpError(500, { error: 'restarting' });
+    for (let failure = 1; failure <= 5; failure++) {
+        assert.equal(p.timers.size, 1, `Poll ${failure} is still scheduled`);
+        await p.tick();
+    }
+    assert.equal(p.timers.size, 0);
+    assert.match(allText(p.document.querySelector('#FontRenameState')), /restarting/);
+});
+
+test('an emptied last rename page moves to the new last page', async () => {
+    let total = 51;
+    const row = { key: 'batch:1', maintenanceBatchId: 1, generationId: 3, fileId: 7, canExecute: false, canRollback: true, item: { fileId: 7, oldPath: 'old.ttf', newPath: 'new.ttf', status: 'Renamed', sha256: 'aa' } };
+    const p = page({ 'rename/items': query => ({ current: null, candidateState: { status: 'ready' }, totalCount: total, items: query.page > Math.ceil(total / 50) ? [] : [row] }) });
+    await p.context.loadFontRename();
+    await p.document.querySelector('#RenameItemsNextPage').fire('click');
+    assert.equal(p.context.fontManagementState.renameItemPage, 2);
+    total = 50;
+    await p.context.loadFontRename();
+    assert.equal(p.context.fontManagementState.renameItemPage, 1);
+    assert.equal(p.document.querySelector('#FontRenameRows').children.length, 1);
+    total = 0;
+    await p.context.loadFontRename();
+    assert.equal(p.document.querySelector('#FontRenameState').className, 'fontManagementState fontManagementState-empty');
+});
+
+test('the analysis queued by a finished rename is followed', async () => {
+    const p = page();
+    await p.context.loadFontRename();
+    p.context.fontManagementState.renameFileIds.add('current:0');
+    p.routes['operations/active'] = [{ id: 41, status: 0 }];
+    await p.document.querySelector('#NormalizeSelectedButton').fire('click');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(allText(p.document.querySelector('#FontOperationStatus')), /41/);
+    p.routes['operations/41'] = { id: 41, status: 2 };
+    await p.tick();
+    assert.match(allText(p.document.querySelector('#FontOperationStatus')), /41.*Complete/);
+});
+
 test('live status text is written only when it changes', async () => {
     const p = page({ reports: { items: [], totalCount: 0, page: 1 } });
     p.context.fontManagementState.analysisBatchId = 7;
@@ -1585,8 +1732,9 @@ test('every evidence key the relationship classifier reports has a label in both
 });
 
 test('every diagnostic the page translates by its exact text is still worded that way on the server', async () => {
-    const files = ['Analysis/PhysicalFontAnalysisEvidenceSource.cs', 'Inventory/FontFaceInspector.cs'];
-    const server = (await Promise.all(files.map(file => readFile(new URL('../../Jellyfin.Plugin.AssSubsetter/Fonts/' + file, import.meta.url), 'utf8')))).join('\n');
+    const folders = ['Analysis/', 'Inventory/'].map(folder => new URL('../../Jellyfin.Plugin.AssSubsetter/Fonts/' + folder, import.meta.url));
+    const files = (await Promise.all(folders.map(async folder => (await readdir(folder)).filter(name => name.endsWith('.cs')).map(name => new URL(name, folder))))).flat();
+    const server = (await Promise.all(files.map(file => readFile(file, 'utf8')))).join('\n');
     const table = source.match(/return \(\{\n([\s\S]*?)\}\)\[value\] \|\| value;/)[1];
     const messages = [...table.matchAll(/^\s+'([^']+)': '/gm)].map(match => match[1]);
     assert.ok(messages.length > 5, 'the page still translates diagnostics by text');
