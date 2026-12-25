@@ -48,12 +48,16 @@ internal static class SubtitleTextDecoder
     }
 
     /// <summary>Decodes subtitle bytes.</summary>
+    /// <remarks>
+    /// NUL characters are left out. libass reads a script as a C string and would stop at one, never reaching the lines
+    /// after it or the fonts appended to the script; other readers lose the rest of that line.
+    /// </remarks>
     /// <param name="bytes">The whole file.</param>
     /// <returns>The decoded text without a byte order mark.</returns>
     internal static string Decode(ReadOnlySpan<byte> bytes)
     {
         var encoding = DetectEncoding(bytes, out var preamble);
-        return encoding.GetString(bytes[preamble..]);
+        return encoding.GetString(bytes[preamble..]).Replace("\0", string.Empty, StringComparison.Ordinal);
     }
 
     /// <summary>Chooses the encoding of subtitle bytes.</summary>

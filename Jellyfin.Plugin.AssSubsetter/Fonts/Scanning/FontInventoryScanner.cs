@@ -327,7 +327,10 @@ public sealed class FontInventoryScanner : IDisposable
             }
 
             string[] aliases = [.. file.PathAliases.Where(alias => !observedPaths.Contains(alias))];
-            var directoryPolicy = aliases.Aggregate(policy.GetPolicy(file.Path), (current, alias) => current | policy.GetPolicy(alias));
+
+            // A folder protected under another path was recognized by its identity, which cannot be read now either.
+            var directoryPolicy = aliases.Aggregate(policy.GetPolicy(file.Path), (current, alias) => current | policy.GetPolicy(alias))
+                | (file.DirectoryPolicy & FontDirectoryPolicy.Protected);
             carried.Add(publishedIsReusable
                 ? file with
                 {
@@ -376,10 +379,11 @@ public sealed class FontInventoryScanner : IDisposable
         foreach (var root in policy.ConfiguredRoots)
         {
             FontFileRecord[] expected = [.. published.Where(file => IsUnder(file, root.Path))];
-            if (expected.Length > 0 && !current.Any(file => IsUnder(file, root.Path)) && !expected.Any(file => present.Contains(file.PhysicalIdentity)))
+            var lost = expected.Count(file => !present.Contains(file.PhysicalIdentity));
+            if (lost > 0 && !current.Any(file => IsUnder(file, root.Path)))
             {
                 throw new IOException(
-                    $"Configured font directory {root.Path} now holds no fonts, but the published inventory has {expected.Length} there. "
+                    $"Configured font directory {root.Path} now holds no fonts, but the published inventory has {expected.Length} there, {lost} of them found nowhere else. "
                     + "It may be an unmounted drive or share, or an empty container bind mount. Mount it again, remove it from the "
                     + "configuration, or run a rebuild to accept that it is empty.");
             }

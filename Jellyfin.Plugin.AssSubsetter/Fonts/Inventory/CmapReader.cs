@@ -189,17 +189,7 @@ internal static class CmapReader
             return false;
         }
 
-        var drawn = new GlyphMap(compact: true);
-        try
-        {
-            ReadSubtable(cmap[drawnOffset..], [], drawn, new ScalarSet());
-        }
-        catch (InvalidDataException)
-        {
-            // Nothing it maps is proven, so Read left it out as well.
-            drawn.Clear();
-        }
-
+        var drawn = ReadDrawn(cmap, drawnOffset, compact: true);
         foreach (var range in Read(cmap, inventoryOnly: true).Coverage)
         {
             for (var scalar = range.Start; scalar <= range.End; scalar++)
@@ -213,6 +203,12 @@ internal static class CmapReader
 
         return false;
     }
+
+    /// <summary>Reads the one subtable libass draws a font with several Unicode ones through.</summary>
+    /// <param name="cmap">The cmap table.</param>
+    /// <returns>The glyph of each character it maps, or nothing when it cannot be read or libass does not choose one.</returns>
+    internal static IEnumerable<KeyValuePair<uint, ushort>> DrawnMappings(ReadOnlySpan<byte> cmap)
+        => DrawnSubtable(cmap) is { } offset ? ReadDrawn(cmap, offset, compact: false).Pairs : [];
 
     /// <summary>Finds the variation (0,5) subtable.</summary>
     /// <param name="cmap">The cmap table.</param>
@@ -240,6 +236,22 @@ internal static class CmapReader
         }
 
         return [];
+    }
+
+    private static GlyphMap ReadDrawn(ReadOnlySpan<byte> cmap, int offset, bool compact)
+    {
+        var drawn = new GlyphMap(compact);
+        try
+        {
+            ReadSubtable(cmap[offset..], [], drawn, new ScalarSet());
+        }
+        catch (InvalidDataException)
+        {
+            // Nothing it maps is proven, so Read left it out as well.
+            drawn.Clear();
+        }
+
+        return drawn;
     }
 
     // The subtable libass draws a font with several Unicode ones through, or null when they are all the same one or
@@ -480,21 +492,33 @@ internal static class CmapReader
         var deltas = checked(startCodes + (segmentCount * 2));
         var rangeOffsets = checked(deltas + (segmentCount * 2));
         OpenTypeFontReader.EnsureRange(length, rangeOffsets, segmentCount * 2, "cmap format 4 arrays");
-        var covered = ArrayPool<bool>.Shared.Rent(0x10000);
+        var buffer = ArrayPool<bool>.Shared.Rent(0x20000);
         try
         {
-            Array.Clear(covered, 0, 0x10000);
-            ReadFormat4Segments(data, segmentCount, endCodes, startCodes, deltas, rangeOffsets, covered, mappings, excluded);
-            AddBooleanRanges(covered.AsSpan(0, 0x10000), ranges);
+            var covered = buffer.AsSpan(0, 0x10000);
+            var unmapped = buffer.AsSpan(0x10000, 0x10000);
+            covered.Clear();
+            unmapped.Clear();
+            ReadFormat4Segments(data, segmentCount, endCodes, startCodes, deltas, rangeOffsets, covered, unmapped, mappings, excluded);
+            AddBooleanRanges(covered, ranges);
         }
         finally
         {
-            ArrayPool<bool>.Shared.Return(covered);
+            ArrayPool<bool>.Shared.Return(buffer);
         }
     }
 
     private static void ReadFormat4Segments(
-        ReadOnlySpan<byte> data, int segmentCount, int endCodes, int startCodes, int deltas, int rangeOffsets, bool[] covered, GlyphMap mappings, ScalarSet excluded)
+        ReadOnlySpan<byte> data,
+        int segmentCount,
+        int endCodes,
+        int startCodes,
+        int deltas,
+        int rangeOffsets,
+        Span<bool> covered,
+        Span<bool> unmapped,
+        GlyphMap mappings,
+        ScalarSet excluded)
     {
         // FreeType looks glyph IDs up as far as the end of the cmap table, past a length some DynaLab fonts declare four
         // bytes short; HarfBuzz 8.3 only as far as the declared length, so such a Face is subset from a copy whose
@@ -535,11 +559,21 @@ internal static class CmapReader
                     }
                 }
 
-                // Another segment that overlaps this one can map the character already.
-                covered[codePoint] |= glyph != 0;
                 if (glyph != 0)
                 {
+                    covered[codePoint] = true;
                     AddMapping(mappings, excluded, (uint)codePoint, checked((ushort)glyph));
+                }
+                else
+                {
+                    unmapped[codePoint] = true;
+                }
+
+                // Of two overlapping segments, one that maps the character and one that does not, a binary search finds
+                // either: FreeType can draw a glyph that hb-subset leaves out. Another Face has to supply it.
+                if (covered[codePoint] && unmapped[codePoint])
+                {
+                    excluded.Add((uint)codePoint);
                 }
             }
         }

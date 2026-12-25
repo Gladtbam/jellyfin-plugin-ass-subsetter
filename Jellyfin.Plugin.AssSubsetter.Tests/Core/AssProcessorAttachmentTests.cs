@@ -1,8 +1,10 @@
 using Jellyfin.Plugin.AssSubsetter.Core;
 using Jellyfin.Plugin.AssSubsetter.Core.Script;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
+using Jellyfin.Plugin.AssSubsetter.Fonts.Runtime;
 using Jellyfin.Plugin.AssSubsetter.Models;
 using Jellyfin.Plugin.AssSubsetter.Native;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Fixtures;
@@ -86,8 +88,50 @@ public sealed class AssProcessorAttachmentTests
             Assert.Equal(expected, typeface.FamilyName);
             Assert.True(typeface.ContainsGlyphs("AB"));
 
-            // libass stops at the NUL, so the fonts appended to the script must not end up behind it.
-            Assert.Equal(content.Replace("ARIAL", expected, StringComparison.Ordinal) + "\n", artifact.AssContent);
+            // libass would stop at the NUL and never reach the fonts appended to the script.
+            Assert.Equal(content.Replace("ARIAL", expected, StringComparison.Ordinal) + "\n[Fonts]\nfontname: old.ttf", artifact.AssContent);
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, "SHAREDFAMILY")]
+    [InlineData(true, "Arial")] // A SUP is drawn with the embedded fonts alone, so there is no other Arial to replace.
+    public async Task UnnamedText_ShouldNotTakeAFontThatOnlyResemblesArialInPlaceOfTheClients(bool sup, string expected)
+    {
+        var root = Path.Join(Path.GetTempPath(), "AssProcessorAttachmentTests_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var fontPath = Path.Join(root, "narrow.ttf");
+            await File.WriteAllBytesAsync(fontPath, DefaultFontData(), TestContext.Current.CancellationToken);
+            var input = Path.Join(root, "input.ass");
+            await File.WriteAllTextAsync(input, "[Events]\nFormat: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.00,0:00:01.00,Missing,B", TestContext.Current.CancellationToken);
+
+            // The typographic family joins a Narrow Face to Arial, but libass knows it by Name ID 1.
+            var face = new RuntimeFontFace(0, fontPath, 0, "Arial", "Narrow", [], 400, 3, 0, false, false, string.Empty, 0, false)
+            {
+                NameRecords = [new OpenTypeNameRecord(3, 1, 0x409, 1, "Arial Narrow"), new OpenTypeNameRecord(3, 1, 0x409, 16, "Arial")]
+            };
+            var processor = new AssProcessor(
+                (requests, _) => Task.FromResult(new FontAcquisition(
+                    [.. requests.Select(request => new FontSelection([new FontSelectionPart(face, [.. request.Characters])]))],
+                    [new FontFileLease(fontPath, 0, () => ValueTask.CompletedTask)])),
+                () => "SHAREDFAMILY",
+                new AssDocumentParser(),
+                NullLogger<AssProcessor>.Instance);
+
+            var artifact = sup
+                ? await processor.GenerateSupArtifactAsync(input, TestContext.Current.CancellationToken)
+                : await processor.GenerateSubsetArtifactAsync(input, TestContext.Current.CancellationToken);
+
+            Assert.NotNull(artifact);
+            using var subset = SKData.CreateCopy(Assert.Single(artifact.Fonts).Data);
+            using var typeface = SKTypeface.FromData(subset);
+            Assert.Equal(expected, typeface.FamilyName);
         }
         finally
         {

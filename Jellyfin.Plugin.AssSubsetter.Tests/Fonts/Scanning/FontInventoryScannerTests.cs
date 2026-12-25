@@ -1238,6 +1238,33 @@ public sealed class FontInventoryScannerTests : IDisposable
     }
 
     [Fact]
+    public async Task RootThatLostEveryFontButOneSharedWithAnother_ShouldStopTheScan()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var first = Path.Join(_root, "first");
+        var second = Path.Join(_root, "second");
+        Directory.CreateDirectory(first);
+        Directory.CreateDirectory(second);
+        var shared = Path.Join(first, "shared.ttf");
+        await File.WriteAllBytesAsync(shared, DefaultFontBytes(), token);
+        await File.WriteAllBytesAsync(Path.Join(second, "own.ttf"), DefaultFontBytes(), token);
+        PhysicalFileIdentityProviderTests.CreateHardLink(Path.Join(second, "shared.ttf"), shared);
+        var repository = new InMemoryFontRepository();
+        using var scanner = new FontInventoryScanner(
+            repository,
+            () => new FontDirectoryPolicyResolver(first + ";" + second, null, null, includePlatformDefaults: false),
+            new PlatformPhysicalFileIdentityProvider(),
+            NullLogger<FontInventoryScanner>.Instance);
+        await StageAndPublishAsync(scanner, repository);
+
+        // The second folder's mount drops off and leaves its empty mount point; the first still shows the shared font.
+        Directory.Move(second, Path.Join(_root, "unmounted"));
+        Directory.CreateDirectory(second);
+        var exception = await Assert.ThrowsAsync<IOException>(() => scanner.StageAsync(cancellationToken: token));
+        Assert.Contains("now holds no fonts", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ConfiguredFolderReachedByAnotherPath_ShouldKeepItsPolicyAndNotCountAsEmptied()
     {
         var token = TestContext.Current.CancellationToken;
@@ -1264,6 +1291,32 @@ public sealed class FontInventoryScannerTests : IDisposable
         Assert.Equal(
             [(Path.Join(link, "fonts", "a.ttf"), FontDirectoryPolicy.Custom), (Path.Join(link, "fonts", "kept", "b.ttf"), FontDirectoryPolicy.Custom | FontDirectoryPolicy.Protected)],
             repository.PublishedFiles.OrderBy(file => file.Path, StringComparer.Ordinal).Select(file => (file.Path, file.DirectoryPolicy)));
+    }
+
+    [Fact]
+    public async Task ProtectedFolderReachedByAnotherPath_ShouldStayProtectedWhileItCannotBeRead()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var kept = Path.Join(_root, "volume", "fonts", "kept");
+        Directory.CreateDirectory(kept);
+        await File.WriteAllBytesAsync(Path.Join(_root, "volume", "fonts", "a.ttf"), DefaultFontBytes(), token);
+        await File.WriteAllBytesAsync(Path.Join(kept, "b.ttf"), DefaultFontBytes(), token);
+        var link = Path.Join(_root, "link");
+        SymbolicLinks.CreateOrSkip(link, Path.Join(_root, "volume"), directory: true);
+        var repository = new InMemoryFontRepository();
+        using var scanner = new FontInventoryScanner(
+            repository,
+            () => new FontDirectoryPolicyResolver(Path.Join(link, "fonts"), kept, null, includePlatformDefaults: false),
+            new PlatformPhysicalFileIdentityProvider(),
+            NullLogger<FontInventoryScanner>.Instance);
+        await StageAndPublishAsync(scanner, repository);
+
+        DenyAccessOrSkip(kept);
+        await StageAndPublishAsync(scanner, repository);
+
+        Assert.Equal(
+            FontDirectoryPolicy.Custom | FontDirectoryPolicy.Protected,
+            Assert.Single(repository.PublishedFiles, file => Path.GetFileName(file.Path) == "b.ttf").DirectoryPolicy);
     }
 
     // Linux lists a name that is not UTF-8 with U+FFFD in it, and nothing opens by that name. A file or folder taken away

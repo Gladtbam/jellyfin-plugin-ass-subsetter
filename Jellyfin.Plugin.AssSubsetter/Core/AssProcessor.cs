@@ -164,8 +164,7 @@ public class AssProcessor
 
             // Decoded as Jellyfin decodes it, so the result is served as UTF-8 with the characters the file meant.
             var source = await SubtitleTextDecoder.ReadAllTextAsync(inputAssPath, cancellationToken).ConfigureAwait(false);
-            // libass reads the file as a C string, so nothing after a NUL, embedded fonts included, reaches it.
-            var originalContent = source.Text.IndexOf('\0', StringComparison.Ordinal) is >= 0 and var end ? source.Text[..end] : source.Text;
+            var originalContent = source.Text;
 
             // Computing the cache identity parsed this version of the file already; reuse that parse when it is retained.
             var usedChars = SubtitleFontRequestCache.TryGetParsed(inputAssPath, source.Version)
@@ -184,7 +183,7 @@ public class AssProcessor
             FontRequest[] requests = [.. usedChars.GroupBy(pair => pair.Key.FontName, StringComparer.OrdinalIgnoreCase).SelectMany(group => group).Select(pair => new FontRequest(pair.Key, pair.Value))];
             var acquisition = await _acquireFonts(requests, withFallback, cancellationToken).ConfigureAwait(false);
             await using var acquisitionScope = acquisition.ConfigureAwait(false);
-            var units = PlanSubsets(requests, acquisition, originalContent, cancellationToken);
+            var units = PlanSubsets(requests, acquisition, originalContent, withFallback, cancellationToken);
             var reads = new ReadRequests(_dependencyObserver, requests, acquisition);
             reads.CheckComplete();
 
@@ -245,7 +244,7 @@ public class AssProcessor
     }
 
     // Lists the Faces each request draws from, and gives every family its new name.
-    private List<SubsetUnit> PlanSubsets(FontRequest[] requests, FontAcquisition acquisition, string content, CancellationToken cancellationToken)
+    private List<SubsetUnit> PlanSubsets(FontRequest[] requests, FontAcquisition acquisition, string content, bool embeddedFontsOnly, CancellationToken cancellationToken)
     {
         // FreeType runs the hinting programs of the "tricky" fonts, which assemble their glyphs, even when libass
         // asks for no hinting, and it knows most of them by a name in their family name. The new family name keeps
@@ -262,9 +261,15 @@ public class AssProcessor
             }
         }
 
-        // Text the script names no font for cannot be pointed at a new family name, so its subset keeps the old one.
+        // Text the script names no font for cannot be pointed at a new family name, so its subset keeps the old one. It
+        // then replaces the client's own font of that name, which only the same font may do, not one that resembles it.
         var prefixes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (requests.Any(request => string.Equals(request.Descriptor.FontName, AssScriptReader.UnnamedFamily, StringComparison.OrdinalIgnoreCase))
+        FontSelection[] unnamed =
+        [
+            .. acquisition.Selections.Where((_, index) => string.Equals(requests[index].Descriptor.FontName, AssScriptReader.UnnamedFamily, StringComparison.OrdinalIgnoreCase)).OfType<FontSelection>()
+        ];
+        if (unnamed.Length > 0
+            && (embeddedFontsOnly || unnamed.All(selection => HasFamily(selection.Primary, AssScriptReader.UnnamedFamily)))
             && AssDocumentParser.DrawsUnnamedFont(content, cancellationToken))
         {
             prefixes[AssScriptReader.UnnamedFamily] = AssScriptReader.UnnamedFamily;
@@ -297,6 +302,11 @@ public class AssProcessor
 
         return units;
     }
+
+    // Whether libass finds an installed copy of the font by this family name. It reads only Name ID 1, so the typographic
+    // family that joins a Black or Narrow Face to its regular one does not count.
+    private static bool HasFamily(RuntimeFontFace face, string family)
+        => face.NameRecords.Where(record => record.NameId == 1).Select(record => record.Value).DefaultIfEmpty(face.FamilyName).Contains(family, StringComparer.OrdinalIgnoreCase);
 
     // Subsets every Face the units draw from one file, and collects the characters that could not be embedded.
     private void SubsetFile(IGrouping<string, SubsetUnit> file, byte[] fontData, bool keepKerning, List<Subset> subsets, SortedSet<uint> unembedded)

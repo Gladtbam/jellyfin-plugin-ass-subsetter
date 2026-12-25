@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 
 namespace Jellyfin.Plugin.AssSubsetter.Core.Script;
@@ -13,8 +14,23 @@ internal readonly record struct SubtitleFileVersion(long Length, long LastWriteT
     /// <exception cref="IOException">The path is a link that leads back to itself.</exception>
     internal static SubtitleFileVersion Read(string path)
     {
+        var missing = new SubtitleFileVersion(-1, 0);
         var file = new FileInfo(path);
-        file = file.ResolveLinkTarget(returnFinalTarget: true) as FileInfo ?? file;
-        return file.Exists ? new SubtitleFileVersion(file.Length, file.LastWriteTimeUtc.Ticks) : new SubtitleFileVersion(-1, 0);
+        if (file.LinkTarget is null)
+        {
+            return file.Exists ? new SubtitleFileVersion(file.Length, file.LastWriteTimeUtc.Ticks) : missing;
+        }
+
+        try
+        {
+            // The system follows the link. .NET resolves a relative target against the path as it is spelled, which is
+            // another place when a folder on that path is a link too.
+            using var target = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return new SubtitleFileVersion(RandomAccess.GetLength(target), File.GetLastWriteTimeUtc(target).Ticks);
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return missing;
+        }
     }
 }

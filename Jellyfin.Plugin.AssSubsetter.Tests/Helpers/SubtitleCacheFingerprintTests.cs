@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
+using Jellyfin.Plugin.AssSubsetter.Core.Script;
 using Jellyfin.Plugin.AssSubsetter.Helpers;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Fixtures;
 using Xunit;
@@ -54,6 +55,23 @@ public sealed class SubtitleCacheFingerprintTests : IDisposable
         var gone = SubtitleCacheFingerprint.Create(link, SubtitleProcessingMode.Subsetting);
 
         Assert.Equal(3, new[] { first, edited, gone }.Distinct().Count());
+    }
+
+    [Fact]
+    public void SubtitleFileVersion_ShouldFollowARelativeLinkReachedThroughALinkedFolder()
+    {
+        // The library shows /tv, a link to /pool/tv, whose subtitle links to ../downloads: that is /pool/downloads.
+        var show = Directory.CreateDirectory(Path.Join(_tempDirectory, "pool", "tv"));
+        var target = Path.Join(Directory.CreateDirectory(Path.Join(_tempDirectory, "pool", "downloads")).FullName, "sub.ass");
+        File.WriteAllText(target, "subtitle");
+        SymbolicLinks.CreateOrSkip(Path.Join(show.FullName, "sub.ass"), Path.Join("..", "downloads", "sub.ass"), directory: false);
+        var library = Path.Join(_tempDirectory, "tv");
+        SymbolicLinks.CreateOrSkip(library, show.FullName, directory: true);
+
+        Assert.Equal(SubtitleFileVersion.Read(target), SubtitleFileVersion.Read(Path.Join(library, "sub.ass")));
+        File.Delete(target);
+        Assert.Equal(new SubtitleFileVersion(-1, 0), SubtitleFileVersion.Read(Path.Join(library, "sub.ass")));
+        Assert.Equal(new SubtitleFileVersion(-1, 0), SubtitleFileVersion.Read(Path.Join(library, "none.ass")));
     }
 
     [Fact]

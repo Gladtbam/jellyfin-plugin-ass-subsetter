@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
 
@@ -28,9 +29,20 @@ internal static class UnicodeCmapUnion
         var cmap = table.Data.Span;
         try
         {
-            return CmapReader.SpreadsOverSubtables(cmap)
-                ? CmapWriter.WindowsUnicode(CmapReader.Read(cmap, inventoryOnly: false).Mappings, CmapReader.VariationSubtable(cmap))
-                : null;
+            if (!CmapReader.SpreadsOverSubtables(cmap))
+            {
+                return null;
+            }
+
+            // A character two subtables map to different glyphs is in no coverage, but libass has always drawn it through
+            // its own subtable, so it keeps that glyph.
+            var mappings = CmapReader.Read(cmap, inventoryOnly: false).Mappings.ToDictionary();
+            foreach (var (scalar, glyph) in CmapReader.DrawnMappings(cmap))
+            {
+                mappings[scalar] = glyph;
+            }
+
+            return CmapWriter.WindowsUnicode(mappings, CmapReader.VariationSubtable(cmap));
         }
         catch (InvalidDataException)
         {

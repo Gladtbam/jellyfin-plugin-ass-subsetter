@@ -32,6 +32,20 @@ public sealed class UnicodeCmapUnionTests
     }
 
     [Fact]
+    public void SubsetSource_ShouldKeepTheGlyphLibassDrawsWhereSubtablesDisagree()
+    {
+        // As in Phosphate: both subtables map U+0021, to different glyphs, and only platform 0 maps U+0022.
+        var face = OpenTypeFontReader.Read(GeneratedAnalysisFont.Create(CmapTables.Format4(((0, 3), [(0x20, 0x22, 1)]), ((3, 1), [(0x20, 0x20, 1), (0x21, 0x21, 3)])))).Faces[0];
+        Assert.DoesNotContain(0x21U, FontFaceInspector.Inspect(face).UnicodeMappings.Keys);
+
+        var copy = Assert.IsType<SubsetSource>(SubsetSource.For(face));
+
+        Assert.Equal(
+            [(0x20U, (ushort)1), (0x21U, (ushort)3), (0x22U, (ushort)3)],
+            FontFaceInspector.Inspect(OpenTypeFontReader.Read(copy.Data).Faces[0]).UnicodeMappings.OrderBy(pair => pair.Key).Select(pair => (pair.Key, pair.Value)));
+    }
+
+    [Fact]
     public void SubsetSource_ShouldKeepTheVariationSequencesOfAUnitedCmap()
     {
         var variations = VariationSubtable(0x21, 3);

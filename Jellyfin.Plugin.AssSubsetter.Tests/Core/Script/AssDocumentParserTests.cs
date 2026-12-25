@@ -372,13 +372,14 @@ Dialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,Hello {\fnComic Sans MS}World
     }
 
     [Fact]
-    public void ExtractUsedCharacters_ShouldStopAtNul()
+    public void ExtractUsedCharacters_ShouldStopAtNulInAScriptButReadPastOneInAFile()
     {
-        WriteAss(OverrideStyles + "[Events]\nFormat: Style, Text\nDialogue: Default,A\0B\nDialogue: Alt,C");
+        const string Script = OverrideStyles + "[Events]\nFormat: Style, Text\nDialogue: Default,A\0B\nDialogue: Alt,C";
+        WriteAss(Script);
 
-        var result = _parser.ExtractUsedCharacters(_tempFile);
-
-        Assert.Equal(new uint[] { 'A' }, Assert.Single(result).Value);
+        // libass stops there, so the NUL characters of a file are left out of the script made from it.
+        Assert.Equal(new uint[] { 'A' }, Assert.Single(_parser.ExtractUsedCharacters(Script, TestContext.Current.CancellationToken)).Value);
+        Assert.Equal([['A', 'B'], ['C']], _parser.ExtractUsedCharacters(_tempFile).Values.Select(characters => characters.Order().Select(character => (char)character).ToArray()));
     }
 
     [Fact]

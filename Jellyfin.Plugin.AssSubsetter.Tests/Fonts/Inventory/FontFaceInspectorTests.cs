@@ -1,7 +1,9 @@
 using System.Buffers.Binary;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
+using Jellyfin.Plugin.AssSubsetter.Native;
 using Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Fixtures;
+using Microsoft.Extensions.Logging.Abstractions;
 using SkiaSharp;
 
 namespace Jellyfin.Plugin.AssSubsetter.Tests.Fonts.Inventory;
@@ -394,16 +396,22 @@ public sealed class FontFaceInspectorTests
         Assert.Equal((ushort)4, inspected.UnicodeMappings[0x23]);
     }
 
-    [Fact]
-    public void Inspect_ShouldKeepACharacterThatAnOverlappingFormat4SegmentLeavesUnmapped()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Inspect_ShouldLeaveOutACharacterOneOfTwoOverlappingFormat4SegmentsLeavesUnmapped(bool mappedLast)
     {
-        // U+0022 ends the first segment as glyph 3 and starts the second as glyph 0.
-        var cmap = CmapTables.Format4(((3, 1), [(0x20, 0x22, 1), (0x22, 0x23, 0)]));
+        // One of the two segments that hold U+0022 maps it to glyph 0, and that is the one hb-subset finds.
+        var cmap = CmapTables.Format4(((3, 1), mappedLast ? [(0x20, 0x21, 1), (0x22, 0x22, 0), (0x22, 0x23, 3)] : [(0x20, 0x22, 1), (0x22, 0x23, 0)]));
+        var font = GeneratedAnalysisFont.Create(cmap);
 
-        var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(GeneratedAnalysisFont.Create(cmap)).Faces[0]);
+        var inspected = FontFaceInspector.Inspect(OpenTypeFontReader.Read(font).Faces[0]);
+        var subset = Assert.IsType<byte[]>(HarfBuzzSubsetNative.SubsetFont(font, 0, [0x20, 0x22, 0x23], NullLogger.Instance));
 
-        Assert.Equal([new UnicodeRange(0x20, 0x23)], inspected.UnicodeCoverage);
-        Assert.Equal((ushort)3, inspected.UnicodeMappings[0x22]);
+        Assert.DoesNotContain(0x22U, FontFaceInspector.Inspect(OpenTypeFontReader.Read(subset).Faces[0]).UnicodeMappings.Keys);
+        Assert.Equal([new UnicodeRange(0x20, 0x21), new UnicodeRange(0x23, 0x23)], inspected.UnicodeCoverage);
+        Assert.DoesNotContain(0x22U, inspected.UnicodeMappings.Keys);
+        Assert.False(inspected.IsMappingComplete);
     }
 
     [Theory]
