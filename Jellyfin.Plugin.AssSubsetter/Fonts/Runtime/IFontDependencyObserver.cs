@@ -1,12 +1,14 @@
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Runtime;
 
-/// <summary>Receives the font bytes and selections a conversion consumed, to check them against its cache identity.</summary>
+/// <summary>Receives the font files and selections a conversion consumed, to check them against its cache identity.</summary>
 internal interface IFontDependencyObserver
 {
-    /// <summary>Records the bytes read from one leased font file.</summary>
+    /// <summary>Records the content of one leased font file.</summary>
     /// <param name="path">The leased path.</param>
-    /// <param name="bytes">The bytes read.</param>
-    void ObserveFile(string path, byte[] bytes);
+    /// <param name="contentHash">
+    /// The SHA-256 of the file as published, when its size and modification time are still those, or else of the bytes read.
+    /// </param>
+    void ObserveFile(string path, string contentHash);
 
     /// <summary>Records the selection one request was drawn from, after the files of all its Faces were observed.</summary>
     /// <param name="request">The request.</param>

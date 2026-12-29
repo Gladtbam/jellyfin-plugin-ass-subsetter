@@ -111,12 +111,6 @@ internal static class LegacyCmap
         return ReadFace(face) is { } legacy ? CmapWriter.WindowsUnicode(legacy.Mappings, []) : null;
     }
 
-    /// <summary>Whether one Face of a font file maps characters only through a legacy cmap, as renderers read it.</summary>
-    /// <param name="font">The whole font file.</param>
-    /// <param name="faceIndex">The Face's index in the file.</param>
-    /// <returns>Whether <see cref="UnicodeCmap"/> gives the Face a Unicode cmap.</returns>
-    internal static bool MapsThroughLegacyCmap(byte[] font, int faceIndex) => OpenTypeFontReader.FindFace(font, faceIndex) is { } face && ReadFace(face) is not null;
-
     private static LegacyCmapMappings? ReadFace(OpenTypeFace face)
         => face.Tables.TryGetValue(_cmapTag, out var cmap) && Read(cmap.Data.Span) is { Mappings.Count: > 0 } legacy ? legacy : null;
 

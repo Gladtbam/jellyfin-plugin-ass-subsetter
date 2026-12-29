@@ -1,19 +1,18 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Security.Cryptography;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Runtime;
 
-/// <summary>Checks the actual bytes consumed by conversion against its cache identity.</summary>
+/// <summary>Checks the font files and selections a conversion consumed against its cache identity.</summary>
 internal sealed class SubtitleFontDependencyValidation : IDisposable, IFontDependencyObserver
 {
     private readonly SubtitleFontDependencies _expected;
     private readonly Action _restore;
     private readonly HashSet<string> _observed = new(StringComparer.Ordinal);
 
-    // Each file is read once per conversion however many requests use it, so it is hashed once too.
+    // Each file is opened once per conversion however many requests use it.
     private readonly Dictionary<string, string> _hashes = new(FontPathComparison.Comparer);
     private bool _valid = true;
     private bool _fallbackObserved;
@@ -30,10 +29,10 @@ internal sealed class SubtitleFontDependencyValidation : IDisposable, IFontDepen
         && (string.IsNullOrEmpty(_expected.Fallback) || _fallbackObserved);
 
     /// <inheritdoc />
-    public void ObserveFile(string path, byte[] bytes)
+    public void ObserveFile(string path, string contentHash)
     {
-        ArgumentNullException.ThrowIfNull(bytes);
-        _hashes[FontAcquisition.PathKey(path)] = Convert.ToHexString(SHA256.HashData(bytes));
+        ArgumentException.ThrowIfNullOrEmpty(contentHash);
+        _hashes[FontAcquisition.PathKey(path)] = contentHash;
     }
 
     /// <inheritdoc />

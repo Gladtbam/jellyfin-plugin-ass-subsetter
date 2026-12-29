@@ -235,6 +235,8 @@ public sealed partial class SqliteFontRepositoryTests
         {
             var face = Assert.Single(await fixture.Repository.LoadPublishedRuntimeFacesAsync(CancellationToken.None));
             Assert.Equal("old.ttf", face.Path);
+            Assert.Equal(Convert.ToHexString(original.Sha256.Span), face.ContentHash);
+            Assert.Equal((original.Size, original.ModifiedUtc), (face.FileSize, face.FileModifiedUtc));
             Assert.Equal("Old", Assert.Single(face.Names));
             Assert.Equal("Old", Assert.Single(face.NameRecords).Value);
             Assert.Single(face.UnicodeCoverage);

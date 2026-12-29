@@ -119,7 +119,7 @@ https://gladtbam.github.io/jellyfin-plugin-ass-subsetter/manifest.json
 
 ## 🛠️ 技术架构
 
-* **子集化**：通过 P/Invoke 调用 HarfBuzz，在内存中完成。
+* **子集化**：通过 P/Invoke 调用 HarfBuzz，在内存中完成。只从字体文件中读取用到的字形和必要的表；文件大小或修改时间和扫描时不同，才读取整个文件并核对内容。
 * **SUP 渲染**：libass 渲染，加纯 C# 实现的 PGS 编码器。
 * **插件**：C#（.NET 10），使用 ASP.NET Core 中间件和后台服务。
 * **存储**：EF Core 10 与 SQLite，运行时由 Jellyfin 提供，插件包不携带。

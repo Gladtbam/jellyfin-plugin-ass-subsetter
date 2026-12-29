@@ -209,7 +209,7 @@ public sealed class SelectiveSubtitleCacheTests
                     IFontDependencyObserver observer = library;
                     foreach (var fontPath in acquisition.Selections.SelectMany(selection => selection?.Parts ?? []).Select(part => part.Face.Path).Distinct())
                     {
-                        observer.ObserveFile(fontPath, await File.ReadAllBytesAsync(fontPath, token));
+                        observer.ObserveFile(fontPath, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(await File.ReadAllBytesAsync(fontPath, token))));
                     }
 
                     for (var index = 0; index < requests.Length; index++)

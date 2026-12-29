@@ -5,7 +5,7 @@ using System.Threading.Tasks;
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance;
 
 /// <summary>
-/// Keeps a physical font file stable until its bytes have been copied into memory.
+/// Keeps a physical font file stable until what is needed of it has been copied into memory.
 /// </summary>
 public sealed class FontFileLease : IAsyncDisposable
 {

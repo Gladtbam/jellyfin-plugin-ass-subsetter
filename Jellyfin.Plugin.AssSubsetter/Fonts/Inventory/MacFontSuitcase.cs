@@ -52,7 +52,10 @@ internal static class MacFontSuitcase
     /// <returns>Whether the file is a resource fork, whatever resources it holds.</returns>
     internal static bool IsSuitcase(ReadOnlySpan<byte> data) => !IsFont(data) && FindTypeList(data, out _, out _);
 
-    private static bool IsFont(ReadOnlySpan<byte> data) => data.Length >= 4 && _fontSignatures.Contains(BinaryPrimitives.ReadUInt32BigEndian(data));
+    /// <summary>Whether a file starts as an SFNT or TTC/OTC font does.</summary>
+    /// <param name="data">The file.</param>
+    /// <returns>Whether it does, so that it is no suitcase.</returns>
+    internal static bool IsFont(ReadOnlySpan<byte> data) => data.Length >= 4 && _fontSignatures.Contains(BinaryPrimitives.ReadUInt32BigEndian(data));
 
     // The resource fork header gives the resource data and the map; the map starts with a copy of the header, or with
     // zeros, and gives the offset of the type list from its own start.

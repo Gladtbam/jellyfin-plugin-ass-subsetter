@@ -89,7 +89,7 @@ internal sealed class FontAcquisition : IAsyncDisposable
         };
     }
 
-    /// <summary>Releases the lease of one file once its bytes have been read.</summary>
+    /// <summary>Releases the lease of one file once nothing more is read from it.</summary>
     /// <param name="path">The file path.</param>
     /// <returns>A task representing release.</returns>
     public ValueTask ReleaseAsync(string path)

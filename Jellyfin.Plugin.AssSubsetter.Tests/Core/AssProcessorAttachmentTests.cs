@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Jellyfin.Plugin.AssSubsetter.Core;
 using Jellyfin.Plugin.AssSubsetter.Core.Script;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Analysis;
@@ -319,9 +320,9 @@ public sealed class AssProcessorAttachmentTests
             Assert.True(typeface.ContainsGlyphs("ABC"));
 
             // The cache keys on the file as it is on disk.
-            var (path, bytes) = Assert.Single(observer.Files);
+            var (path, contentHash) = Assert.Single(observer.Files);
             Assert.Equal(fontPath, path);
-            Assert.Equal(suitcase, bytes);
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(suitcase)), contentHash);
         }
         finally
         {

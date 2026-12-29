@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Jellyfin.Plugin.AssSubsetter.Configuration;
 using Jellyfin.Plugin.AssSubsetter.Core;
 using Jellyfin.Plugin.AssSubsetter.Core.Script;
@@ -54,7 +55,7 @@ public sealed class UnifiedSupFontTests
                     () => "test", new AssDocumentParser(), NullLogger<AssProcessor>.Instance, observer);
                 Assert.Null(await processor.GenerateSubsetArtifactAsync(input, TestContext.Current.CancellationToken));
                 Assert.Single(observer.Requests);
-                Assert.Equal(missing ? [] : [bytes], observer.Files.Select(file => file.Bytes));
+                Assert.Equal(missing ? [] : [Convert.ToHexString(SHA256.HashData(bytes))], observer.Files.Select(file => file.ContentHash));
                 Assert.Equal(!missing, released);
             }
         }
@@ -137,7 +138,7 @@ public sealed class UnifiedSupFontTests
                     () => "SUPINTEGRATION", new AssDocumentParser(), NullLogger<AssProcessor>.Instance, observer);
                 var shared = new AssToSupConverter(() => new PluginConfiguration(), NullLogger<AssToSupConverter>.Instance, processor);
                 Assert.True(await shared.ConvertAsync(input, output, new VideoGeometry(640, 360), TestContext.Current.CancellationToken));
-                Assert.Equal(data, Assert.Single(observer.Files).Bytes);
+                Assert.Equal(Convert.ToHexString(SHA256.HashData(data)), Assert.Single(observer.Files).ContentHash);
                 Assert.Single(observer.Requests);
                 Assert.True(released);
                 Assert.True(new FileInfo(output).Length > 0);

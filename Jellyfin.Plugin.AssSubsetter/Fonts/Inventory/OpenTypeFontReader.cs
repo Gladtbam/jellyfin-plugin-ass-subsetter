@@ -15,7 +15,7 @@ public static class OpenTypeFontReader
     private const uint CffScaler = 0x4f54544f;
     private const uint AppleTrueScaler = 0x74727565;
     private const uint TypeOneScaler = 0x74797031;
-    private const int MaximumFaceCount = 4096;
+    internal const int MaximumFaceCount = 4096;
     private const int MaximumTableCount = 4096;
 
     /// <summary>Parses one complete font container from memory.</summary>
@@ -65,9 +65,8 @@ public static class OpenTypeFontReader
     /// <param name="font">The whole font file.</param>
     /// <param name="faceIndex">The Face's index in the file.</param>
     /// <returns>The Face, or <see langword="null"/> when the file cannot be parsed or has no Face at that index.</returns>
-    internal static OpenTypeFace? FindFace(byte[] font, int faceIndex)
+    internal static OpenTypeFace? FindFace(ReadOnlyMemory<byte> font, int faceIndex)
     {
-        ArgumentNullException.ThrowIfNull(font);
         try
         {
             var faces = Read(font).Faces;

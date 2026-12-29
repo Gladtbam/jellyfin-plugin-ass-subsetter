@@ -26,9 +26,20 @@ internal sealed record SubsetSource(byte[] Data, bool KeepsHinting)
     /// <returns>The copy, or <see langword="null"/> when hb-subset reads the Face itself, or the Face cannot stand alone.</returns>
     internal static SubsetSource? For(OpenTypeFace face)
     {
+        var replacements = Replacements(face, out var keepsHinting);
+        return replacements.Count > 0 && StandaloneFace.Copy(face, replacements) is { } copy ? new SubsetSource(copy, keepsHinting) : null;
+    }
+
+    /// <summary>Builds the tables that take the place of a Face's own in the copy.</summary>
+    /// <param name="face">The bounds-checked Face table directory, of which only cmap and post are read.</param>
+    /// <param name="keepsHinting">Whether subsets keep the hinting programs, because the Face is drawn through a legacy cmap.</param>
+    /// <returns>The tables by tag; empty when hb-subset reads the Face itself.</returns>
+    internal static IReadOnlyDictionary<uint, byte[]> Replacements(OpenTypeFace face, out bool keepsHinting)
+    {
         ArgumentNullException.ThrowIfNull(face);
         var replacements = new Dictionary<uint, byte[]>();
         var legacy = LegacyCmap.UnicodeCmap(face);
+        keepsHinting = legacy is not null;
         if ((legacy ?? UnicodeCmapUnion.UnitedCmap(face) ?? Format4Length.LengthenedCmap(face)) is { } cmap)
         {
             replacements[_cmapTag] = cmap;
@@ -39,7 +50,7 @@ internal sealed record SubsetSource(byte[] Data, bool KeepsHinting)
             replacements[PostTable.Tag] = post;
         }
 
-        return replacements.Count > 0 && StandaloneFace.Copy(face, replacements) is { } copy ? new SubsetSource(copy, legacy is not null) : null;
+        return replacements;
     }
 
     /// <summary>Builds the copy of one Face of a font file.</summary>

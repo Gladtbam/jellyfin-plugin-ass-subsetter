@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Inventory;
@@ -148,27 +147,27 @@ public sealed class SubtitleFontDependenciesTests
         var descriptor = new FontDescriptor("Example", null, false, false);
         uint[] characters = [65];
         var key = SubtitleFontDependencies.RequestKey(descriptor, characters);
-        byte[] bytes = [1, 2, 3];
+        const string hash = "ABCD";
         var face = new RuntimeFontFace(1, "fallback.ttf", 0, "Fallback", "Regular", ["Fallback"], 400, 5, 0, false, false, "TrueType", 0, true);
         var plan = new FontFallbackPlan([new FontSelectionPart(face, characters)], []);
-        var named = SubtitleFontDependencies.FaceIdentity(Convert.ToHexString(SHA256.HashData(bytes)), 0) + "[65]";
+        var named = SubtitleFontDependencies.FaceIdentity(hash, 0) + "[65]";
 
         using var expected = new SubtitleFontDependencyValidation(new SubtitleFontDependencies(new Dictionary<string, string> { [key] = "missing" }, named), () => { });
         expected.ObserveRequest(new FontRequest(descriptor, characters), null);
         Assert.False(expected.IsComplete);
-        expected.ObserveFile("fallback.ttf", bytes);
+        expected.ObserveFile("fallback.ttf", hash);
         expected.ObserveFallback(plan);
         Assert.True(expected.IsComplete);
 
         using var changed = new SubtitleFontDependencyValidation(new SubtitleFontDependencies(new Dictionary<string, string> { [key] = "missing" }, named), () => { });
         changed.ObserveRequest(new FontRequest(descriptor, characters), null);
-        changed.ObserveFile("fallback.ttf", [4, 5, 6]);
+        changed.ObserveFile("fallback.ttf", "FFFF");
         Assert.Throws<IOException>(() => changed.ObserveFallback(plan));
         Assert.False(changed.IsComplete);
 
         using var unexpected = new SubtitleFontDependencyValidation(new SubtitleFontDependencies(new Dictionary<string, string> { [key] = "missing" }), () => { });
         unexpected.ObserveRequest(new FontRequest(descriptor, characters), null);
-        unexpected.ObserveFile("fallback.ttf", bytes);
+        unexpected.ObserveFile("fallback.ttf", hash);
         Assert.Throws<IOException>(() => unexpected.ObserveFallback(plan));
         Assert.False(unexpected.IsComplete);
     }

@@ -54,12 +54,12 @@ internal static class FreeTypeNative
     /// <param name="data">The font file.</param>
     /// <param name="faceIndex">The Face index.</param>
     /// <returns>Whether the Face is tricky; false when FreeType is unavailable or cannot open it.</returns>
-    internal static unsafe bool IsTricky(byte[] data, int faceIndex)
+    internal static unsafe bool IsTricky(ReadOnlySpan<byte> data, int faceIndex)
 
         // FT_Long is a C long: 32 bits on Windows, 64 elsewhere.
         => WithFace(data, faceIndex, static (_, face) => (((CLong*)face)[FaceFlagsField].Value & TrickyFaceFlag) != 0, false);
 
-    private static unsafe T WithFace<T>(byte[] data, int faceIndex, Func<Bindings, nint, T> read, T unopened)
+    private static unsafe T WithFace<T>(ReadOnlySpan<byte> data, int faceIndex, Func<Bindings, nint, T> read, T unopened)
     {
         var native = _native.Value;
         if (native is null || data.Length == 0 || native.Init(out var library) != 0 || library == nint.Zero)
@@ -71,7 +71,7 @@ internal static class FreeTypeNative
         {
             fixed (byte* pointer = data)
             {
-                if (native.NewMemoryFace(library, pointer, data.LongLength, faceIndex, out var face) != 0 || face == nint.Zero)
+                if (native.NewMemoryFace(library, pointer, data.Length, faceIndex, out var face) != 0 || face == nint.Zero)
                 {
                     return unopened;
                 }

@@ -156,7 +156,7 @@ public sealed partial class SqliteFontRepository
                     orderby file.NormalizedPath, face.FaceIndex
                     select new
                     {
-                        face.Id, file.Path, file.Sha256, face.FaceIndex, face.FamilyName, face.StyleName, face.Weight, face.Width, face.Slant,
+                        face.Id, file.Path, file.Sha256, file.Size, file.ModifiedUtc, face.FaceIndex, face.FamilyName, face.StyleName, face.Weight, face.Width, face.Slant,
                         face.IsItalic, face.IsFixedPitch, face.Technology, face.RetentionScore, face.IsRuntimePreferred
                     };
         var faces = new List<RuntimeFontFace>();
@@ -167,6 +167,8 @@ public sealed partial class SqliteFontRepository
                 new RuntimeFontFace(face.Id, face.Path, face.FaceIndex, face.FamilyName, face.StyleName, detail.Names, face.Weight, face.Width, face.Slant, face.IsItalic, face.IsFixedPitch, face.Technology, face.RetentionScore, face.IsRuntimePreferred)
             {
                 ContentHash = Convert.ToHexString(face.Sha256),
+                FileSize = face.Size,
+                FileModifiedUtc = ParseDate(face.ModifiedUtc),
                 NameRecords = detail.NameRecords,
                 UnicodeCoverage = detail.Coverage,
                 VariationAxes = detail.Axes,

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
@@ -37,6 +38,12 @@ public sealed record RuntimeFontFace(
 {
     /// <summary>Gets the published SHA-256 of the font container, independent of its location.</summary>
     public string ContentHash { get; init; } = string.Empty;
+
+    /// <summary>Gets the size the font container had when <see cref="ContentHash"/> was published.</summary>
+    public long FileSize { get; init; }
+
+    /// <summary>Gets the modification time the font container had when <see cref="ContentHash"/> was published.</summary>
+    public DateTimeOffset FileModifiedUtc { get; init; }
 
     /// <summary>Gets typed OpenType names used to distinguish family aliases from Face-specific names.</summary>
     public IReadOnlyList<OpenTypeNameRecord> NameRecords { get; init; } = [];

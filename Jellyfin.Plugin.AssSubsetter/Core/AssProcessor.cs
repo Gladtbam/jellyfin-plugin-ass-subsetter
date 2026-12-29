@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -187,27 +188,35 @@ public class AssProcessor
             var reads = new ReadRequests(_dependencyObserver, requests, acquisition);
             reads.CheckComplete();
 
-            // Fallback files are read first and kept: their subsets wait for the characters a failed subset leaves
-            // undrawn. A file that a request uses as well is not read again below, because its lease is gone.
-            var fallbackFiles = await ReadFallbackFilesAsync(acquisition, reads, cancellationToken).ConfigureAwait(false);
+            // Fallback files are opened first and stay open and leased: their subsets wait for the characters a failed
+            // subset leaves undrawn. A file that a request uses as well is not opened again below.
+            using var fallbackFiles = new OpenFonts();
+            await OpenFallbackFilesAsync(acquisition, reads, fallbackFiles, cancellationToken).ConfigureAwait(false);
             if (withFallback)
             {
                 _dependencyObserver?.ObserveFallback(acquisition.Fallback);
             }
 
-            // Each file is read once, however many requests and Faces use it, and released as soon as it is read.
+            // Each file is opened once, however many requests and Faces use it, and released as soon as it is subset.
             var unembedded = new SortedSet<uint>();
             var keepKerning = AssScriptReader.ReadKerning(originalContent);
             var subsets = new List<Subset>();
             foreach (var file in units.GroupBy(unit => unit.Path, FontPathComparison.Comparer).OrderBy(file => file.Key, FontPathComparison.Comparer))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var fontData = fallbackFiles.TryGetValue(file.Key, out var fallbackData) ? fallbackData : await File.ReadAllBytesAsync(file.Key, cancellationToken).ConfigureAwait(false);
-                await acquisition.ReleaseAsync(file.Key).ConfigureAwait(false);
-                reads.Observe(file.Key, fontData);
+                if (fallbackFiles.Find(file.Key) is { } fallbackFont)
+                {
+                    SubsetFile(file, fallbackFont, keepKerning, subsets, unembedded);
+                    continue;
+                }
 
-                // The file's own bytes are what the dependencies record; a Mac font suitcase is subset from its sfnt resources.
-                SubsetFile(file, MacFontSuitcase.Standardize(fontData), keepKerning, subsets, unembedded);
+                using (var font = await OpenFontAsync(file.First().Face, reads, cancellationToken).ConfigureAwait(false))
+                {
+                    SubsetFile(file, font, keepKerning, subsets, unembedded);
+                    font.EnsureUnchanged();
+                }
+
+                await acquisition.ReleaseAsync(file.Key).ConfigureAwait(false);
             }
 
             var fontNameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -225,6 +234,7 @@ public class AssProcessor
             var (fallbackFamily, uncovered) = withFallback
                 ? AddFallbackFonts(acquisition.Fallback, fallbackFiles, unembedded, keepKerning, attachments)
                 : (null, 0);
+            fallbackFiles.EnsureUnchanged();
             var rewrittenContent = AssFontReferenceRewriter.Rewrite(originalContent, fontNameMap);
             return new SubsetArtifact(rewrittenContent, attachments)
             {
@@ -296,7 +306,7 @@ public class AssProcessor
             // primary lacks.
             foreach (var part in selection.Parts)
             {
-                units.Add(new SubsetUnit(units.Count, fontName, prefix, FontAcquisition.PathKey(part.Face.Path), part.Face.FaceIndex, descriptor.Weight, part.Face.Instance, part.Characters, FreeTypeTrickyFonts.Match(part.Face) is not null));
+                units.Add(new SubsetUnit(units.Count, fontName, prefix, FontAcquisition.PathKey(part.Face.Path), part.Face, descriptor.Weight, part.Characters, FreeTypeTrickyFonts.Match(part.Face) is not null));
             }
         }
 
@@ -309,35 +319,36 @@ public class AssProcessor
         => face.NameRecords.Where(record => record.NameId == 1).Select(record => record.Value).DefaultIfEmpty(face.FamilyName).Contains(family, StringComparer.OrdinalIgnoreCase);
 
     // Subsets every Face the units draw from one file, and collects the characters that could not be embedded.
-    private void SubsetFile(IGrouping<string, SubsetUnit> file, byte[] fontData, bool keepKerning, List<Subset> subsets, SortedSet<uint> unembedded)
+    private void SubsetFile(IGrouping<string, SubsetUnit> file, SubsetFontFile fontFile, bool keepKerning, List<Subset> subsets, SortedSet<uint> unembedded)
     {
         // Every request of a static Face, and the requests that pin a variable Face to the same instance, share
         // one subset of the union of their characters.
         var instances = new Dictionary<(int FaceIndex, int Weight), IReadOnlyList<KeyValuePair<uint, float>>>();
-        foreach (var group in file.GroupBy(unit => (unit.Prefix, unit.FaceIndex, Instance: string.Join(',', InstanceOf(unit).Select(location => string.Create(CultureInfo.InvariantCulture, $"{location.Key}={location.Value}"))), Style: StyleOf(unit))))
+        foreach (var group in file.GroupBy(unit => (unit.Prefix, unit.Face.FaceIndex, Instance: string.Join(',', InstanceOf(unit).Select(location => string.Create(CultureInfo.InvariantCulture, $"{location.Key}={location.Value}"))), Style: StyleOf(unit))))
         {
             var first = group.First();
+            var font = fontFile.Face(group.Key.FaceIndex);
             uint[] characters = [.. group.SelectMany(unit => unit.Characters).Distinct().Order()];
             if (_logger.IsEnabled(LogLevel.Debug))
             {
-                _logger.LogDebug("[AssSubsetter] Subsetting font '{FontName}' from {Path} (Face {FaceIndex}) ({Count} characters)...", first.FontName, file.Key, first.FaceIndex, characters.Length);
+                _logger.LogDebug("[AssSubsetter] Subsetting font '{FontName}' from {Path} (Face {FaceIndex}) ({Count} characters)...", first.FontName, file.Key, font.FaceIndex, characters.Length);
             }
 
             var options = new HarfBuzzSubsetOptions(InstanceOf(first), keepKerning)
             {
-                InstanceStyle = first.Instance is { } instance ? new HarfBuzzInstanceStyle(instance.Weight, instance.Width, instance.IsItalic) : null,
+                InstanceStyle = first.Face.Instance is { } instance ? new HarfBuzzInstanceStyle(instance.Weight, instance.Width, instance.IsItalic) : null,
 
                 // Where FreeType is installed it also knows the tricky fonts by their hinting tables' checksums.
-                KeepHinting = group.Any(unit => unit.Tricky) || FreeTypeNative.IsTricky(fontData, first.FaceIndex)
+                KeepHinting = group.Any(unit => unit.Tricky) || FreeTypeNative.IsTricky(font.Data.Span, font.FaceIndex)
             };
-            var subsetData = HarfBuzzSubsetNative.SubsetFont(fontData, (uint)first.FaceIndex, characters, options, _logger);
+            var subsetData = HarfBuzzSubsetNative.SubsetFont(font, characters, options, _logger);
             if (subsetData == null || subsetData.Length == 0)
             {
                 unembedded.UnionWith(characters);
                 continue;
             }
 
-            var rewrittenData = FontNameRewriter.RenameFontFamily(subsetData, first.Prefix, TypographicFamily(fontData, first.FaceIndex, first.Prefix));
+            var rewrittenData = FontNameRewriter.RenameFontFamily(subsetData, first.Prefix, TypographicFamily(font, first.Prefix));
             if (rewrittenData is null)
             {
                 unembedded.UnionWith(characters);
@@ -349,16 +360,17 @@ public class AssProcessor
         IReadOnlyList<KeyValuePair<uint, float>> InstanceOf(SubsetUnit unit)
         {
             // Lookup chose this instance by name or style, so every axis goes where the instance puts it.
-            if (unit.Instance is { } instance)
+            if (unit.Face.Instance is { } instance)
             {
                 return [.. instance.Coordinates.Select(location => new KeyValuePair<uint, float>(location.Tag, location.Value))];
             }
 
             // A Face published before its instances were recorded is pinned by the requested weight alone.
-            if (!instances.TryGetValue((unit.FaceIndex, unit.Weight), out var locations))
+            if (!instances.TryGetValue((unit.Face.FaceIndex, unit.Weight), out var locations))
             {
-                locations = HarfBuzzSubsetNative.ResolveAxisLocations(fontData, (uint)unit.FaceIndex, unit.Weight);
-                instances.Add((unit.FaceIndex, unit.Weight), locations);
+                var font = fontFile.Face(unit.Face.FaceIndex);
+                locations = HarfBuzzSubsetNative.ResolveAxisLocations(font.Data, (uint)font.FaceIndex, unit.Weight);
+                instances.Add((unit.Face.FaceIndex, unit.Weight), locations);
             }
 
             return locations;
@@ -366,25 +378,47 @@ public class AssProcessor
 
         // Instances that share coordinates draw the same outlines but can still declare different styles.
         static string StyleOf(SubsetUnit unit)
-            => unit.Instance is { } instance ? string.Create(CultureInfo.InvariantCulture, $"{instance.Weight}/{instance.Width}/{instance.IsItalic}") : string.Empty;
+            => unit.Face.Instance is { } instance ? string.Create(CultureInfo.InvariantCulture, $"{instance.Weight}/{instance.Width}/{instance.IsItalic}") : string.Empty;
     }
 
-    private static async Task<Dictionary<string, byte[]>> ReadFallbackFilesAsync(FontAcquisition acquisition, ReadRequests reads, CancellationToken cancellationToken)
+    private static async Task OpenFallbackFilesAsync(FontAcquisition acquisition, ReadRequests reads, OpenFonts files, CancellationToken cancellationToken)
     {
-        var files = new Dictionary<string, byte[]>(FontPathComparison.Comparer);
-        foreach (var path in acquisition.Fallback.Parts
-                     .Select(part => FontAcquisition.PathKey(part.Face.Path))
-                     .Distinct(FontPathComparison.Comparer)
-                     .Order(FontPathComparison.Comparer))
+        foreach (var face in acquisition.Fallback.Parts
+                     .Select(part => part.Face)
+                     .DistinctBy(face => FontAcquisition.PathKey(face.Path), FontPathComparison.Comparer)
+                     .OrderBy(face => FontAcquisition.PathKey(face.Path), FontPathComparison.Comparer))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var data = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
-            await acquisition.ReleaseAsync(path).ConfigureAwait(false);
-            reads.Observe(path, data);
-            files.Add(path, data);
+            files.Add(FontAcquisition.PathKey(face.Path), await OpenFontAsync(face, reads, cancellationToken).ConfigureAwait(false));
+        }
+    }
+
+    /// <summary>
+    ///     Opens a leased font file and reports its content. As in a scan, a file with the size and modification time it
+    ///     was published with has the published content, so only what the subsets need is read. Any other file is read
+    ///     and hashed whole: a new time alone does not make the published content wrong.
+    /// </summary>
+    private static async Task<SubsetFontFile> OpenFontAsync(RuntimeFontFace face, ReadRequests reads, CancellationToken cancellationToken)
+    {
+        var path = FontAcquisition.PathKey(face.Path);
+        var font = face.ContentHash.Length > 0 ? SubsetFontFile.Open(path, face.FileSize, face.FileModifiedUtc) : null;
+        if (font is not null)
+        {
+            try
+            {
+                reads.Observe(path, () => face.ContentHash);
+                return font;
+            }
+            catch
+            {
+                font.Dispose();
+                throw;
+            }
         }
 
-        return files;
+        var data = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+        reads.Observe(path, () => Convert.ToHexString(SHA256.HashData(data)));
+        return SubsetFontFile.FromBytes(data);
     }
 
     /// <summary>
@@ -393,7 +427,7 @@ public class AssProcessor
     /// <returns>The family name, or <see langword="null" /> when nothing was embedded, and how many characters stay blank.</returns>
     private (string? Family, int Uncovered) AddFallbackFonts(
         FontFallbackPlan plan,
-        Dictionary<string, byte[]> files,
+        OpenFonts files,
         SortedSet<uint> unembedded,
         bool keepKerning,
         List<SubsetFontAttachment> attachments)
@@ -425,13 +459,12 @@ public class AssProcessor
         for (var index = 0; index < plan.Parts.Count; index++)
         {
             var part = plan.Parts[index];
-            var fontData = MacFontSuitcase.Standardize(files[FontAcquisition.PathKey(part.Face.Path)]);
-            var faceIndex = (uint)part.Face.FaceIndex;
+            var font = files.Find(FontAcquisition.PathKey(part.Face.Path))!.Face(part.Face.FaceIndex);
 
             // A variable fallback Face is drawn at its regular instance, the weight libass asks for by default.
-            var options = new HarfBuzzSubsetOptions(HarfBuzzSubsetNative.ResolveAxisLocations(fontData, faceIndex, FontDescriptor.RegularWeight), keepKerning);
-            var subsetData = HarfBuzzSubsetNative.SubsetFont(fontData, faceIndex, assigned[index], options, _logger);
-            var rewrittenData = subsetData is { Length: > 0 } ? FontNameRewriter.RenameFontFamily(subsetData, family, TypographicFamily(fontData, part.Face.FaceIndex, family)) : null;
+            var options = new HarfBuzzSubsetOptions(HarfBuzzSubsetNative.ResolveAxisLocations(font.Data, (uint)font.FaceIndex, FontDescriptor.RegularWeight), keepKerning);
+            var subsetData = HarfBuzzSubsetNative.SubsetFont(font, assigned[index], options, _logger);
+            var rewrittenData = subsetData is { Length: > 0 } ? FontNameRewriter.RenameFontFamily(subsetData, family, TypographicFamily(font, family)) : null;
             if (rewrittenData is null)
             {
                 uncovered.UnionWith(assigned[index]);
@@ -440,7 +473,7 @@ public class AssProcessor
 
             if (_logger.IsEnabled(LogLevel.Debug))
             {
-                _logger.LogDebug("[AssSubsetter] Drawing {Count} characters no requested font covers with fallback '{Family}' from {Path} (Face {FaceIndex}).", assigned[index].Count, part.Face.FamilyName, part.Face.Path, faceIndex);
+                _logger.LogDebug("[AssSubsetter] Drawing {Count} characters no requested font covers with fallback '{Family}' from {Path} (Face {FaceIndex}).", assigned[index].Count, part.Face.FamilyName, part.Face.Path, font.FaceIndex);
             }
 
             (var extension, var mimeType) = FontNameRewriter.GetFileType(rewrittenData);
@@ -458,31 +491,56 @@ public class AssProcessor
     ///     through a legacy cmap were made for GDI, some assemble their strokes in those programs without being on
     ///     FreeType's list, and their subsets keep the programs; the typographic family borrows a name from the list.
     /// </summary>
-    /// <param name="fontData">The font file the subset comes from.</param>
-    /// <param name="faceIndex">The Face's index in the file.</param>
+    /// <param name="font">The Face the subset comes from.</param>
     /// <param name="family">The subset's new family.</param>
     /// <returns>The typographic family, or <see langword="null"/> to give it the new family.</returns>
-    private static string? TypographicFamily(byte[] fontData, int faceIndex, string family)
-        => FreeTypeTrickyFonts.Match(family) is null && LegacyCmap.MapsThroughLegacyCmap(fontData, faceIndex) ? family + "-" + FreeTypeTrickyFonts.BorrowedName : null;
+    private static string? TypographicFamily(SubsetFontFace font, string family)
+        => FreeTypeTrickyFonts.Match(family) is null && font.MapsThroughLegacyCmap ? family + "-" + FreeTypeTrickyFonts.BorrowedName : null;
 
     /// <summary>One Face a request draws characters from, under the new family name of the request's font.</summary>
-    private sealed record SubsetUnit(int Order, string FontName, string Prefix, string Path, int FaceIndex, int Weight, FontNamedInstance? Instance, IReadOnlyList<uint> Characters, bool Tricky);
+    private sealed record SubsetUnit(int Order, string FontName, string Prefix, string Path, RuntimeFontFace Face, int Weight, IReadOnlyList<uint> Characters, bool Tricky);
 
     /// <summary>The embedded copy of one Face, in the order of the requests that use it.</summary>
     private sealed record Subset(int Order, string FontName, string Prefix, byte[] Data);
 
+    /// <summary>The font files that stay open until the fallback is subset, by path.</summary>
+    private sealed class OpenFonts : IDisposable
+    {
+        private readonly Dictionary<string, SubsetFontFile> _files = new(FontPathComparison.Comparer);
+
+        public void Add(string path, SubsetFontFile file) => _files.Add(path, file);
+
+        public SubsetFontFile? Find(string path) => _files.GetValueOrDefault(path);
+
+        public void EnsureUnchanged()
+        {
+            foreach (var file in _files.Values)
+            {
+                file.EnsureUnchanged();
+            }
+        }
+
+        public void Dispose()
+        {
+            foreach (var file in _files.Values)
+            {
+                file.Dispose();
+            }
+        }
+    }
+
     /// <summary>
-    ///     Reports the files a conversion reads. A request is checked against the cache identity as soon as every file it
-    ///     uses has been read, before the work of subsetting them.
+    ///     Reports the files a conversion reads. A request is checked against the cache identity as soon as the content of
+    ///     every file it uses is known, before the work of subsetting them.
     /// </summary>
     private sealed class ReadRequests(IFontDependencyObserver? observer, FontRequest[] requests, FontAcquisition acquisition)
     {
         private readonly List<int> _pending = [.. Enumerable.Range(0, requests.Length)];
         private readonly HashSet<string> _paths = new(FontPathComparison.Comparer);
 
-        public void Observe(string path, byte[] data)
+        public void Observe(string path, Func<string> contentHash)
         {
-            observer?.ObserveFile(path, data);
+            observer?.ObserveFile(path, contentHash());
             _paths.Add(path);
             CheckComplete();
         }

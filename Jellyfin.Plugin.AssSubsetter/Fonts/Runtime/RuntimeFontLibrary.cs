@@ -65,7 +65,7 @@ public sealed class RuntimeFontLibrary : IDisposable, IFontDependencyObserver
             var selection = snapshot.Index.Resolve(request.Descriptor, _canSelect, request.Characters);
 
             // Production SQLite snapshots always project SHA-256. An incomplete
-            // custom snapshot must fail byte validation rather than read without a lease.
+            // custom snapshot must fail content validation rather than read without a lease.
             selections[request.CanonicalKey] = SubtitleFontDependencies.SelectionIdentity(selection, PublishedHash);
             resolved?.Add((request.Characters, selection));
         }
@@ -86,7 +86,7 @@ public sealed class RuntimeFontLibrary : IDisposable, IFontDependencyObserver
     }
 
     /// <inheritdoc />
-    void IFontDependencyObserver.ObserveFile(string path, byte[] bytes) => _dependencyValidation.Value?.ObserveFile(path, bytes);
+    void IFontDependencyObserver.ObserveFile(string path, string contentHash) => _dependencyValidation.Value?.ObserveFile(path, contentHash);
 
     /// <inheritdoc />
     void IFontDependencyObserver.ObserveRequest(FontRequest request, FontSelection? selection) => _dependencyValidation.Value?.ObserveRequest(request, selection);

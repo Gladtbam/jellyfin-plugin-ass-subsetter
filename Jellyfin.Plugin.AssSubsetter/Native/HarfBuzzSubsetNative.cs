@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Jellyfin.Plugin.AssSubsetter.Fonts.Domain;
@@ -108,9 +109,25 @@ public static partial class HarfBuzzSubsetNative
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static partial void HbSetDel(nint set, uint codepoint);
 
-    [LibraryImport(LibName, EntryPoint = "hb_subset_or_fail")]
+    [LibraryImport(LibName, EntryPoint = "hb_subset_plan_create_or_fail")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
-    private static partial nint HbSubsetOrFail(nint face, nint input);
+    private static partial nint HbSubsetPlanCreateOrFail(nint face, nint input);
+
+    [LibraryImport(LibName, EntryPoint = "hb_subset_plan_old_to_new_glyph_mapping")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static partial nint HbSubsetPlanOldToNewGlyphMapping(nint plan);
+
+    [LibraryImport(LibName, EntryPoint = "hb_subset_plan_execute_or_fail")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static partial nint HbSubsetPlanExecuteOrFail(nint plan);
+
+    [LibraryImport(LibName, EntryPoint = "hb_subset_plan_destroy")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static partial void HbSubsetPlanDestroy(nint plan);
+
+    [LibraryImport(LibName, EntryPoint = "hb_map_next")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static partial int HbMapNext(nint map, ref int index, out uint key, out uint value);
 
     [LibraryImport(LibName, EntryPoint = "hb_face_reference_blob")]
     [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -173,13 +190,40 @@ public static partial class HarfBuzzSubsetNative
             }
         }
 
-        var pin = GCHandle.Alloc(fontData, GCHandleType.Pinned);
+        return SubsetFont(fontData, faceIndex, unicodeCodepoints, options, null, logger);
+    }
+
+    /// <summary>
+    ///     Subsets a Face for libass whose glyph outlines are read as they turn out to be needed. The result is the same,
+    ///     byte for byte, as from the whole file.
+    /// </summary>
+    /// <param name="font">The Face.</param>
+    /// <param name="unicodeCodepoints">A collection of Unicode codepoints to retain.</param>
+    /// <param name="options">Instance and legacy-table choices for this subset.</param>
+    /// <param name="logger">The logger for warnings/errors.</param>
+    /// <returns>The subsetted binary font data, or null if this font cannot be subset.</returns>
+    /// <exception cref="System.IO.IOException">The font file cannot be read.</exception>
+    /// <exception cref="DllNotFoundException">HarfBuzz is not installed for this platform.</exception>
+    /// <exception cref="EntryPointNotFoundException">The HarfBuzz that loaded has no subsetter.</exception>
+    internal static byte[]? SubsetFont(SubsetFontFace font, IEnumerable<uint> unicodeCodepoints, HarfBuzzSubsetOptions options, ILogger logger)
+    {
+        ArgumentNullException.ThrowIfNull(font);
+        ArgumentNullException.ThrowIfNull(unicodeCodepoints);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(logger);
+        return SubsetFont(font.Data, (uint)font.FaceIndex, unicodeCodepoints, font.MapsThroughLegacyCmap ? options with { KeepHinting = true } : options, font.ReadGlyphs, logger);
+    }
+
+    private static unsafe byte[]? SubsetFont(
+        ReadOnlyMemory<byte> fontData, uint faceIndex, IEnumerable<uint> unicodeCodepoints, HarfBuzzSubsetOptions options, Func<IReadOnlyCollection<uint>, bool>? readGlyphs, ILogger logger)
+    {
+        using var pin = fontData.Pin();
         var blob = nint.Zero;
         var face = nint.Zero;
         try
         {
-            // 1 = HB_MEMORY_MODE_READONLY: HarfBuzz reads the pinned managed array directly.
-            blob = HbBlobCreate(pin.AddrOfPinnedObject(), (uint)fontData.Length, 1, nint.Zero, nint.Zero);
+            // 1 = HB_MEMORY_MODE_READONLY: HarfBuzz reads the pinned memory directly.
+            blob = HbBlobCreate((nint)pin.Pointer, (uint)fontData.Length, 1, nint.Zero, nint.Zero);
             if (blob == nint.Zero)
             {
                 logger.LogError("[AssSubsetter] hb_blob_create failed.");
@@ -195,7 +239,7 @@ public static partial class HarfBuzzSubsetNative
 
             uint[] codepoints = [.. unicodeCodepoints];
             var plan = Plan(face, codepoints, options);
-            var result = Subset(face, codepoints, plan, logger);
+            var result = Subset(face, codepoints, plan, readGlyphs, logger);
             if (result is not null && plan.AxisLocations.Count > 0 && options.InstanceStyle is { } style)
             {
                 ApplyInstanceStyle(result, style);
@@ -205,15 +249,15 @@ public static partial class HarfBuzzSubsetNative
             {
                 // A location HarfBuzz cannot instance still subsets as the default instance, which libass would draw anyway.
                 logger.LogWarning("[AssSubsetter] Instancing a variable font failed; embedding its default instance.");
-                result = Subset(face, codepoints, plan with { AxisLocations = [] }, logger);
+                result = Subset(face, codepoints, plan with { AxisLocations = [] }, readGlyphs, logger);
             }
 
             return result;
         }
-        catch (Exception ex) when (ex is not (DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or OutOfMemoryException))
+        catch (Exception ex) when (ex is not (DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or OutOfMemoryException or IOException or UnauthorizedAccessException))
         {
-            // Something is wrong with this font. Without a working HarfBuzz, or without memory, every font would come out
-            // missing, and the caller must not keep that output as if the fonts were at fault.
+            // Something is wrong with this font. Without a working HarfBuzz, without memory or when the file cannot be
+            // read, the font would come out missing, and the caller must not keep that output as if the font were at fault.
             logger.LogError(ex, "[AssSubsetter] Exception occurred during font subsetting via HarfBuzzSharp.");
             return null;
         }
@@ -228,8 +272,6 @@ public static partial class HarfBuzzSubsetNative
             {
                 HbBlobDestroy(blob);
             }
-
-            pin.Free();
         }
     }
 
@@ -242,15 +284,14 @@ public static partial class HarfBuzzSubsetNative
     /// <param name="faceIndex">The index of the face within a TTC, or 0 for TTF/OTF.</param>
     /// <param name="requestedWeight">The weight the subtitle asks for.</param>
     /// <returns>A location for every axis, or an empty list when the face is not a weight-variable TrueType font.</returns>
-    internal static IReadOnlyList<KeyValuePair<uint, float>> ResolveAxisLocations(byte[] fontData, uint faceIndex, int requestedWeight)
+    internal static unsafe IReadOnlyList<KeyValuePair<uint, float>> ResolveAxisLocations(ReadOnlyMemory<byte> fontData, uint faceIndex, int requestedWeight)
     {
-        ArgumentNullException.ThrowIfNull(fontData);
-        var pin = GCHandle.Alloc(fontData, GCHandleType.Pinned);
+        using var pin = fontData.Pin();
         var blob = nint.Zero;
         var face = nint.Zero;
         try
         {
-            blob = HbBlobCreate(pin.AddrOfPinnedObject(), (uint)fontData.Length, 1, nint.Zero, nint.Zero);
+            blob = HbBlobCreate((nint)pin.Pointer, (uint)fontData.Length, 1, nint.Zero, nint.Zero);
             face = blob == nint.Zero ? nint.Zero : HbFaceCreate(blob, faceIndex);
             if (face == nint.Zero || ReadTable(face, _cff2Tag, static cff2 => cff2.Length > 0))
             {
@@ -270,8 +311,6 @@ public static partial class HarfBuzzSubsetNative
             {
                 HbBlobDestroy(blob);
             }
-
-            pin.Free();
         }
     }
 
@@ -441,7 +480,7 @@ public static partial class HarfBuzzSubsetNative
         return new SubsetPlan(symbol, kerning, locations, options.KeepHinting);
     }
 
-    private static byte[]? Subset(nint face, uint[] codepoints, SubsetPlan plan, ILogger logger)
+    private static byte[]? Subset(nint face, uint[] codepoints, SubsetPlan plan, Func<IReadOnlyCollection<uint>, bool>? readGlyphs, ILogger logger)
     {
         var input = HbSubsetInputCreateOrFail();
         if (input == nint.Zero)
@@ -522,10 +561,10 @@ public static partial class HarfBuzzSubsetNative
                 }
             }
 
-            subsetFace = HbSubsetOrFail(face, input);
+            subsetFace = Subset(face, input, readGlyphs);
             if (subsetFace == nint.Zero)
             {
-                logger.LogWarning("[AssSubsetter] hb_subset_or_fail failed. The font might be unsupported or empty.");
+                logger.LogWarning("[AssSubsetter] HarfBuzz could not subset the font. It might be unsupported or empty.");
                 return null;
             }
 
@@ -561,6 +600,50 @@ public static partial class HarfBuzzSubsetNative
 
             HbSubsetInputDestroy(input);
         }
+    }
+
+    /// <summary>Does what hb_subset_or_fail does, and reads the outlines of the glyphs it keeps first.</summary>
+    /// <param name="face">The face to subset.</param>
+    /// <param name="input">What to keep.</param>
+    /// <param name="readGlyphs">Reads outlines, and returns whether any was not in memory yet; null when all are.</param>
+    /// <returns>The subset, or zero when the face cannot be subset.</returns>
+    private static nint Subset(nint face, nint input, Func<IReadOnlyCollection<uint>, bool>? readGlyphs)
+    {
+        while (true)
+        {
+            var plan = HbSubsetPlanCreateOrFail(face, input);
+            if (plan == nint.Zero)
+            {
+                return nint.Zero;
+            }
+
+            try
+            {
+                // An outline can be made of other glyphs, which the plan includes once it can read that outline. So a plan
+                // is carried out only when all of its outlines were in memory before it was made.
+                if (readGlyphs is null || !readGlyphs(PlannedGlyphs(plan)))
+                {
+                    return HbSubsetPlanExecuteOrFail(plan);
+                }
+            }
+            finally
+            {
+                HbSubsetPlanDestroy(plan);
+            }
+        }
+    }
+
+    private static List<uint> PlannedGlyphs(nint plan)
+    {
+        // The map belongs to the plan.
+        var map = HbSubsetPlanOldToNewGlyphMapping(plan);
+        var glyphs = new List<uint>();
+        for (var index = -1; HbMapNext(map, ref index, out var glyph, out _) != 0;)
+        {
+            glyphs.Add(glyph);
+        }
+
+        return glyphs;
     }
 
     /// <summary>Reads one table of the face in place; an absent table reads as empty.</summary>
