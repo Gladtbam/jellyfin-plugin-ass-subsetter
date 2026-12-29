@@ -1012,8 +1012,9 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
         Directory.CreateDirectory(root);
         try
         {
-            // Glyph 2 is a triangle; the fixture's other glyphs have no outline.
-            byte[] triangle = [0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 0, 0, 1, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+            // Glyph 2 is a triangle; the fixture's other glyphs have no outline. The points run clockwise, as TrueType
+            // fills them: (0, 0), (256, 256), (256, 0).
+            byte[] triangle = [0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 0, 0, 1, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0xFF, 0, 0, 0, 0];
             var data = GeneratedAnalysisFont.Create(CmapTables.Format4(((3, 1), [(0x20, 0x22, 1)])), tables =>
             {
                 tables["glyf"] = triangle;
@@ -1021,6 +1022,15 @@ public sealed class PhysicalFontAnalysisEvidenceSourceTests
                 {
                     BinaryPrimitives.WriteInt32BigEndian(tables["loca"].AsSpan(glyph * 4), glyph > 2 ? triangle.Length : 0);
                 }
+
+                // The fixture declares limits for glyphs without outlines. DirectWrite, which Skia draws with on Windows,
+                // does not have to draw a glyph beyond them, while FreeType and CoreText ignore them.
+                BinaryPrimitives.WriteUInt16BigEndian(tables["maxp"].AsSpan(6), 3); // maxPoints
+                BinaryPrimitives.WriteUInt16BigEndian(tables["maxp"].AsSpan(8), 1); // maxContours
+                BinaryPrimitives.WriteUInt16BigEndian(tables["maxp"].AsSpan(14), 2); // maxZones
+                BinaryPrimitives.WriteInt16BigEndian(tables["head"].AsSpan(40), 256); // xMax
+                BinaryPrimitives.WriteInt16BigEndian(tables["head"].AsSpan(42), 256); // yMax
+                BinaryPrimitives.WriteInt16BigEndian(tables["hhea"].AsSpan(4), 256); // ascender
             });
             var file = await WriteDataAsync(root, "left.ttf", data);
             var repository = new InMemoryFontRepository();

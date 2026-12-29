@@ -1735,7 +1735,7 @@ test('every diagnostic the page translates by its exact text is still worded tha
     const folders = ['Analysis/', 'Inventory/'].map(folder => new URL('../../Jellyfin.Plugin.AssSubsetter/Fonts/' + folder, import.meta.url));
     const files = (await Promise.all(folders.map(async folder => (await readdir(folder)).filter(name => name.endsWith('.cs')).map(name => new URL(name, folder))))).flat();
     const server = (await Promise.all(files.map(file => readFile(file, 'utf8')))).join('\n');
-    const table = source.match(/return \(\{\n([\s\S]*?)\}\)\[value\] \|\| value;/)[1];
+    const table = source.match(/return \(\{\r?\n([\s\S]*?)\}\)\[value\] \|\| value;/)[1];
     const messages = [...table.matchAll(/^\s+'([^']+)': '/gm)].map(match => match[1]);
     assert.ok(messages.length > 5, 'the page still translates diagnostics by text');
     // The range check builds its message around the field it names.
