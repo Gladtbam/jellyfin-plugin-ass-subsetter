@@ -180,6 +180,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<AssToSupConverter>();
         serviceCollection.AddSingleton<MksMuxer>();
         serviceCollection.AddSingleton<SubtitleStreamResolver>();
+        serviceCollection.AddSingleton<MissingFontReportService>();
         serviceCollection.AddSingleton(provider => new SubtitleCacheService(
             provider.GetRequiredService<Func<PluginConfiguration>>(),
             provider.GetRequiredService<AssProcessor>(),

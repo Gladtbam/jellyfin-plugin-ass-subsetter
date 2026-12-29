@@ -43,7 +43,8 @@ internal static class AssScriptReader
         EventField.Other, EventField.Other, EventField.Effect, EventField.Text
     ];
 
-    private enum Section
+    /// <summary>The sections of a script that libass reads.</summary>
+    internal enum Section
     {
         None,
         Info,
@@ -264,7 +265,11 @@ internal static class AssScriptReader
         return Ascii.EqualsIgnoreCase(name, "Effect") ? EventField.Effect : EventField.Other;
     }
 
-    private static bool ReadSectionHeader(ReadOnlySpan<char> line, ref Section section)
+    /// <summary>Moves to the section a line opens.</summary>
+    /// <param name="line">The line.</param>
+    /// <param name="section">The current section, replaced when the line is a section header.</param>
+    /// <returns>Whether the line is a section header.</returns>
+    internal static bool ReadSectionHeader(ReadOnlySpan<char> line, ref Section section)
     {
         // libass compares these as case-insensitive prefixes and leaves any other bracketed line in the current section.
         if (line.IsEmpty || line[0] != '[')
@@ -301,7 +306,12 @@ internal static class AssScriptReader
 
     /// <summary>Finds the next line as libass's process_text does: CR and LF each end a line, empty lines and
     /// line-leading byte order marks are skipped, and a NUL ends the script.</summary>
-    private static bool NextLine(ReadOnlySpan<char> text, ref int position, out int start, out int end)
+    /// <param name="text">The whole decoded script.</param>
+    /// <param name="position">Where to continue, moved past the line.</param>
+    /// <param name="start">Receives where the line starts.</param>
+    /// <param name="end">Receives where the line ends, without its line break.</param>
+    /// <returns>Whether there was another line.</returns>
+    internal static bool NextLine(ReadOnlySpan<char> text, ref int position, out int start, out int end)
     {
         var p = position;
         while (p < text.Length && text[p] is '\r' or '\n' or '﻿')

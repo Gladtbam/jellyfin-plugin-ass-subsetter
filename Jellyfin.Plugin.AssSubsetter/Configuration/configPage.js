@@ -52,6 +52,26 @@ var i18nStrings = {
         generalSettingsTab: '常规设置',
         fontManagementTab: '字体管理',
         fontOverviewTab: '概览',
+        fontMissingTab: '缺失字体',
+        missingIntro: '列出字体库里找不到的字体，以及找到了但缺字的字体；展开字体可看到受影响的字幕。范围是媒体库中全部外挂 ASS 字幕，不含视频内封的字幕。',
+        checkMissingFonts: '查找缺失字体',
+        missingNever: '还没有检查过。结果保留到 Jellyfin 重启为止。',
+        missingRunning: '正在检查：{0} / {1} 个视频',
+        missingStarting: '正在列出视频…',
+        missingFailed: '上次检查失败，详见 Jellyfin 日志。',
+        missingStale: '检查之后字体库或字幕处理模式有变化，请重新检查。',
+        missingSummary: '{0} 检查了 {1} 个字幕，{2} 个视频缺少字体或字。',
+        missingNone: '{0} 检查了 {1} 个字幕，没有缺少的字体。',
+        missingUnreadable: '{0} 个字幕无法读取，详见 Jellyfin 日志。',
+        missingNotFound: '找不到字体',
+        missingLacksCharacters: '缺 {0} 个字',
+        missingUsedCharacters: '用到 {0} 个字',
+        missingVideoCount: '影响 {0} 个视频',
+        missingMatchedFont: '匹配到的字体',
+        missingCharacters: '缺少的字',
+        missingMoreCharacters: '另有 {0} 个字未列出',
+        missingVideos: '受影响的字幕',
+        missingMoreVideos: '显示更多（还有 {0} 个视频）',
         fontAnalysisTab: '分析报告',
         fontQuarantineTab: '隔离区',
         fontRenameTab: '文件名重命名',
@@ -161,7 +181,8 @@ var i18nStrings = {
         serverErrors: {
             'analysis-stale': '所选分析已过期或不是最新分析，请刷新报告或重新分析后再操作。',
             'quarantine-already-active': '部分所选字体已经隔离或正在等待隔离，请刷新报告后重新选择。',
-            'invalid-analysis-batch': '分析批次编号无效。'
+            'invalid-analysis-batch': '分析批次编号无效。',
+            'font-library-empty': '字体库是空的。请先在“概览”中点“分析字体”。'
         },
         selectRequired: '请先选择至少一个项目。',
         operationStatus: '操作请求 #{0}：{1}',
@@ -354,6 +375,26 @@ var i18nStrings = {
         generalSettingsTab: 'General Settings',
         fontManagementTab: 'Font Management',
         fontOverviewTab: 'Overview',
+        fontMissingTab: 'Missing Fonts',
+        missingIntro: 'Lists fonts the font library does not have, and fonts it has that lack characters. Open a font to see the subtitles it affects. Covers every external ASS subtitle in the media library, but not subtitles inside video files.',
+        checkMissingFonts: 'Find Missing Fonts',
+        missingNever: 'Not checked yet. Results are kept until Jellyfin restarts.',
+        missingRunning: 'Checking: {0} of {1} videos',
+        missingStarting: 'Listing videos…',
+        missingFailed: 'The last check failed. See the Jellyfin log.',
+        missingStale: 'The font library or the subtitle mode changed after this check. Check again.',
+        missingSummary: '{0}: subtitles checked: {1}. Videos that lack fonts or characters: {2}.',
+        missingNone: '{0}: subtitles checked: {1}. No fonts are missing.',
+        missingUnreadable: 'Subtitles that could not be read: {0}. See the Jellyfin log.',
+        missingNotFound: 'Font not found',
+        missingLacksCharacters: 'Missing characters: {0}',
+        missingUsedCharacters: 'Characters used: {0}',
+        missingVideoCount: 'Affected videos: {0}',
+        missingMatchedFont: 'Matched font',
+        missingCharacters: 'Missing characters',
+        missingMoreCharacters: 'Not listed: {0} more',
+        missingVideos: 'Affected subtitles',
+        missingMoreVideos: 'Show more (videos left: {0})',
         fontAnalysisTab: 'Analysis Reports',
         fontQuarantineTab: 'Quarantine',
         fontRenameTab: 'Filename Renaming',
@@ -463,7 +504,8 @@ var i18nStrings = {
         serverErrors: {
             'analysis-stale': 'The selected analysis is stale or no longer the latest. Refresh the report or run a new analysis first.',
             'quarantine-already-active': 'Some selected fonts are already quarantined or waiting for quarantine. Refresh the report and select again.',
-            'invalid-analysis-batch': 'The analysis batch number is invalid.'
+            'invalid-analysis-batch': 'The analysis batch number is invalid.',
+            'font-library-empty': 'The font library is empty. Run Analyze Fonts under Overview first.'
         },
         selectRequired: 'Select at least one item first.',
         operationStatus: 'Operation request #{0}: {1}',
@@ -904,6 +946,11 @@ function createFontManagementPage(view) {
         renameCanRefresh: true,
         renameRefreshKey: null,
         renameRefreshInFlight: false,
+        missingPage: 1,
+        missingTotal: 0,
+        missingLoadId: 0,
+        missingPollTimer: null,
+        missingPollFailures: 0,
         pageHidden: false,
         namingDefault: null,
         namingFields: []
@@ -1507,7 +1554,8 @@ function createFontManagementPage(view) {
     var fontPagers = {
         report: { prefix: 'Report', page: 'reportPage', total: 'reportTotal' },
         quarantine: { prefix: 'Quarantine', page: 'quarantinePage', total: 'quarantineTotal' },
-        renameItems: { prefix: 'RenameItems', page: 'renameItemPage', total: 'renameItemTotal' }
+        renameItems: { prefix: 'RenameItems', page: 'renameItemPage', total: 'renameItemTotal' },
+        missing: { prefix: 'Missing', page: 'missingPage', total: 'missingTotal' }
     };
 
     function hasNextPage(pager) {
@@ -2665,8 +2713,172 @@ function createFontManagementPage(view) {
         }
     }
 
+    function isMissingViewVisible() {
+        return !fontManagementState.pageHidden && fontManagementState.activeView === 'missing'
+            && query('#FontManagementPanel').hidden !== true;
+    }
+
+    function stopMissingPolling() {
+        if (fontManagementState.missingPollTimer !== null) window.clearTimeout(fontManagementState.missingPollTimer);
+        fontManagementState.missingPollTimer = null;
+    }
+
+    // Follows a running check while its view is shown; like an operation that is followed, failed reads slow it down.
+    function scheduleMissingPoll() {
+        stopMissingPolling();
+        if (!isMissingViewVisible()) return;
+        fontManagementState.missingPollTimer = window.setTimeout(function () {
+            fontManagementState.missingPollTimer = null;
+            if (isMissingViewVisible()) return readMissingFonts(true);
+        }, Math.min(firstOperationPollDelay * Math.pow(2, fontManagementState.missingPollFailures), longestOperationPollDelay));
+    }
+
+    function missingFontsStateText(report) {
+        var strings = currentStrings();
+        if (report.isRunning) {
+            return report.totalVideoCount
+                ? formatText(strings.missingRunning, formatNumber(report.checkedVideoCount), formatNumber(report.totalVideoCount))
+                : strings.missingStarting;
+        }
+        var parts = [];
+        if (report.hasFailed) parts.push(strings.missingFailed);
+        if (report.generatedUtc) {
+            parts.push(formatText(report.fonts.totalCount ? strings.missingSummary : strings.missingNone,
+                formatDate(report.generatedUtc), formatNumber(report.subtitleCount), formatNumber(report.affectedVideoCount)));
+            if (report.unreadableSubtitleCount) parts.push(formatText(strings.missingUnreadable, formatNumber(report.unreadableSubtitleCount)));
+            if (report.isStale) parts.push(strings.missingStale);
+        } else if (!report.hasFailed) {
+            parts.push(strings.missingNever);
+        }
+        // Chinese sentences follow each other without a space.
+        return parts.join(fontManagementState.locale === 'zh' ? '' : ' ');
+    }
+
+    function appendMissingCharacters(parent, font) {
+        var strings = currentStrings();
+        var block = appendElement(parent, 'div', 'fontPathBlock fontMissingBlock');
+        appendElement(block, 'span', 'fontPathLabel', strings.missingCharacters);
+        var list = appendElement(block, 'div', 'fontMissingCharacters');
+        (font.characters || []).forEach(function (character) {
+            var item = appendElement(list, 'span', 'fontMissingCharacter');
+            appendElement(item, 'span', 'fontMissingGlyph', String.fromCodePoint(character));
+            appendElement(item, 'span', 'fontMissingCode', 'U+' + character.toString(16).toUpperCase().padStart(4, '0'));
+        });
+        var more = font.characterCount - (font.characters || []).length;
+        if (more > 0) appendElement(block, 'span', 'fontPathFull', formatText(strings.missingMoreCharacters, formatNumber(more)));
+    }
+
+    // Adds one page of the affected videos, and a button for the next page while there is one.
+    function loadMissingFontVideos(target, font, page) {
+        var status = appendElement(target, 'p', 'fontCardMeta', currentStrings().loadingState);
+        return getFontJson('missing-fonts/videos', { fontName: font.fontName, isFound: font.isFound, page: page, pageSize: maximumFontPageSize }).then(function (result) {
+            target.removeChild(status);
+            (result.items || []).forEach(function (video) {
+                var row = appendElement(target, 'div', 'fontMissingVideo');
+                var link = appendElement(row, 'a', 'fontMissingVideoName', video.name || currentStrings().notAvailable);
+                link.href = '#/details?id=' + encodeURIComponent(video.id);
+                appendElement(row, 'span', 'fontPathFull', (video.subtitles || []).join(' · '));
+            });
+            var left = result.totalCount - result.page * result.pageSize;
+            if (left <= 0) return;
+            var more = appendElement(target, 'button', 'raised emby-button', formatText(currentStrings().missingMoreVideos, formatNumber(left)));
+            more.type = 'button';
+            more.addEventListener('click', function () {
+                target.removeChild(more);
+                return loadMissingFontVideos(target, font, page + 1);
+            });
+        }).catch(function (error) {
+            setElementText(status, isAbortError(error) ? '' : formatText(currentStrings().errorState, errorMessage(error)));
+        });
+    }
+
+    function renderMissingFonts(fonts) {
+        var strings = currentStrings();
+        var rows = query('#FontMissingRows');
+        clearElement(rows);
+        fonts.forEach(function (font) {
+            var card = appendElement(rows, 'article', 'fontReportCard');
+            var header = appendElement(card, 'div', 'fontCardHeader');
+            appendElement(header, 'h3', 'fontCardTitle', font.fontName);
+            appendBadge(header, font.isFound ? formatText(strings.missingLacksCharacters, formatNumber(font.characterCount)) : strings.missingNotFound, true);
+            var meta = [formatText(strings.missingVideoCount, formatNumber(font.videoCount))];
+            if (!font.isFound) meta.push(formatText(strings.missingUsedCharacters, formatNumber(font.characterCount)));
+            appendElement(header, 'span', 'fontCardMeta', meta.join(' · '));
+            if (font.isFound) {
+                var grid = appendElement(card, 'div', 'fontPathGrid');
+                (font.matchedPaths || []).forEach(function (path) { appendPath(grid, strings.missingMatchedFont, path); });
+                appendMissingCharacters(grid, font);
+            }
+            var details = appendDisclosure(card, strings.missingVideos, 'fontDisclosure');
+            var content = appendElement(details, 'div', 'fontDetailContent');
+            onFirstOpen(details, function () { return loadMissingFontVideos(content, font, 1); });
+        });
+    }
+
+    function loadMissingFonts() {
+        return readMissingFonts(false);
+    }
+
+    // A poll changes only the progress until the check ends, so an opened list of videos stays open meanwhile.
+    function readMissingFonts(poll) {
+        stopMissingPolling();
+        var loadId = ++fontManagementState.missingLoadId;
+        if (!poll) {
+            fontManagementState.missingPollFailures = 0;
+            setViewState('#FontMissingState', 'loading', currentStrings().loadingState);
+        }
+        return getFontJson('missing-fonts', { page: fontManagementState.missingPage, pageSize: fontPageSize() }).then(function (report) {
+            if (loadId !== fontManagementState.missingLoadId) return;
+            fontManagementState.missingPollFailures = 0;
+            // A new report can be shorter than the page being shown; show its last page instead.
+            var lastPage = pageCount(report.fonts.totalCount);
+            if (fontManagementState.missingPage > lastPage) {
+                fontManagementState.missingPage = lastPage;
+                return readMissingFonts(poll);
+            }
+            showMissingFonts(report, poll);
+        }).catch(function (error) {
+            if (loadId !== fontManagementState.missingLoadId || isAbortError(error)) return;
+            if (poll && ++fontManagementState.missingPollFailures < operationPollFailureLimit) {
+                scheduleMissingPoll();
+                return;
+            }
+            query('#CheckMissingFontsButton').disabled = false;
+            setViewState('#FontMissingState', 'error', formatText(currentStrings().errorState, errorMessage(error)));
+        });
+    }
+
+    function showMissingFonts(report, keepRows) {
+        query('#CheckMissingFontsButton').disabled = report.isRunning;
+        setViewState('#FontMissingState', report.isRunning ? 'loading' : 'ready', missingFontsStateText(report));
+        if (!keepRows || !report.isRunning) {
+            fontManagementState.missingTotal = report.fonts.totalCount;
+            query('#MissingPageControls').hidden = report.fonts.totalCount === 0;
+            renderMissingFonts(report.fonts.items || []);
+            renderPager(fontPagers.missing);
+        }
+        if (report.isRunning) scheduleMissingPoll();
+    }
+
+    function checkMissingFonts() {
+        var loadId = ++fontManagementState.missingLoadId;
+        stopMissingPolling();
+        query('#CheckMissingFontsButton').disabled = true;
+        return postFontJson('missing-fonts/check', {}).then(function (report) {
+            if (loadId !== fontManagementState.missingLoadId) return;
+            fontManagementState.missingPollFailures = 0;
+            setViewState('#FontMissingState', 'loading', missingFontsStateText(report));
+            scheduleMissingPoll();
+        }).catch(function (error) {
+            if (loadId !== fontManagementState.missingLoadId) return;
+            query('#CheckMissingFontsButton').disabled = false;
+            setViewState('#FontMissingState', 'error', formatText(currentStrings().errorState, errorMessage(error)));
+        });
+    }
+
     function loadActiveFontView() {
         switch (fontManagementState.activeView) {
+            case 'missing': return loadMissingFonts();
             case 'analysis': return loadFontAnalysis();
             case 'quarantine': return loadFontQuarantine();
             case 'rename': return loadFontRename();
@@ -2676,6 +2888,7 @@ function createFontManagementPage(view) {
 
     function showFontView(viewName) {
         if (viewName !== 'rename') cancelRenamePageRead();
+        if (viewName !== 'missing') stopMissingPolling();
         fontManagementState.activeView = viewName;
         queryAll('[data-font-view]').forEach(function (view) {
             view.hidden = view.getAttribute('data-font-view') !== viewName;
@@ -2688,7 +2901,10 @@ function createFontManagementPage(view) {
 
     function showMainTab(tabName) {
         var settings = tabName === 'settings';
-        if (settings) cancelRenamePageRead();
+        if (settings) {
+            cancelRenamePageRead();
+            stopMissingPolling();
+        }
         query('#GeneralSettingsPanel').hidden = !settings;
         query('#FontManagementPanel').hidden = settings;
         setTabSelected(query('#GeneralSettingsTab'), settings);
@@ -2784,6 +3000,7 @@ function createFontManagementPage(view) {
     bindPager(fontPagers.report, loadAnalysisReports);
     bindPager(fontPagers.quarantine, loadFontQuarantine);
     bindPager(fontPagers.renameItems, loadFontRename);
+    bindPager(fontPagers.missing, loadMissingFonts);
 
     query('#RefreshQuarantineButton').addEventListener('click', loadFontQuarantine);
 
@@ -2939,6 +3156,8 @@ function createFontManagementPage(view) {
         }).catch(function (error) { setElementText('#FontNamingValidation', errorMessage(error)); });
     });
 
+    query('#CheckMissingFontsButton').addEventListener('click', checkMissingFonts);
+
     query('#RebuildDerivedDataButton').addEventListener('click', function () {
         if (!window.confirm(currentStrings().confirmRebuild)) return;
         return queueOperation('operations/rebuild-derived-data', {}).then(reloadAfterAnalysis);
@@ -2954,6 +3173,7 @@ function createFontManagementPage(view) {
         pageReads = new AbortController();
         pauseOperationPolls();
         cancelRenamePageRead();
+        stopMissingPolling();
     }
 
     function destroyPage() {
@@ -3075,6 +3295,7 @@ function createFontManagementPage(view) {
         loadFontOverview: loadFontOverview,
         loadFontQuarantine: loadFontQuarantine,
         loadFontRename: loadFontRename,
+        loadMissingFonts: loadMissingFonts,
         loadGroupDetail: loadGroupDetail,
         queueRenameCandidateRefresh: queueRenameCandidateRefresh,
         renderNamingEvidence: renderNamingEvidence,

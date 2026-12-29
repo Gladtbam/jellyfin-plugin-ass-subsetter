@@ -1742,3 +1742,115 @@ test('every diagnostic the page translates by its exact text is still worded tha
     const composed = message => /^The (.+) range lies outside its OpenType table\.$/.exec(message)?.[1];
     assert.deepEqual(messages.filter(message => !server.includes('"' + (composed(message) ?? message) + '"')), []);
 });
+
+function missingReport(overrides = {}) {
+    return {
+        isRunning: false, checkedVideoCount: 0, totalVideoCount: 0, hasFailed: false, generatedUtc: '2026-12-01T00:00:00Z', isStale: false,
+        subtitleCount: 12, unreadableSubtitleCount: 0, affectedVideoCount: 3, fonts: { items: [], page: 1, pageSize: 50, totalCount: 0 }, ...overrides
+    };
+}
+
+test('missing fonts list what was not found and which characters a font lacks, as text', async () => {
+    const hostile = '<img src=x onerror=alert(1)>';
+    const p = page({
+        'missing-fonts': missingReport({ unreadableSubtitleCount: 1, fonts: { page: 1, pageSize: 50, totalCount: 2, items: [
+            { fontName: hostile, isFound: false, characters: [120], characterCount: 1, matchedPaths: [], videoCount: 3 },
+            { fontName: 'Song', isFound: true, characters: [0x4E00, 0x20BB7], characterCount: 9, matchedPaths: ['/fonts/Song.ttf'], videoCount: 1 }
+        ] } }),
+        'missing-fonts/videos': query => query.page === 1
+            ? { items: [{ id: 'abc', name: hostile, subtitles: ['one.zh.ass', 'one.en.ass'] }], page: 1, pageSize: 200, totalCount: 201 }
+            : { items: [{ id: 'def', name: 'Last', subtitles: ['last.ass'] }], page: 2, pageSize: 200, totalCount: 201 }
+    });
+
+    await p.context.loadMissingFonts();
+
+    const state = p.document.querySelector('#FontMissingState');
+    assert.match(state.textContent, /subtitles checked: 12\. Videos that lack fonts or characters: 3/);
+    assert.match(state.textContent, /could not be read: 1/);
+    assert.doesNotMatch(state.textContent, /Check again/);
+    const [absent, song] = p.document.querySelector('#FontMissingRows').children;
+    assert.ok(allText(absent).includes(hostile));
+    assert.match(allText(absent), /Font not found.*Affected videos: 3/);
+    assert.doesNotMatch(allText(absent), /Missing characters|U\+0078|undefined/);
+    assert.match(allText(song), /Missing characters: 9.*\/fonts\/Song\.ttf/);
+    assert.match(allText(song), /一 U\+4E00.*𠮷 U\+20BB7.*Not listed: 7 more/);
+
+    const details = descendants(absent).find(element => element.tagName === 'details');
+    details.open = true;
+    await details.fire('toggle');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual({ ...p.queries.at(-1).query }, { fontName: hostile, isFound: false, page: 1, pageSize: 200 });
+    const link = descendants(details).find(element => element.tagName === 'a');
+    assert.equal(link.href, '#/details?id=abc');
+    assert.equal(link.textContent, hostile);
+    assert.match(allText(details), /one\.zh\.ass · one\.en\.ass/);
+    const more = descendants(details).find(element => element.tagName === 'button');
+    assert.match(more.textContent, /videos left: 1/);
+    await more.fire('click');
+    assert.match(allText(details), /Last.*last\.ass/);
+    assert.equal(descendants(details).filter(element => element.tagName === 'button').length, 0);
+});
+
+test('missing fonts follow a running check, keep the shown rows meanwhile, and stop polling when the view is left', async () => {
+    let report = missingReport({ generatedUtc: null, subtitleCount: 0, affectedVideoCount: 0 });
+    const item = { fontName: 'Absent', isFound: false, characters: [], characterCount: 4, matchedPaths: [], videoCount: 1 };
+    const p = page({ 'missing-fonts': () => report, 'POST missing-fonts/check': () => (report = missingReport({ isRunning: true, generatedUtc: null })) });
+    p.document.querySelector('#FontManagementPanel').hidden = false;
+    p.context.fontManagementState.activeView = 'missing';
+    const state = p.document.querySelector('#FontMissingState');
+    const button = p.document.querySelector('#CheckMissingFontsButton');
+    const rows = p.document.querySelector('#FontMissingRows');
+
+    await p.context.loadMissingFonts();
+    assert.match(state.textContent, /Not checked yet/);
+    assert.equal(p.document.querySelector('#MissingPageControls').hidden, true);
+    assert.equal(p.timers.size, 0);
+
+    await button.fire('click');
+    assert.equal(button.disabled, true);
+    assert.match(state.textContent, /Listing videos/);
+    assert.equal(p.timers.size, 1);
+
+    report = missingReport({ isRunning: true, checkedVideoCount: 3, totalVideoCount: 1200, generatedUtc: null });
+    await p.tick();
+    assert.match(state.textContent, /Checking: 3 of 1,200 videos/);
+
+    report = missingReport({ fonts: { items: [item], page: 1, pageSize: 50, totalCount: 1 } });
+    await p.tick();
+    assert.equal(button.disabled, false);
+    assert.equal(rows.children.length, 1);
+    assert.equal(p.document.querySelector('#MissingPageControls').hidden, false);
+    assert.equal(p.timers.size, 0);
+
+    // The next check runs over the finished report, whose opened rows stay as they are until it ends.
+    const shown = rows.children[0];
+    await button.fire('click');
+    report = missingReport({ isRunning: true, checkedVideoCount: 1, totalVideoCount: 2, fonts: { items: [item], page: 1, pageSize: 50, totalCount: 1 } });
+    await p.tick();
+    assert.equal(rows.children[0], shown);
+    assert.equal(p.timers.size, 1);
+    p.view.fire('viewhide');
+    assert.equal(p.timers.size, 0);
+});
+
+test('missing fonts explain an empty font library, a failed check and a stale report', async () => {
+    const p = page({ 'missing-fonts': missingReport({ hasFailed: true, isStale: true }), 'POST missing-fonts/check': httpError(409, { code: 'font-library-empty', error: 'server text' }) });
+
+    await p.context.loadMissingFonts();
+    const state = p.document.querySelector('#FontMissingState');
+    assert.match(state.textContent, /last check failed.*No fonts are missing.*Check again/);
+
+    await p.document.querySelector('#CheckMissingFontsButton').fire('click');
+    assert.match(state.textContent, /The font library is empty/);
+    assert.equal(p.document.querySelector('#CheckMissingFontsButton').disabled, false);
+});
+
+test('missing fonts show the last page when a new report is shorter', async () => {
+    const p = page({ 'missing-fonts': query => missingReport({ fonts: { items: query.page === 1 ? [{ fontName: 'Absent', isFound: false, characters: [], characterCount: 1, matchedPaths: [], videoCount: 1 }] : [], page: query.page, pageSize: 50, totalCount: 1 } }) });
+    p.context.fontManagementState.missingPage = 4;
+
+    await p.context.loadMissingFonts();
+
+    assert.equal(p.context.fontManagementState.missingPage, 1);
+    assert.equal(p.document.querySelector('#FontMissingRows').children.length, 1);
+});

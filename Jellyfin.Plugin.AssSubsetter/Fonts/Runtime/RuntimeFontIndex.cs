@@ -49,6 +49,9 @@ public sealed class RuntimeFontIndex
         _tokens = BuildLookup(candidates, candidate => candidate.Aliases.SelectMany(alias => alias.Split(' ', StringSplitOptions.RemoveEmptyEntries)));
     }
 
+    /// <summary>Gets a value indicating whether the snapshot holds no Face.</summary>
+    internal bool IsEmpty => _faces.Length == 0;
+
     /// <summary>Finds the best published Face without accessing persistent storage.</summary>
     /// <param name="descriptor">The requested ASS family and style attributes.</param>
     /// <param name="canSelect">An optional memory-only maintenance predicate that excludes invalidated candidates.</param>

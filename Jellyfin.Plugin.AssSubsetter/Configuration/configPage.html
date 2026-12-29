@@ -118,6 +118,13 @@
         #AssSubsetterConfigPage .fontDetailLabel { display: block; margin-bottom: .3em; opacity: .68; font-size: .84em; }
         #AssSubsetterConfigPage .fontPathName { display: block; font-weight: 600; overflow-wrap: anywhere; }
         #AssSubsetterConfigPage .fontPathFull { display: block; margin-top: .3em; opacity: .7; font-size: .84em; overflow-wrap: anywhere; user-select: text; }
+        #AssSubsetterConfigPage .fontMissingBlock { grid-column: 1 / -1; }
+        #AssSubsetterConfigPage .fontMissingCharacters { display: flex; flex-wrap: wrap; gap: .35em; }
+        #AssSubsetterConfigPage .fontMissingCharacter { display: inline-flex; align-items: baseline; gap: .35em; padding: .15em .5em; border-radius: .3em; background: color-mix(in srgb, currentColor 9%, transparent); user-select: text; }
+        #AssSubsetterConfigPage .fontMissingGlyph { font-size: 1.1em; font-weight: 600; }
+        #AssSubsetterConfigPage .fontMissingCode { opacity: .65; font-size: .75em; font-variant-numeric: tabular-nums; }
+        #AssSubsetterConfigPage .fontMissingVideo { padding: .45em 0; border-bottom: 1px solid var(--assDivider); }
+        #AssSubsetterConfigPage .fontMissingVideoName { color: inherit; overflow-wrap: anywhere; }
         #AssSubsetterConfigPage .fontDisclosure { margin-top: .8em; border-top: 1px solid color-mix(in srgb, currentColor 13%, transparent); }
         #AssSubsetterConfigPage .fontDisclosure summary { cursor: pointer; padding: .75em 0 .1em; color: var(--assAccent); }
         #AssSubsetterConfigPage .fontDisclosure:focus-within summary { outline-offset: .2em; }
@@ -373,6 +380,7 @@
             <section id="FontManagementPanel" role="tabpanel" aria-labelledby="FontManagementTab" hidden>
                 <div class="emby-tabs fontSubTabs" role="tablist" aria-label="Font management views">
                     <button id="FontOverviewTab" type="button" is="emby-button" class="emby-tab-button emby-button emby-tab-button-active" role="tab" aria-selected="true" aria-controls="FontOverviewView" data-font-tab="overview"><span data-i18n="fontOverviewTab">Overview</span></button>
+                    <button id="FontMissingTab" type="button" is="emby-button" class="emby-tab-button emby-button" role="tab" aria-selected="false" aria-controls="FontMissingView" data-font-tab="missing"><span data-i18n="fontMissingTab">Missing Fonts</span></button>
                     <button id="FontAnalysisTab" type="button" is="emby-button" class="emby-tab-button emby-button" role="tab" aria-selected="false" aria-controls="FontAnalysisView" data-font-tab="analysis"><span data-i18n="fontAnalysisTab">Analysis Reports</span></button>
                     <button id="FontQuarantineTab" type="button" is="emby-button" class="emby-tab-button emby-button" role="tab" aria-selected="false" aria-controls="FontQuarantineView" data-font-tab="quarantine"><span data-i18n="fontQuarantineTab">Quarantine</span></button>
                     <button id="FontRenameTab" type="button" is="emby-button" class="emby-tab-button emby-button" role="tab" aria-selected="false" aria-controls="FontRenameView" data-font-tab="rename"><span data-i18n="fontRenameTab">Filename Renaming</span></button>
@@ -401,6 +409,25 @@
                             <div class="fontActionBar"><button id="RebuildDerivedDataButton" type="button" is="emby-button" class="raised emby-button"><span data-i18n="rebuildDerivedData">Rebuild Derived Data</span></button></div>
                         </div>
                     </details>
+                </section>
+
+                <section id="FontMissingView" data-font-view="missing" role="tabpanel" aria-labelledby="FontMissingTab" hidden>
+                    <h2 id="FontMissingHeading" data-i18n="fontMissingTab">Missing Fonts</h2>
+                    <p class="fontSectionIntro" data-i18n="missingIntro">Lists fonts the font library does not have, and fonts it has that lack characters. Open a font to see the subtitles it affects. Covers every external ASS subtitle in the media library, but not subtitles inside video files.</p>
+                    <div class="fontActionBar">
+                        <button id="CheckMissingFontsButton" type="button" is="emby-button" class="raised button-submit emby-button"><span data-i18n="checkMissingFonts">Find Missing Fonts</span></button>
+                    </div>
+                    <div id="FontMissingState" role="status" aria-live="polite"></div>
+                    <div id="FontMissingRows" class="fontReportList"></div>
+                    <div id="MissingPageControls" class="fontPageControls" hidden>
+                        <button id="MissingPreviousPage" type="button" is="emby-button" class="raised emby-button"><span data-i18n="previousPage">Previous</span></button>
+                        <span id="MissingPageStatus"></span>
+                        <label class="fontPageJump">
+                            <span data-i18n="jumpToPage">Go to page</span>
+                            <select id="MissingPageSelect" is="emby-select" disabled></select>
+                        </label>
+                        <button id="MissingNextPage" type="button" is="emby-button" class="raised emby-button"><span data-i18n="nextPage">Next</span></button>
+                    </div>
                 </section>
 
                 <section id="FontAnalysisView" data-font-view="analysis" role="tabpanel" aria-labelledby="FontAnalysisTab" hidden>

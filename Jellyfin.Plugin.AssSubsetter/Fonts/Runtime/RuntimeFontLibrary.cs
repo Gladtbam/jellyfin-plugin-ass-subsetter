@@ -50,6 +50,37 @@ public sealed class RuntimeFontLibrary : IDisposable, IFontDependencyObserver
         _canSelect = face => _coordinator.IsPathAvailable(face.Path);
     }
 
+    /// <summary>Gets a value indicating whether the current snapshot holds any font.</summary>
+    internal bool HasFonts => !Volatile.Read(ref _published).Index.IsEmpty;
+
+    /// <summary>Gets a number that changes with every published snapshot, so a result can tell that it is out of date.</summary>
+    internal long SnapshotVersion => Volatile.Read(ref _published).Version;
+
+    /// <summary>
+    /// Finds the fonts of one subtitle that no Face of the current snapshot matches, and those whose matched family
+    /// lacks characters the subtitle draws. Selects as a conversion does, but reads no font file.
+    /// </summary>
+    /// <param name="requests">The characters drawn with each requested font.</param>
+    /// <returns>One entry per request the library cannot fully draw.</returns>
+    internal IReadOnlyList<MissingFont> FindMissingFonts(IEnumerable<KeyValuePair<FontDescriptor, HashSet<uint>>> requests)
+    {
+        ArgumentNullException.ThrowIfNull(requests);
+        var snapshot = Volatile.Read(ref _published);
+        var missing = new List<MissingFont>();
+        foreach (var (descriptor, characters) in requests)
+        {
+            var selection = snapshot.Index.Resolve(descriptor, _canSelect, characters);
+            uint[] undrawn = [.. FontFallbackIndex.UncoveredCharacters([(characters, selection)]).Where(MissingFont.IsVisible)];
+            if (undrawn.Length > 0)
+            {
+                // Characters no Face of the family has stay with the primary, so that is the file that lacks them.
+                missing.Add(new MissingFont(descriptor.FontName, selection?.Primary.Path, undrawn));
+            }
+        }
+
+        return missing;
+    }
+
     /// <summary>Describes the fonts a subtitle's output is drawn from in the current snapshot, for its cache identity.</summary>
     /// <param name="sourcePath">The source subtitle.</param>
     /// <param name="includeFallback">Whether the output also draws what no requested font covers, as a SUP does.</param>
@@ -340,6 +371,8 @@ public sealed class RuntimeFontLibrary : IDisposable, IFontDependencyObserver
     /// </summary>
     private sealed class PublishedFonts
     {
+        private static long _lastVersion;
+
         // Ordering a large library for fallback takes tens of milliseconds, which only SUP output needs, so it is
         // built on first use rather than on every publish.
         private readonly Lazy<FontFallbackIndex> _fallback;
@@ -351,6 +384,8 @@ public sealed class RuntimeFontLibrary : IDisposable, IFontDependencyObserver
         }
 
         internal static PublishedFonts Empty { get; } = new([]);
+
+        internal long Version { get; } = Interlocked.Increment(ref _lastVersion);
 
         internal RuntimeFontIndex Index { get; }
 

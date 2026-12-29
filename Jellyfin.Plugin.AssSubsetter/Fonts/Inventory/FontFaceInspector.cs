@@ -163,6 +163,13 @@ public static class FontFaceInspector
         return table;
     }
 
+    /// <summary>Reads the names a Face gives itself, without loading its glyphs.</summary>
+    /// <param name="face">The parsed Face.</param>
+    /// <returns>Every readable name record; empty for a Face without a name table.</returns>
+    /// <exception cref="InvalidDataException">The name table is malformed.</exception>
+    internal static IReadOnlyList<OpenTypeNameRecord> ReadNames(OpenTypeFace face)
+        => face.Tables.TryGetValue(_nameTag, out var table) ? ReadNames(table) : [];
+
     private static List<OpenTypeNameRecord> ReadNames(OpenTypeTable table)
     {
         var data = table.Data.Span;
