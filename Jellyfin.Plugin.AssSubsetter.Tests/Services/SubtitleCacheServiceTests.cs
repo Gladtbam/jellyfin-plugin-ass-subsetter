@@ -395,7 +395,7 @@ public sealed class SubtitleCacheServiceTests : IDisposable
         var clock = new QuotaTimeProvider();
         var quota = new SubtitleCacheQuota(_customCachePath, NullLogger.Instance, clock);
         const long Limit = 1024 * 1024;
-        quota.EnsureCapacity(0, Limit);
+        quota.EnsureCapacity(0, Limit, wanted: true);
 
         var external = Path.Join(_customCachePath, "added-externally.sup");
         await File.WriteAllBytesAsync(external, new byte[700 * 1024], token);
@@ -403,7 +403,7 @@ public sealed class SubtitleCacheServiceTests : IDisposable
         File.SetLastAccessTimeUtc(touched, now);
         clock.Timestamp = TimeSpan.FromMinutes(1).Ticks;
 
-        quota.EnsureCapacity(0, Limit);
+        quota.EnsureCapacity(0, Limit, wanted: true);
 
         Assert.True(File.Exists(touched));
         Assert.False(File.Exists(external));
@@ -444,6 +444,89 @@ public sealed class SubtitleCacheServiceTests : IDisposable
         // A recent write time is left alone, so Last-Modified, and with it a client's cached copy, stays valid.
         Assert.Equal(now.AddDays(-1), File.GetLastWriteTimeUtc(dayOld.CachePath), TimeSpan.FromSeconds(2));
         Assert.True(File.GetLastAccessTimeUtc(dayOld.CachePath) >= now.AddMinutes(-1));
+    }
+
+    [Fact]
+    public async Task LibraryUpdate_ShouldNotCountAsUseOfACachedSubtitle()
+    {
+        // A metadata refresh reaches every video of the library, watched or not.
+        var token = TestContext.Current.CancellationToken;
+        var used = DateTime.UtcNow.AddDays(-10);
+        var (itemId, source, cachePath) = await AddCachedSubtitleAsync("refreshed", used, token);
+
+        Assert.True((await _cacheService.PrepareLibrarySubtitleAsync(itemId, source, cancellationToken: token)).IsReady);
+        Assert.Equal(used, File.GetLastAccessTimeUtc(cachePath), TimeSpan.FromSeconds(2));
+        Assert.Equal(used, File.GetLastWriteTimeUtc(cachePath), TimeSpan.FromSeconds(2));
+
+        Assert.True((await _cacheService.PrepareSubtitleAsync(itemId, source, cancellationToken: token)).IsReady);
+        Assert.True(File.GetLastAccessTimeUtc(cachePath) >= DateTime.UtcNow.AddMinutes(-1));
+    }
+
+    [Theory]
+    [InlineData(6, false)]
+    [InlineData(8, true)]
+    public async Task LibraryUpdate_ShouldReplaceOnlySubtitlesUnusedForAWeek(int daysUnused, bool replaced)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var cached = Path.Join(_customCachePath, "cached.ass");
+        await File.WriteAllBytesAsync(cached, new byte[1024 * 1024], token);
+        File.SetLastAccessTimeUtc(cached, DateTime.UtcNow.AddDays(-daysUnused));
+        var source = Path.Join(_tempDataPath, "added.ass");
+        await File.WriteAllTextAsync(source, "plain", token);
+
+        var prepared = await _cacheService.PrepareLibrarySubtitleAsync(Guid.NewGuid(), source, cancellationToken: token);
+
+        Assert.Equal(replaced, prepared.IsReady);
+        Assert.Equal(!replaced, File.Exists(cached));
+        Assert.Single(Directory.GetFiles(_customCachePath));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASubtitleLeftOutByALibraryUpdate_ShouldBeGeneratedForPlaybackAndTheNextEpisode(bool forPlayback)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var recent = Path.Join(_customCachePath, "recent.ass");
+        await File.WriteAllBytesAsync(recent, new byte[1024 * 1024], token);
+        var itemId = Guid.NewGuid();
+        var source = Path.Join(_tempDataPath, "added.ass");
+        await File.WriteAllTextAsync(source, "plain", token);
+        Assert.False((await _cacheService.PrepareLibrarySubtitleAsync(itemId, source, cancellationToken: token)).IsReady);
+
+        var result = forPlayback
+            ? await _cacheService.GetOrGenerateSubtitleAsync(itemId, source, cancellationToken: token)
+            : await _cacheService.PrepareSubtitleAsync(itemId, source, cancellationToken: token);
+
+        Assert.True(result.IsReady);
+        Assert.False(File.Exists(recent));
+    }
+
+    [Fact]
+    public async Task LibraryUpdate_ShouldDropAnOutputThatOutgrewItsEstimateAndNotMakeMoreOfThem()
+    {
+        var token = TestContext.Current.CancellationToken;
+        _config.SubtitleMode = SubtitleProcessingMode.GenerateMks;
+        var recent = Path.Join(_customCachePath, "recent.mks");
+        await File.WriteAllBytesAsync(recent, new byte[600 * 1024], token);
+        var source = Path.Join(_tempDataPath, "outgrown.ass");
+        await File.WriteAllTextAsync(source, "plain", token);
+        var generated = 0;
+        var muxer = new MksMuxer(NullLogger<MksMuxer>.Instance, () => "ffmpeg", async (startInfo, ct) =>
+        {
+            generated++;
+            await File.WriteAllBytesAsync(startInfo.ArgumentList[^1], new byte[600 * 1024], ct);
+            return 0;
+        });
+        using var service = new SubtitleCacheService(() => _config, _assProcessor, null, muxer, _customCachePath, NullLogger<SubtitleCacheService>.Instance);
+
+        Assert.False((await service.PrepareLibrarySubtitleAsync(Guid.NewGuid(), source, cancellationToken: token)).IsReady);
+        Assert.False((await service.PrepareLibrarySubtitleAsync(Guid.NewGuid(), source, cancellationToken: token)).IsReady);
+
+        Assert.Equal(1, generated);
+        Assert.Equal([recent], Directory.GetFileSystemEntries(_customCachePath));
+        Assert.True((await service.GetOrGenerateSubtitleAsync(Guid.NewGuid(), source, cancellationToken: token)).IsReady);
+        Assert.False(File.Exists(recent));
     }
 
     [Fact]

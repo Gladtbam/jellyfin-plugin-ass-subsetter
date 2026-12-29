@@ -62,7 +62,7 @@ public sealed class LibraryScanTrackerTests : IDisposable
         await processed.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
         _mockCacheService.Verify(
-            s => s.PrepareSubtitleAsync(itemId, assPath, It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
+            s => s.PrepareLibrarySubtitleAsync(itemId, assPath, It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
             Times.Once(),
             "The cache service should be triggered within the background task.");
     }
@@ -82,7 +82,7 @@ public sealed class LibraryScanTrackerTests : IDisposable
         var callCount = 0;
         var allProcessed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         _mockCacheService
-            .Setup(service => service.PrepareSubtitleAsync(
+            .Setup(service => service.PrepareLibrarySubtitleAsync(
                 itemId, It.IsAny<string>(), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()))
             .Callback(() =>
             {
@@ -99,10 +99,10 @@ public sealed class LibraryScanTrackerTests : IDisposable
         await allProcessed.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
         _mockCacheService.Verify(
-            service => service.PrepareSubtitleAsync(itemId, zhPath, It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
+            service => service.PrepareLibrarySubtitleAsync(itemId, zhPath, It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
             Times.Once);
         _mockCacheService.Verify(
-            service => service.PrepareSubtitleAsync(itemId, enPath, It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
+            service => service.PrepareLibrarySubtitleAsync(itemId, enPath, It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
             Times.Once);
     }
 
@@ -120,11 +120,11 @@ public sealed class LibraryScanTrackerTests : IDisposable
 
         var remainingProcessed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         _mockCacheService
-            .Setup(service => service.PrepareSubtitleAsync(
+            .Setup(service => service.PrepareLibrarySubtitleAsync(
                 itemId, failingPath, It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new IOException("test failure"));
         _mockCacheService
-            .Setup(service => service.PrepareSubtitleAsync(
+            .Setup(service => service.PrepareLibrarySubtitleAsync(
                 itemId, remainingPath, It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()))
             .Callback(() => remainingProcessed.TrySetResult(true))
             .ReturnsAsync(new SubtitleResult(remainingPath, "text/x-ssa", true));
@@ -135,10 +135,10 @@ public sealed class LibraryScanTrackerTests : IDisposable
         await remainingProcessed.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
         _mockCacheService.Verify(
-            service => service.PrepareSubtitleAsync(itemId, failingPath, It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
+            service => service.PrepareLibrarySubtitleAsync(itemId, failingPath, It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
             Times.Once);
         _mockCacheService.Verify(
-            service => service.PrepareSubtitleAsync(itemId, remainingPath, It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
+            service => service.PrepareLibrarySubtitleAsync(itemId, remainingPath, It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
             Times.Once);
     }
 
@@ -160,7 +160,7 @@ public sealed class LibraryScanTrackerTests : IDisposable
         await sentinelProcessed.WaitAsync(TimeSpan.FromSeconds(5), token);
 
         _mockCacheService.Verify(
-            s => s.PrepareSubtitleAsync(ignored.Id, It.IsAny<string>(), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
+            s => s.PrepareLibrarySubtitleAsync(ignored.Id, It.IsAny<string>(), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -172,7 +172,7 @@ public sealed class LibraryScanTrackerTests : IDisposable
         var processed = new ConcurrentDictionary<Guid, byte>();
         var allProcessed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _mockCacheService
-            .Setup(service => service.PrepareSubtitleAsync(
+            .Setup(service => service.PrepareLibrarySubtitleAsync(
                 It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()))
             .Callback<Guid, string, VideoGeometry, CancellationToken>((itemId, _, _, _) =>
             {
@@ -215,7 +215,7 @@ public sealed class LibraryScanTrackerTests : IDisposable
 
         // The same geometry playback asks for, so the scan prepares the entry playback will hit.
         _mockCacheService.Verify(
-            service => service.PrepareSubtitleAsync(video.Id, AssPath(video), new VideoGeometry(1440, 1080, 4.0 / 3), It.IsAny<CancellationToken>()),
+            service => service.PrepareLibrarySubtitleAsync(video.Id, AssPath(video), new VideoGeometry(1440, 1080, 4.0 / 3), It.IsAny<CancellationToken>()),
             Times.Once);
     }
 
@@ -246,10 +246,10 @@ public sealed class LibraryScanTrackerTests : IDisposable
         await sentinelProcessed.WaitAsync(TimeSpan.FromSeconds(5), token);
 
         _mockCacheService.Verify(
-            service => service.PrepareSubtitleAsync(waiting.Id, It.IsAny<string>(), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
+            service => service.PrepareLibrarySubtitleAsync(waiting.Id, It.IsAny<string>(), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
             Times.Once);
         _mockCacheService.Verify(
-            service => service.PrepareSubtitleAsync(waiting.Id, AssPath(waiting), new VideoGeometry(1920, 1080), It.IsAny<CancellationToken>()),
+            service => service.PrepareLibrarySubtitleAsync(waiting.Id, AssPath(waiting), new VideoGeometry(1920, 1080), It.IsAny<CancellationToken>()),
             Times.Once);
     }
 
@@ -272,7 +272,7 @@ public sealed class LibraryScanTrackerTests : IDisposable
         await sentinelProcessed.WaitAsync(TimeSpan.FromSeconds(5), token);
 
         _mockCacheService.Verify(
-            service => service.PrepareSubtitleAsync(blocker.Id, AssPath(blocker), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
+            service => service.PrepareLibrarySubtitleAsync(blocker.Id, AssPath(blocker), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()),
             Times.Exactly(2));
     }
 
@@ -293,7 +293,7 @@ public sealed class LibraryScanTrackerTests : IDisposable
     {
         var release = new TaskCompletionSource<SubtitleResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         _mockCacheService
-            .Setup(service => service.PrepareSubtitleAsync(
+            .Setup(service => service.PrepareLibrarySubtitleAsync(
                 video.Id, It.IsAny<string>(), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()))
             .Returns(() =>
             {
@@ -309,7 +309,7 @@ public sealed class LibraryScanTrackerTests : IDisposable
     {
         var processed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _mockCacheService
-            .Setup(service => service.PrepareSubtitleAsync(
+            .Setup(service => service.PrepareLibrarySubtitleAsync(
                 video.Id, It.IsAny<string>(), It.IsAny<VideoGeometry>(), It.IsAny<CancellationToken>()))
             .Callback(() => processed.TrySetResult())
             .ReturnsAsync(new SubtitleResult(AssPath(video), "text/x-ssa", true));

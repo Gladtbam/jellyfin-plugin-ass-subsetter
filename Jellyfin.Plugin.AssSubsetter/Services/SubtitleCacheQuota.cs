@@ -14,29 +14,73 @@ namespace Jellyfin.Plugin.AssSubsetter.Services;
 internal sealed class SubtitleCacheQuota(string directory, ILogger logger, TimeProvider timeProvider)
 {
     private static readonly TimeSpan _recheckInterval = TimeSpan.FromSeconds(30);
+
+    // A subtitle nobody asked for yet takes the place only of entries that were not used for this long.
+    private static readonly TimeSpan _idleAge = TimeSpan.FromDays(7);
+
+    // The size of an output is known only once it is made, which takes minutes for a SUP. After one found no room, others
+    // are taken to need as much for this long, so that a season added at once is not rendered only to be thrown away.
+    private static readonly TimeSpan _refusalMemory = TimeSpan.FromHours(1);
+
     private static readonly StringComparison _pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
     private readonly Lock _gate = new();
     private long? _lastScanTimestamp;
     private long _currentBytes;
+    private (long Bytes, long Timestamp)? _refused;
 
-    internal void EnsureCapacity(long newBytes, long limit)
+    /// <summary>Makes room for an output before it is generated.</summary>
+    /// <param name="newBytes">The estimated size of the output.</param>
+    /// <param name="limit">The cache limit in bytes.</param>
+    /// <param name="wanted">
+    ///     Whether someone is watching or about to watch the video. The output then replaces the entries used longest ago;
+    ///     any other output replaces only idle entries, and nothing is deleted for it until its size is known.
+    /// </param>
+    /// <returns>Whether the output may be generated; always <see langword="true" /> for a wanted one.</returns>
+    internal bool EnsureCapacity(long newBytes, long limit, bool wanted)
     {
         lock (_gate)
         {
-            MakeSpace(newBytes, limit, outputPath: null);
+            if (wanted)
+            {
+                MakeSpace(newBytes, limit, outputPath: null, wanted);
+                return true;
+            }
+
+            if (_refused is { } refused && timeProvider.GetElapsedTime(refused.Timestamp) < _refusalMemory)
+            {
+                newBytes = Math.Max(newBytes, refused.Bytes);
+            }
+
+            var files = RefreshIfDue();
+            return _currentBytes + newBytes <= limit || HasRoomBesideRecentFiles(files ?? ScanDirectory(), newBytes, limit, outputPath: null);
         }
     }
 
-    // Takes no cancellation token: by the time an output is published it is complete, and dropping it would only make
-    // the next request generate it again.
-    internal void Publish(string temporaryPath, string outputPath, long limit)
+    /// <summary>Moves a finished output into the cache and deletes what it replaces.</summary>
+    /// <param name="temporaryPath">The finished output.</param>
+    /// <param name="outputPath">The path it is served from.</param>
+    /// <param name="limit">The cache limit in bytes.</param>
+    /// <param name="wanted">Whether someone is watching or about to watch the video, as in <see cref="EnsureCapacity" />.</param>
+    /// <returns>Whether the output was published; always <see langword="true" /> for a wanted one.</returns>
+    /// <remarks>
+    ///     Takes no cancellation token: by the time an output is published it is complete, and dropping it would only make
+    ///     the next request generate it again.
+    /// </remarks>
+    internal bool Publish(string temporaryPath, string outputPath, long limit, bool wanted)
     {
         lock (_gate)
         {
             long sizeChange = 0;
             try
             {
-                sizeChange = MakeSpace(new FileInfo(temporaryPath).Length, limit, outputPath);
+                var newBytes = new FileInfo(temporaryPath).Length;
+                if (MakeSpace(newBytes, limit, outputPath, wanted) is not { } change)
+                {
+                    _refused = (newBytes, timeProvider.GetTimestamp());
+                    return false;
+                }
+
+                sizeChange = change;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -49,13 +93,17 @@ internal sealed class SubtitleCacheQuota(string directory, ILogger logger, TimeP
             {
                 _currentBytes += sizeChange;
             }
+
+            return true;
         }
     }
 
-    private long MakeSpace(long newBytes, long limit, string? outputPath)
+    // Returns how much the output adds to the cache, or null, with nothing deleted, when there is no room for one that is
+    // not wanted.
+    private long? MakeSpace(long newBytes, long limit, string? outputPath, bool wanted)
     {
-        FileInfo[]? files = null;
-        if (_lastScanTimestamp is not long timestamp || timeProvider.GetElapsedTime(timestamp) >= _recheckInterval || File.Exists(outputPath))
+        var files = RefreshIfDue();
+        if (files is null && File.Exists(outputPath))
         {
             files = ScanDirectory();
         }
@@ -72,12 +120,35 @@ internal sealed class SubtitleCacheQuota(string directory, ILogger logger, TimeP
 
             if (_currentBytes + sizeChange > limit)
             {
+                if (!wanted)
+                {
+                    if (!HasRoomBesideRecentFiles(files, newBytes, limit, outputPath))
+                    {
+                        return null;
+                    }
+
+                    // An idle entry that cannot be deleted must not cost a recent one its place.
+                    files = [.. files.Where(IsIdle)];
+                }
+
                 Evict(files, sizeChange, limit, outputPath);
             }
         }
 
         return sizeChange;
     }
+
+    // An output larger than the limit is kept as long as no recent entry has to make way for it.
+    private bool HasRoomBesideRecentFiles(FileInfo[] files, long newBytes, long limit, string? outputPath)
+    {
+        var recentBytes = files.Where(file => !IsIdle(file) && !string.Equals(outputPath, file.FullName, _pathComparison)).Sum(file => file.Length);
+        return recentBytes == 0 || recentBytes + newBytes <= limit;
+    }
+
+    private bool IsIdle(FileInfo file) => timeProvider.GetUtcNow().UtcDateTime - file.LastAccessTimeUtc >= _idleAge;
+
+    private FileInfo[]? RefreshIfDue()
+        => _lastScanTimestamp is not long timestamp || timeProvider.GetElapsedTime(timestamp) >= _recheckInterval ? ScanDirectory() : null;
 
     private FileInfo[] ScanDirectory()
     {

@@ -158,7 +158,7 @@ public class LibraryScanTracker : IHostedService, IDisposable
 
                     try
                     {
-                        await _cacheService.PrepareSubtitleAsync(video.Id, originalAssPath, geometry, cancellationToken).ConfigureAwait(false);
+                        await _cacheService.PrepareLibrarySubtitleAsync(video.Id, originalAssPath, geometry, cancellationToken).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {

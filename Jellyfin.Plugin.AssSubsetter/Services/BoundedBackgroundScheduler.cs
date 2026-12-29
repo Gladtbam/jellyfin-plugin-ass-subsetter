@@ -88,6 +88,7 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
 
             if (_jobs.TryGetValue(key, out var tracked))
             {
+                tracked.Wanted = true;
                 if (!tracked.InPlaybackQueue && !tracked.Started)
                 {
                     // A background job runs only once the playback queue is empty, so one that cannot move ahead is
@@ -105,7 +106,7 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
                 return true;
             }
 
-            var job = new Job(key, execute) { InPlaybackQueue = true };
+            var job = new Job(key, execute) { InPlaybackQueue = true, Wanted = true };
             if (!_playback.Writer.TryWrite(job))
             {
                 return false;
@@ -121,9 +122,10 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
     /// <summary>Queues a background job, waiting for space instead of dropping it while the background queue is full.</summary>
     /// <param name="key">Identity deduplicated across queued and running jobs.</param>
     /// <param name="execute">Work receiving the scheduler shutdown token.</param>
+    /// <param name="wanted">What <see cref="IsWanted" /> returns for the job, unless an earlier or later request wants it.</param>
     /// <param name="cancellationToken">Cancels the wait for queue space.</param>
     /// <returns>True if accepted or already tracked; false if the scheduler is stopping.</returns>
-    internal async Task<bool> EnqueueAsync(string key, Func<CancellationToken, Task> execute, CancellationToken cancellationToken)
+    internal async Task<bool> EnqueueAsync(string key, Func<CancellationToken, Task> execute, bool wanted, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(execute);
@@ -135,12 +137,13 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
                 return false;
             }
 
-            if (_jobs.ContainsKey(key))
+            if (_jobs.TryGetValue(key, out var tracked))
             {
+                tracked.Wanted |= wanted;
                 return true;
             }
 
-            job = new Job(key, execute);
+            job = new Job(key, execute) { Wanted = wanted };
             _jobs.Add(key, job);
         }
 
@@ -153,7 +156,7 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
             lock (_gate)
             {
                 // A playback request may have queued the job while it waited here; it then still runs and stays tracked.
-                if (!job.InPlaybackQueue && _jobs.TryGetValue(key, out var tracked) && ReferenceEquals(tracked, job))
+                if (!job.InPlaybackQueue && _jobs.TryGetValue(key, out var current) && ReferenceEquals(current, job))
                 {
                     _jobs.Remove(key);
                     job.Complete();
@@ -177,6 +180,20 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
 
             _queued.Release();
             return true;
+        }
+    }
+
+    /// <summary>
+    ///     Gets whether someone is waiting for a job's result or about to need it. A request can join a job at any time
+    ///     until it ends, so a job asks when it matters.
+    /// </summary>
+    /// <param name="key">The job's identity.</param>
+    /// <returns>Whether playback queued or joined the job, or background work that wants it did; false if it is not tracked.</returns>
+    internal bool IsWanted(string key)
+    {
+        lock (_gate)
+        {
+            return _jobs.TryGetValue(key, out var job) && job.Wanted;
         }
     }
 
@@ -312,6 +329,9 @@ internal sealed class BoundedBackgroundScheduler : IAsyncDisposable
 
         /// <summary>Gets or sets a value indicating whether the job has an entry in the playback queue. Guarded by the scheduler gate.</summary>
         public bool InPlaybackQueue { get; set; }
+
+        /// <summary>Gets or sets a value indicating whether a request wants the result. Guarded by the scheduler gate.</summary>
+        public bool Wanted { get; set; }
 
         /// <summary>Gets or sets a value indicating whether a worker has taken the job. Guarded by the scheduler gate.</summary>
         public bool Started { get; set; }

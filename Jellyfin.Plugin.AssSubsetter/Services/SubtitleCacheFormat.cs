@@ -86,10 +86,10 @@ internal abstract class SubtitleCacheFormat
     /// <param name="sourcePath">The source ASS file.</param>
     /// <param name="video">The video's stored size and pixel shape.</param>
     /// <param name="outputPath">The temporary file to write.</param>
-    /// <param name="ensureCapacity">Makes room in the cache for the estimated output size.</param>
+    /// <param name="ensureCapacity">Makes room in the cache for the estimated output size, and returns whether there is any.</param>
     /// <param name="cancellationToken">Cancels the generation.</param>
     /// <returns><see langword="true" /> when the output was written.</returns>
-    public abstract Task<bool> GenerateAsync(string sourcePath, VideoGeometry video, string outputPath, Action<Func<long>> ensureCapacity, CancellationToken cancellationToken);
+    public abstract Task<bool> GenerateAsync(string sourcePath, VideoGeometry video, string outputPath, Func<Func<long>, bool> ensureCapacity, CancellationToken cancellationToken);
 
     private static long SourceBytes(string sourcePath)
     {
@@ -101,10 +101,10 @@ internal abstract class SubtitleCacheFormat
     {
         public override string? MissingGenerator => processor is null ? nameof(AssProcessor) : null;
 
-        public override async Task<bool> GenerateAsync(string sourcePath, VideoGeometry video, string outputPath, Action<Func<long>> ensureCapacity, CancellationToken cancellationToken)
+        public override async Task<bool> GenerateAsync(string sourcePath, VideoGeometry video, string outputPath, Func<Func<long>, bool> ensureCapacity, CancellationToken cancellationToken)
         {
-            ensureCapacity(() => SourceBytes(sourcePath));
-            return await processor!.GenerateSubsetFontAsync(sourcePath, outputPath, cancellationToken).ConfigureAwait(false);
+            return ensureCapacity(() => SourceBytes(sourcePath))
+                && await processor!.GenerateSubsetFontAsync(sourcePath, outputPath, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -119,10 +119,10 @@ internal abstract class SubtitleCacheFormat
 
         public override int GetFrameRate(PluginConfiguration config) => AssToSupConverter.FrameRate(config);
 
-        public override async Task<bool> GenerateAsync(string sourcePath, VideoGeometry video, string outputPath, Action<Func<long>> ensureCapacity, CancellationToken cancellationToken)
+        public override async Task<bool> GenerateAsync(string sourcePath, VideoGeometry video, string outputPath, Func<Func<long>, bool> ensureCapacity, CancellationToken cancellationToken)
         {
-            ensureCapacity(() => SourceBytes(sourcePath) * SourceSizeMultiplier);
-            return await converter!.ConvertAsync(sourcePath, outputPath, video, cancellationToken).ConfigureAwait(false);
+            return ensureCapacity(() => SourceBytes(sourcePath) * SourceSizeMultiplier)
+                && await converter!.ConvertAsync(sourcePath, outputPath, video, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -132,7 +132,7 @@ internal abstract class SubtitleCacheFormat
 
         public override bool FallsBackWhenCancelled => true;
 
-        public override async Task<bool> GenerateAsync(string sourcePath, VideoGeometry video, string outputPath, Action<Func<long>> ensureCapacity, CancellationToken cancellationToken)
+        public override async Task<bool> GenerateAsync(string sourcePath, VideoGeometry video, string outputPath, Func<Func<long>, bool> ensureCapacity, CancellationToken cancellationToken)
         {
             var artifact = await processor!.GenerateSubsetArtifactAsync(sourcePath, cancellationToken).ConfigureAwait(false);
             if (artifact is null)
@@ -140,8 +140,8 @@ internal abstract class SubtitleCacheFormat
                 return false;
             }
 
-            ensureCapacity(() => Math.Max(artifact.AssContent.Length + artifact.Fonts.Sum(font => (long)font.Data.Length), 1));
-            return await muxer!.MuxAsync(artifact, outputPath, cancellationToken).ConfigureAwait(false);
+            return ensureCapacity(() => Math.Max(artifact.AssContent.Length + artifact.Fonts.Sum(font => (long)font.Data.Length), 1))
+                && await muxer!.MuxAsync(artifact, outputPath, cancellationToken).ConfigureAwait(false);
         }
     }
 }

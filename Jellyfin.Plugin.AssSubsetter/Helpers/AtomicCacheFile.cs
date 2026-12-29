@@ -13,14 +13,17 @@ internal static class AtomicCacheFile
     /// <param name="writer">Writes the temporary file and reports whether the output is usable.</param>
     /// <param name="logger">Logs cleanup failures.</param>
     /// <param name="cancellationToken">Cancels the writer. Once the writer has succeeded the output is published regardless.</param>
-    /// <param name="publish">Moves the temporary file to the final path, replacing <see cref="File.Move(string, string, bool)" />.</param>
+    /// <param name="publish">
+    ///     Moves the temporary file to the final path, replacing <see cref="File.Move(string, string, bool)" />, and returns
+    ///     whether it did; the output is dropped otherwise.
+    /// </param>
     /// <returns><see langword="true" /> when the output was published.</returns>
     internal static async Task<bool> WriteAsync(
         string outputPath,
         Func<string, CancellationToken, Task<bool>> writer,
         ILogger logger,
         CancellationToken cancellationToken,
-        Action<string, string>? publish = null)
+        Func<string, string, bool>? publish = null)
     {
         var fullOutputPath = Path.GetFullPath(outputPath);
         var outputDirectory = Path.GetDirectoryName(fullOutputPath)
@@ -44,15 +47,12 @@ internal static class AtomicCacheFile
             // The output is complete. A cancellation arriving now, such as a client that gave up, would only throw it away
             // and make the next request generate it again, so it is published regardless.
             FlushToDisk(partialPath);
-            if (publish is null)
+            if (publish is not null)
             {
-                File.Move(partialPath, fullOutputPath, true);
-            }
-            else
-            {
-                publish(partialPath, fullOutputPath);
+                return publish(partialPath, fullOutputPath);
             }
 
+            File.Move(partialPath, fullOutputPath, true);
             return true;
         }
         finally

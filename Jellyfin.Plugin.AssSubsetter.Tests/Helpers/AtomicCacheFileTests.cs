@@ -101,12 +101,33 @@ public sealed class AtomicCacheFileTests : IDisposable
             {
                 published = final;
                 File.Move(partial, final, true);
+                return true;
             });
 
         Assert.True(result);
         Assert.Equal(output, published);
         Assert.Equal("complete-output", await File.ReadAllTextAsync(output, TestContext.Current.CancellationToken));
         Assert.Empty(Directory.GetFiles(_tempDir, "*.partial.*"));
+    }
+
+    [Fact]
+    public async Task WriteAsync_ShouldDropTheOutput_WhenPublishingIsRefused()
+    {
+        var output = Path.Join(_tempDir, "subtitle.sup");
+
+        var result = await AtomicCacheFile.WriteAsync(
+            output,
+            async (partial, token) =>
+            {
+                await File.WriteAllTextAsync(partial, "complete-output", token);
+                return true;
+            },
+            NullLogger.Instance,
+            TestContext.Current.CancellationToken,
+            (_, _) => false);
+
+        Assert.False(result);
+        Assert.Empty(Directory.GetFiles(_tempDir));
     }
 
     public void Dispose()

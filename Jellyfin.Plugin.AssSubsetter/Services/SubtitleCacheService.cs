@@ -96,6 +96,19 @@ public class SubtitleCacheService : IHostedService, IDisposable
         _quota = new SubtitleCacheQuota(CacheFolderPath, logger, TimeProvider.System);
     }
 
+    /// <summary>What a subtitle is generated for.</summary>
+    private enum Purpose
+    {
+        /// <summary>Someone is watching the video.</summary>
+        Playback,
+
+        /// <summary>Someone is about to watch the video.</summary>
+        NextEpisode,
+
+        /// <summary>The video was added to the library or updated.</summary>
+        LibraryUpdate
+    }
+
     private PluginConfiguration Config => _configFactory();
 
     private long CacheCapacityBytes => (long)Config.MaxCacheSizeMB * 1024 * 1024;
@@ -162,11 +175,11 @@ public class SubtitleCacheService : IHostedService, IDisposable
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The result containing path and content type.</returns>
     public virtual Task<SubtitleResult> GetOrGenerateSubtitleAsync(Guid itemId, string originalAssPath, VideoGeometry video, CancellationToken cancellationToken = default)
-        => GetOrGenerateAsync(itemId, originalAssPath, video, forPlayback: true, cancellationToken);
+        => GetOrGenerateAsync(itemId, originalAssPath, video, Purpose.Playback, cancellationToken);
 
     /// <summary>
-    ///     Prepares the subset subtitle ahead of playback, for automatic scanning and next-episode prefetch. A SUP conversion
-    ///     queues behind those requested by playback and waits for queue space instead of being dropped.
+    ///     Prepares the subset subtitle of the episode that plays next. A SUP conversion queues behind those requested by
+    ///     playback and waits for queue space instead of being dropped.
     /// </summary>
     /// <param name="itemId">The media item identifier.</param>
     /// <param name="originalAssPath">The physical path of the original ASS file.</param>
@@ -174,15 +187,28 @@ public class SubtitleCacheService : IHostedService, IDisposable
     /// <param name="cancellationToken">The cancellation token, which also ends a wait for queue space.</param>
     /// <returns>The result containing path and content type.</returns>
     public virtual Task<SubtitleResult> PrepareSubtitleAsync(Guid itemId, string originalAssPath, VideoGeometry video, CancellationToken cancellationToken = default)
-        => GetOrGenerateAsync(itemId, originalAssPath, video, forPlayback: false, cancellationToken);
+        => GetOrGenerateAsync(itemId, originalAssPath, video, Purpose.NextEpisode, cancellationToken);
 
-    private async Task<SubtitleResult> GetOrGenerateAsync(Guid itemId, string originalAssPath, VideoGeometry video, bool forPlayback, CancellationToken cancellationToken)
+    /// <summary>
+    ///     Prepares the subset subtitle of a video that was added to the library or updated, queued like
+    ///     <see cref="PrepareSubtitleAsync" />. It may never be watched, so in a full cache it replaces only entries
+    ///     that were not used for days; without any, it is left for playback to generate.
+    /// </summary>
+    /// <param name="itemId">The media item identifier.</param>
+    /// <param name="originalAssPath">The physical path of the original ASS file.</param>
+    /// <param name="video">The video's stored size and pixel shape, which a SUP is rendered for.</param>
+    /// <param name="cancellationToken">The cancellation token, which also ends a wait for queue space.</param>
+    /// <returns>The result containing path and content type.</returns>
+    public virtual Task<SubtitleResult> PrepareLibrarySubtitleAsync(Guid itemId, string originalAssPath, VideoGeometry video, CancellationToken cancellationToken = default)
+        => GetOrGenerateAsync(itemId, originalAssPath, video, Purpose.LibraryUpdate, cancellationToken);
+
+    private async Task<SubtitleResult> GetOrGenerateAsync(Guid itemId, string originalAssPath, VideoGeometry video, Purpose purpose, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(video);
         try
         {
-            return await WaitForPublishedFontsAsync(forPlayback, cancellationToken).ConfigureAwait(false)
-                ? await GetOrGenerateSubtitleCoreAsync(itemId, originalAssPath, video, forPlayback, cancellationToken).ConfigureAwait(false)
+            return await WaitForPublishedFontsAsync(purpose == Purpose.Playback, cancellationToken).ConfigureAwait(false)
+                ? await GetOrGenerateSubtitleCoreAsync(itemId, originalAssPath, video, purpose, cancellationToken).ConfigureAwait(false)
                 : CreateFallback(originalAssPath);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -213,7 +239,7 @@ public class SubtitleCacheService : IHostedService, IDisposable
         }
     }
 
-    private async Task<SubtitleResult> GetOrGenerateSubtitleCoreAsync(Guid itemId, string originalAssPath, VideoGeometry video, bool forPlayback, CancellationToken cancellationToken)
+    private async Task<SubtitleResult> GetOrGenerateSubtitleCoreAsync(Guid itemId, string originalAssPath, VideoGeometry video, Purpose purpose, CancellationToken cancellationToken)
     {
         var format = Config.SubtitleMode switch
         {
@@ -225,7 +251,8 @@ public class SubtitleCacheService : IHostedService, IDisposable
             itemId,
             originalAssPath,
             format,
-            new VideoGeometry(video.Width > 0 ? video.Width : 1920, video.Height > 0 ? video.Height : 1080, video.PixelAspectRatio));
+            new VideoGeometry(video.Width > 0 ? video.Width : 1920, video.Height > 0 ? video.Height : 1080, video.PixelAspectRatio),
+            () => purpose != Purpose.LibraryUpdate);
         var cachePath = CaptureCacheIdentity(request).Path;
         if (TryUseCachedFile(request, cachePath))
         {
@@ -236,11 +263,11 @@ public class SubtitleCacheService : IHostedService, IDisposable
         // configured to.
         if (format == _sup)
         {
-            Func<CancellationToken, Task> convert = async token => { await GetOrGenerateSupAsync(itemId, originalAssPath, request.Video, token).ConfigureAwait(false); };
-            if (!forPlayback)
+            Func<CancellationToken, Task> convert = async token => { await GetOrGenerateSupAsync(itemId, originalAssPath, request.Video, () => _scheduler.IsWanted(cachePath), token).ConfigureAwait(false); };
+            if (purpose != Purpose.Playback)
             {
                 // Background work waits for queue space; only stopping refuses it, which needs no warning.
-                await _scheduler.EnqueueAsync(cachePath, convert, cancellationToken).ConfigureAwait(false);
+                await _scheduler.EnqueueAsync(cachePath, convert, request.IsWanted(), cancellationToken).ConfigureAwait(false);
             }
             else if (Config.WaitForSupConversion)
             {
@@ -285,11 +312,12 @@ public class SubtitleCacheService : IHostedService, IDisposable
     /// <param name="itemId">The media item identifier.</param>
     /// <param name="originalAssPath">The source subtitle path.</param>
     /// <param name="video">The video's stored size and pixel shape, which the SUP is rendered for.</param>
+    /// <param name="isWanted">Whether someone is watching or about to watch the video by now.</param>
     /// <param name="cancellationToken">Cancels the conversion or its wait for the cache file.</param>
-    /// <returns>The cached SUP path, or an empty path when the conversion failed or no converter is available.</returns>
-    protected internal virtual async Task<string> GetOrGenerateSupAsync(Guid itemId, string originalAssPath, VideoGeometry video, CancellationToken cancellationToken = default)
+    /// <returns>The cached SUP path, or an empty path when the conversion failed, had no room or no converter is available.</returns>
+    protected internal virtual async Task<string> GetOrGenerateSupAsync(Guid itemId, string originalAssPath, VideoGeometry video, Func<bool> isWanted, CancellationToken cancellationToken = default)
     {
-        var request = new CacheRequest(itemId, originalAssPath, _sup, video);
+        var request = new CacheRequest(itemId, originalAssPath, _sup, video, isWanted);
         var cachePath = CaptureCacheIdentity(request).Path;
         if (TryUseCachedFile(request, cachePath))
         {
@@ -346,23 +374,34 @@ public class SubtitleCacheService : IHostedService, IDisposable
             }
 
             using var validation = dependencies is null ? null : _fontLibrary?.BeginDependencyValidation(dependencies);
+            var hasRoom = true;
             var success = await AtomicCacheFile.WriteAsync(
                 cachePath,
                 async (temporaryPath, token) =>
                 {
-                    var generated = await request.Format.GenerateAsync(request.SourcePath, request.Video, temporaryPath, EnsureCapacity, token).ConfigureAwait(false);
+                    var generated = await request.Format.GenerateAsync(request.SourcePath, request.Video, temporaryPath, estimate => hasRoom = EnsureCapacity(estimate, request.IsWanted()), token).ConfigureAwait(false);
                     return generated && (validation?.IsComplete ?? true)
                         && request.Format.IsReady(temporaryPath)
                         && StringComparer.Ordinal.Equals(cachePath, CaptureCacheIdentity(request).Path);
                 },
                 _logger,
                 cancellationToken,
-                (temporaryPath, finalPath) => _quota.Publish(temporaryPath, finalPath, CacheCapacityBytes)).ConfigureAwait(false);
+                (temporaryPath, finalPath) => hasRoom = _quota.Publish(temporaryPath, finalPath, CacheCapacityBytes, request.IsWanted())).ConfigureAwait(false);
 
             if (success && request.Format.IsReady(cachePath))
             {
                 TouchFile(cachePath);
                 return cachePath;
+            }
+
+            if (!hasRoom)
+            {
+                if (_logger.IsEnabled(LogLevel.Information))
+                {
+                    _logger.LogInformation("[AssSubsetter] The cache is full of recently used subtitles, so the subtitle in {Mode} for item {ItemId} is left for playback to generate.", request.Format.Mode, request.ItemId);
+                }
+
+                return null;
             }
 
             if (cancellationToken.IsCancellationRequested)
@@ -381,15 +420,16 @@ public class SubtitleCacheService : IHostedService, IDisposable
         }
     }
 
-    private void EnsureCapacity(Func<long> estimateBytes)
+    private bool EnsureCapacity(Func<long> estimateBytes, bool wanted)
     {
         try
         {
-            _quota.EnsureCapacity(estimateBytes(), CacheCapacityBytes);
+            return _quota.EnsureCapacity(estimateBytes(), CacheCapacityBytes, wanted);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             _logger.LogError(exception, "[AssSubsetter] Could not check subtitle cache capacity.");
+            return true;
         }
     }
 
@@ -405,12 +445,17 @@ public class SubtitleCacheService : IHostedService, IDisposable
             _logger.LogInformation("[AssSubsetter] Subtitle cache hit in {Mode} for item {ItemId}.", request.Format.Mode, request.ItemId);
         }
 
-        TouchFile(path);
+        // A metadata refresh reaches every video; if it counted as use, no entry would ever be idle.
+        if (request.IsWanted())
+        {
+            TouchFile(path);
+        }
+
         return true;
     }
 
-    // The access time orders LRU eviction. Nothing in the plugin reads a cache file's write time: fingerprints use the
-    // source's, so renewing it changes only Jellyfin's cleanup and the Last-Modified header.
+    // The access time orders LRU eviction and tells which entries are idle. Nothing in the plugin reads a cache file's
+    // write time: fingerprints use the source's, so renewing it changes only Jellyfin's cleanup and the Last-Modified header.
     private static void TouchFile(string path)
     {
         try
@@ -432,5 +477,6 @@ public class SubtitleCacheService : IHostedService, IDisposable
 
     private string GetFallbackPath(string originalAssPath) => Config.FallbackToOriginalOnError ? originalAssPath : string.Empty;
 
-    private readonly record struct CacheRequest(Guid ItemId, string SourcePath, SubtitleCacheFormat Format, VideoGeometry Video);
+    // IsWanted tells whether someone is watching or about to watch the video, which can change while a SUP is converted.
+    private readonly record struct CacheRequest(Guid ItemId, string SourcePath, SubtitleCacheFormat Format, VideoGeometry Video, Func<bool> IsWanted);
 }

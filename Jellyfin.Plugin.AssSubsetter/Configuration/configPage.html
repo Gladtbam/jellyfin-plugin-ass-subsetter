@@ -242,7 +242,7 @@
                             <input id="EnableAutoScanProcessing" name="EnableAutoScanProcessing" type="checkbox" is="emby-checkbox"/>
                             <span data-i18n="enableAutoScan">Enable Auto Scan Processing</span>
                         </label>
-                        <div class="fieldDescription checkboxFieldDescription" data-i18n="descAutoScan">When enabled, the external ASS subtitles of videos added to or updated in the media library (for example after file probing or a metadata refresh) are pre-processed in the background.</div>
+                        <div class="fieldDescription checkboxFieldDescription" data-i18n="descAutoScan">When enabled, the external ASS subtitles of videos added to or updated in the media library (for example after file probing or a metadata refresh) are pre-processed in the background. When the cache is full, only entries unused for 7 days are replaced; without any, the subtitle is processed when it is played.</div>
                     </div>
 
                     <div class="checkboxContainer checkboxContainer-withDescription">
@@ -270,7 +270,7 @@
                     <div class="inputContainer">
                         <label class="inputLabel inputLabelUnfocused" for="MaxCacheSizeMB" data-i18n="maxCacheSize">Max Cache Size (MB)</label>
                         <input id="MaxCacheSizeMB" name="MaxCacheSizeMB" type="number" is="emby-input" min="100" max="51200" required/>
-                        <div class="fieldDescription" data-i18n="descMaxCacheSize">The maximum total volume of processed temporary subtitle cache files. Once the limit is reached, the oldest cache will be automatically cleared (Recommended: 1024).</div>
+                        <div class="fieldDescription" data-i18n="descMaxCacheSize">The maximum total volume of processed temporary subtitle cache files. Once the limit is reached, the entries used longest ago are automatically cleared (Recommended: 1024).</div>
                     </div>
                 </div>
 

@@ -154,7 +154,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
         var service = CreateService();
         using var lifetime = service.Object;
         SetupConversion(service)
-            .Returns(async (Guid id, string path, VideoGeometry video, CancellationToken cancellationToken) =>
+            .Returns(async (Guid id, string path, VideoGeometry video, Func<bool> isWanted, CancellationToken cancellationToken) =>
             {
                 if (id == sentinelId)
                 {
@@ -193,7 +193,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
         var service = CreateService();
         using var lifetime = service.Object;
         SetupConversion(service)
-            .Returns(async (Guid id, string path, VideoGeometry video, CancellationToken cancellationToken) =>
+            .Returns(async (Guid id, string path, VideoGeometry video, Func<bool> isWanted, CancellationToken cancellationToken) =>
             {
                 calls.Release();
                 await Task.Yield();
@@ -220,7 +220,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
         CancellationToken observedToken = default;
         var mockCacheService = CreateService();
         SetupConversion(mockCacheService)
-            .Returns(async (Guid id, string path, VideoGeometry video, CancellationToken cancellationToken) =>
+            .Returns(async (Guid id, string path, VideoGeometry video, Func<bool> isWanted, CancellationToken cancellationToken) =>
             {
                 observedToken = cancellationToken;
                 started.TrySetResult();
@@ -252,7 +252,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
         var startedCount = 0;
         var mockCacheService = CreateService();
         SetupConversion(mockCacheService)
-            .Returns(async (Guid id, string path, VideoGeometry video, CancellationToken cancellationToken) =>
+            .Returns(async (Guid id, string path, VideoGeometry video, Func<bool> isWanted, CancellationToken cancellationToken) =>
             {
                 if (Interlocked.Increment(ref startedCount) == 2)
                 {
@@ -287,7 +287,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
         var service = CreateService();
         using var lifetime = service.Object;
         SetupConversion(service)
-            .Returns(async (Guid id, string path, VideoGeometry video, CancellationToken token) =>
+            .Returns(async (Guid id, string path, VideoGeometry video, Func<bool> isWanted, CancellationToken token) =>
             {
                 if (Interlocked.Increment(ref startedCount) == 2)
                 {
@@ -324,7 +324,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
         var service = CreateService();
         using var lifetime = service.Object;
         SetupConversion(service)
-            .Returns(async (Guid id, string path, VideoGeometry video, CancellationToken token) =>
+            .Returns(async (Guid id, string path, VideoGeometry video, Func<bool> isWanted, CancellationToken token) =>
             {
                 await File.WriteAllTextAsync(supPath, "sup", token);
                 return supPath;
@@ -351,7 +351,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
         var service = CreateService();
         using var lifetime = service.Object;
         SetupConversion(service)
-            .Returns(async (Guid id, string path, VideoGeometry video, CancellationToken cancellationToken) =>
+            .Returns(async (Guid id, string path, VideoGeometry video, Func<bool> isWanted, CancellationToken cancellationToken) =>
             {
                 await File.WriteAllTextAsync(source, "edited while queued", cancellationToken);
                 await File.WriteAllTextAsync(ExpectedSupPath(itemId, source), "sup", cancellationToken);
@@ -382,7 +382,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
         var service = CreateService();
         using var lifetime = service.Object;
         SetupConversion(service)
-            .Returns(async (Guid id, string path, VideoGeometry video, CancellationToken cancellationToken) =>
+            .Returns(async (Guid id, string path, VideoGeometry video, Func<bool> isWanted, CancellationToken cancellationToken) =>
             {
                 Interlocked.Increment(ref calls);
                 conversionToken = cancellationToken;
@@ -422,7 +422,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
         var service = CreateService();
         using var lifetime = service.Object;
         SetupConversion(service)
-            .Returns(async (Guid id, string path, VideoGeometry video, CancellationToken cancellationToken) =>
+            .Returns(async (Guid id, string path, VideoGeometry video, Func<bool> isWanted, CancellationToken cancellationToken) =>
             {
                 Interlocked.Increment(ref calls);
                 started.TrySetResult();
@@ -457,7 +457,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
         var started = 0;
         var workersBusy = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         SetupConversion(service)
-            .Returns(async (Guid id, string path, VideoGeometry video, CancellationToken cancellationToken) =>
+            .Returns(async (Guid id, string path, VideoGeometry video, Func<bool> isWanted, CancellationToken cancellationToken) =>
             {
                 if (Interlocked.Increment(ref started) == 2)
                 {
@@ -508,7 +508,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
         var service = CreateService();
         using var lifetime = service.Object;
         SetupConversion(service)
-            .Returns(async (Guid id, string path, VideoGeometry video, CancellationToken cancellationToken) =>
+            .Returns(async (Guid id, string path, VideoGeometry video, Func<bool> isWanted, CancellationToken cancellationToken) =>
             {
                 await Task.Delay(Timeout.Infinite, cancellationToken);
                 return string.Empty;
@@ -521,6 +521,63 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
         Assert.False(prepared.IsReady);
         Assert.Equal(1, lifetime.ActiveBackgroundConversionCount);
         await lifetime.StopAsync(token);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALibraryConversion_ShouldBecomeWantedWhenSomeoneWatchesTheVideoMeanwhile(bool forPlayback)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var started = new TaskCompletionSource<Func<bool>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var service = CreateService();
+        using var lifetime = service.Object;
+        SetupConversion(service)
+            .Returns(async (Guid id, string path, VideoGeometry video, Func<bool> isWanted, CancellationToken cancellationToken) =>
+            {
+                started.TrySetResult(isWanted);
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+                return string.Empty;
+            });
+        var itemId = Guid.NewGuid();
+        var source = Path.Join(_tempDataPath, "joined.ass");
+        await File.WriteAllTextAsync(source, "plain", token);
+        await lifetime.PrepareLibrarySubtitleAsync(itemId, source, 1920, 1080, token);
+        var isWanted = await started.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        Assert.False(isWanted());
+
+        // Another update of the video changes nothing.
+        await lifetime.PrepareLibrarySubtitleAsync(itemId, source, 1920, 1080, token);
+        Assert.False(isWanted());
+
+        await (forPlayback ? lifetime.GetOrGenerateSubtitleAsync(itemId, source, 1920, 1080, token) : lifetime.PrepareSubtitleAsync(itemId, source, 1920, 1080, token));
+
+        Assert.True(isWanted());
+        Assert.Equal(1, lifetime.ActiveBackgroundConversionCount);
+        await lifetime.StopAsync(token);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AConversionForPlaybackOrTheNextEpisode_ShouldBeWantedFromTheStart(bool forPlayback)
+    {
+        var token = TestContext.Current.CancellationToken;
+        var wanted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var service = CreateService();
+        using var lifetime = service.Object;
+        SetupConversion(service)
+            .Returns((Guid id, string path, VideoGeometry video, Func<bool> isWanted, CancellationToken cancellationToken) =>
+            {
+                wanted.TrySetResult(isWanted());
+                return Task.FromResult(string.Empty);
+            });
+        var source = Path.Join(_tempDataPath, "wanted.ass");
+        await File.WriteAllTextAsync(source, "plain", token);
+
+        await (forPlayback ? lifetime.GetOrGenerateSubtitleAsync(Guid.NewGuid(), source, 1920, 1080, token) : lifetime.PrepareSubtitleAsync(Guid.NewGuid(), source, 1920, 1080, token));
+
+        Assert.True(await wanted.Task.WaitAsync(TimeSpan.FromSeconds(5), token));
     }
 
     [Fact]
@@ -581,7 +638,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
         var service = CreateService();
         using var lifetime = service.Object;
         SetupConversion(service)
-            .Returns(async (Guid id, string path, VideoGeometry video, CancellationToken token) =>
+            .Returns(async (Guid id, string path, VideoGeometry video, Func<bool> isWanted, CancellationToken token) =>
             {
                 await Task.Delay(Timeout.Infinite, token);
                 return string.Empty;
@@ -604,7 +661,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
         var service = CreateService();
         using var lifetime = service.Object;
         SetupConversion(service)
-            .Returns(async (Guid id, string path, VideoGeometry video, CancellationToken cancellationToken) =>
+            .Returns(async (Guid id, string path, VideoGeometry video, Func<bool> isWanted, CancellationToken cancellationToken) =>
             {
                 await Task.Delay(Timeout.Infinite, cancellationToken);
                 return string.Empty;
@@ -637,7 +694,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
         var service = CreateService();
         using var lifetime = service.Object;
         SetupConversion(service)
-            .Returns(async (Guid id, string path, VideoGeometry video, CancellationToken cancellationToken) =>
+            .Returns(async (Guid id, string path, VideoGeometry video, Func<bool> isWanted, CancellationToken cancellationToken) =>
             {
                 Interlocked.Increment(ref calls);
                 await release.Task.WaitAsync(cancellationToken);
@@ -691,6 +748,7 @@ public sealed class SubtitleCacheServiceSupTests : IDisposable
             It.IsAny<Guid>(),
             It.IsAny<string>(),
             It.IsAny<VideoGeometry>(),
+            It.IsAny<Func<bool>>(),
             It.IsAny<CancellationToken>()));
 
     // A finished conversion releases its key just after it returns; wait for that before triggering it again.
