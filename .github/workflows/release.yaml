@@ -31,7 +31,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
-      pages: write
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ inputs.version }}
@@ -89,6 +88,7 @@ jobs:
         run: gh release create "$TAG" dist/*.zip --draft --title "$TAG" --notes-file dist/release-notes.md
 
       # Changes nothing when master has moved since the tests; start a new run then.
+      # GitHub then rebuilds Pages, which serves manifest.json to Jellyfin.
       - name: Push the version commit and its tag
         id: push
         if: ${{ !inputs.dry_run }}
@@ -102,11 +102,6 @@ jobs:
       - name: Publish the release
         if: ${{ !inputs.dry_run }}
         run: gh release edit "$TAG" --draft=false --latest
-
-      # GitHub does not rebuild Pages, which serves manifest.json to Jellyfin, for a push made by a workflow.
-      - name: Update the plugin repository
-        if: ${{ !inputs.dry_run }}
-        run: gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds"
 
       - name: Check the published download
         if: ${{ !inputs.dry_run }}
