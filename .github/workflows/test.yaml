@@ -64,8 +64,22 @@ jobs:
       - name: Build
         run: dotnet build -c Release
 
+      # A crash in a native library ends the test process without a word, so it leaves a dump and, on Linux, the stacks.
       - name: Test
+        env:
+          DOTNET_DbgEnableMiniDump: 1
+          DOTNET_DbgMiniDumpType: 1
+          DOTNET_DbgMiniDumpName: ${{ runner.temp }}/crash-%p.dmp
+          DOTNET_EnableCrashReport: 1
         run: dotnet test --project Jellyfin.Plugin.AssSubsetter.Tests -c Release --no-build
+
+      - name: Keep the crash dump
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: crash-${{ matrix.os }}
+          path: ${{ runner.temp }}/crash-*
+          if-no-files-found: ignore
 
       - name: Test the settings page
         if: ${{ !cancelled() }}
