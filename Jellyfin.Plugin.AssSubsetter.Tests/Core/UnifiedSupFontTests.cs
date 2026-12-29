@@ -120,12 +120,14 @@ public sealed class UnifiedSupFontTests
             var converter = new AssToSupConverter(() => new PluginConfiguration(), NullLogger<AssToSupConverter>.Instance,
                 new PreparedProcessor(new SubsetArtifact(Ass, [new SubsetFontAttachment("font.ttf", "font/ttf", data)])));
             Assert.True(await converter.ConvertAsync("does-not-exist.ass", output, new VideoGeometry(640, 360), TestContext.Current.CancellationToken));
-            Assert.True(new FileInfo(output).Length > 0);
+            Assert.Contains(await DecodeAsync(output), set => set.Objects.Count > 0);
             File.Delete(output);
+
+            // The same font is installed on the system, which must not be used: without it in the artifact the text is blank.
             var empty = new AssToSupConverter(() => new PluginConfiguration(), NullLogger<AssToSupConverter>.Instance,
                 new PreparedProcessor(new SubsetArtifact(Ass, [])));
-            Assert.False(await empty.ConvertAsync("does-not-exist.ass", output, new VideoGeometry(640, 360), TestContext.Current.CancellationToken));
-            Assert.False(File.Exists(output));
+            Assert.True(await empty.ConvertAsync("does-not-exist.ass", output, new VideoGeometry(640, 360), TestContext.Current.CancellationToken));
+            Assert.DoesNotContain(await DecodeAsync(output), set => set.Objects.Count > 0);
 
             var input = output + ".ass";
             try
@@ -150,6 +152,9 @@ public sealed class UnifiedSupFontTests
         }
         finally { File.Delete(output); }
     }
+
+    private static async Task<List<LibassSupRenderingTests.DecodedSet>> DecodeAsync(string sup)
+        => LibassSupRenderingTests.Decode(await File.ReadAllBytesAsync(sup, TestContext.Current.CancellationToken));
 
     private sealed class PreparedProcessor(SubsetArtifact? artifact) : AssProcessor(
         (_, _, _) => Task.FromResult<Jellyfin.Plugin.AssSubsetter.Fonts.Maintenance.FontFileLease?>(null),
