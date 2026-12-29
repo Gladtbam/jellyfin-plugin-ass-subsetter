@@ -146,9 +146,9 @@ dotnet publish Jellyfin.Plugin.AssSubsetter/Jellyfin.Plugin.AssSubsetter.csproj 
 dotnet test --project Jellyfin.Plugin.AssSubsetter.Tests/Jellyfin.Plugin.AssSubsetter.Tests.csproj -c Release
 ```
 
-```powershell
-# 检查发布包是否误带了 Jellyfin 已提供的运行时（数据库运行时、UTF.Unknown）
-./scripts/verify-plugin-artifacts.ps1 -PackagePath ./Jellyfin.Plugin.AssSubsetter/bin/Release/net10.0/publish
+```sh
+# 检查发布包是否误带了 Jellyfin 已提供的运行时（数据库运行时、UTF.Unknown），需要 Python 3.12 以上
+python3 scripts/verify-plugin-artifacts.py Jellyfin.Plugin.AssSubsetter/bin/Release/net10.0/publish
 ```
 
 ---
