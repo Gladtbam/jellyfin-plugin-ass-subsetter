@@ -1,25 +1,72 @@
-name: '🧪 Test Plugin'
+name: '🧪 Test'
 
 on:
   push:
-    branches:
-      - master
+    branches: [ master ]
     paths-ignore:
       - '**/*.md'
-      - '.github/**'
       - 'manifest.json'
-      - 'build.yaml'
   pull_request:
-    branches:
-      - master
+    branches: [ master ]
     paths-ignore:
       - '**/*.md'
-      - '.github/**'
       - 'manifest.json'
-      - 'build.yaml'
   workflow_dispatch:
+  workflow_call: # by release.yaml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  call:
-    if: github.actor != 'Gladtbam' || github.event_name == 'workflow_dispatch'
-    uses: jellyfin/jellyfin-meta-plugins/.github/workflows/test.yaml@master
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest ]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+
+      # The FFmpeg and libass Jellyfin itself installs, and the fonts the tests look for. Jellyfin ships no libass for
+      # Windows, so the tests that render with it are skipped there.
+      - name: Install Jellyfin FFmpeg, libass and fonts
+        if: runner.os == 'Linux'
+        run: |
+          . /etc/os-release
+          sudo curl -fsSL --retry 3 -o /etc/apt/keyrings/jellyfin.asc https://repo.jellyfin.org/jellyfin_team.gpg.key
+          echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/jellyfin.asc] https://repo.jellyfin.org/ubuntu $VERSION_CODENAME main" | sudo tee /etc/apt/sources.list.d/jellyfin.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends jellyfin-ffmpeg8 mkvtoolnix fontconfig libfreetype6 fonts-dejavu-core fonts-noto-cjk
+
+          # Turns on the tests that need them.
+          font=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+          test -f "$font"
+          {
+            echo "ASS_SUBSETTER_NATIVE_SUP_TEST=1"
+            echo "ASS_SUBSETTER_TEST_FONT=$font"
+            echo "RUN_FFMPEG_INTEGRATION=1"
+            echo "MKS_TEST_FONT=$font"
+          } >> "$GITHUB_ENV"
+
+      - name: Build
+        run: dotnet build -c Release
+
+      - name: Test
+        run: dotnet test --project Jellyfin.Plugin.AssSubsetter.Tests -c Release --no-build
+
+      - name: Test the settings page
+        if: ${{ !cancelled() }}
+        run: node --test Jellyfin.Plugin.AssSubsetter.Tests/Configuration/FontRenamePageTests.mjs
