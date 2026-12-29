@@ -1,0 +1,122 @@
+# Releases the current master, started by hand from the Actions page: tests it, builds the package, commits the version
+# and manifest.json as "chore: bump version to ...", tags that commit and publishes a GitHub release.
+name: '🚀 Release'
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号，如 4.5.0.0'
+        required: true
+        type: string
+      dry_run:
+        description: '试运行：只测试和打包，不发布'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yaml
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.version }}
+      TAG: v${{ inputs.version }}
+
+    steps:
+      # The whole history, because the changelog lists the commits since the last release.
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check that this can be released
+        if: ${{ !inputs.dry_run }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/master ]; then
+            echo "::error::Only master can be released."
+            exit 1
+          fi
+          if git rev-parse --quiet --verify "refs/tags/$TAG" || gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::error::$TAG already exists."
+            exit 1
+          fi
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Prepare the package and manifest.json
+        run: python3 scripts/prepare-release.py "$VERSION"
+
+      - name: Check the package
+        run: python3 scripts/verify-plugin-artifacts.py dist/*.zip
+
+      - name: Show the result
+        run: |
+          {
+            echo '```diff'
+            git diff
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the package of a dry run
+        if: inputs.dry_run
+        uses: actions/upload-artifact@v7
+        with:
+          name: package
+          path: dist/
+
+      # Uploading to a draft first leaves nothing public behind when an upload or the push fails.
+      - name: Create a draft release
+        id: draft
+        if: ${{ !inputs.dry_run }}
+        run: gh release create "$TAG" dist/*.zip --draft --title "$TAG" --notes-file dist/release-notes.md
+
+      # Changes nothing when master has moved since the tests; start a new run then.
+      - name: Push the version commit and its tag
+        id: push
+        if: ${{ !inputs.dry_run }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: bump version to $VERSION" Directory.Build.props manifest.json
+          git tag -a "$TAG" -m "$TAG"
+          git push --atomic origin HEAD:refs/heads/master "refs/tags/$TAG"
+
+      - name: Publish the release
+        if: ${{ !inputs.dry_run }}
+        run: gh release edit "$TAG" --draft=false --latest
+
+      # GitHub does not rebuild Pages, which serves manifest.json to Jellyfin, for a push made by a workflow.
+      - name: Update the plugin repository
+        if: ${{ !inputs.dry_run }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds"
+
+      - name: Check the published download
+        if: ${{ !inputs.dry_run }}
+        run: |
+          url=$(jq -r '.[0].versions[0].sourceUrl' manifest.json)
+          expected=$(jq -r '.[0].versions[0].checksum' manifest.json)
+          actual=$(curl -fsSL --retry 5 --retry-all-errors "$url" | md5sum | cut -d ' ' -f 1)
+          echo "expected $expected, downloaded $actual"
+          test "$expected" = "$actual"
+
+      - name: Remove the draft of a failed release
+        if: ${{ failure() && steps.draft.outcome == 'success' && steps.push.outcome != 'success' }}
+        run: gh release delete "$TAG" --yes
