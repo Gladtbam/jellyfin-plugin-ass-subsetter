@@ -9,6 +9,14 @@
         "imageUrl": "https://gladtbam.github.io/jellyfin-plugin-ass-subsetter/poster.png",
         "versions": [
             {
+                "version": "4.5.0.0",
+                "changelog": "perf: SUP 中只有颜色变化的连续画面共用一份位图\n\nperf: SUP 渲染和编码并行，并加快颜色量化与画面合成\n\nperf: 字体查重直接用轮廓坐标计算字形指纹\n\nperf: SUP 用多个线程并行编码\n\nperf: 降低字体库常驻内存和扫描时的内存峰值\n\nfix: 全仓审查，修复字幕输出、查重、维护和扫描的缺陷\n\nfix: 修正合并 cmap、Arial 子集和扫描保护的边界情况\n\nperf: 生成字幕时只读取字体中用到的部分\n\nperf: 自动扫描预处理不再挤掉最近使用的缓存\n\nfeat: 管理页新增缺失字体报告",
+                "targetAbi": "12.0.0.0",
+                "sourceUrl": "https://github.com/Gladtbam/jellyfin-plugin-ass-subsetter/releases/download/v4.5.0.0/Jellyfin.Plugin.AssSubsetter_4.5.0.0.zip",
+                "checksum": "f62647889b18942d92d39aaefa3e4695",
+                "timestamp": "2026-12-29T13:37:52Z"
+            },
+            {
                 "version": "4.4.0.0",
                 "changelog": "feat: 支持 Mac 字体手提箱（`.ttm`、`.dfont`）\n\nfix: 新版本重画少量字形时替代旧版本\n\nperf: 字体维护任务的内存占用",
                 "targetAbi": "12.0.0.0",
